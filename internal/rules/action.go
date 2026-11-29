@@ -173,11 +173,16 @@ type SeatPublicView struct {
 
 // PlayerPrivateView captures information visible exclusively to the owning seat.
 type PlayerPrivateView struct {
-	Seat        Seat
-	Concealed   []Tile
-	LastDrawn   Tile
-	PassedWin   bool
-	SelfPrompt  []SelfDeclareKind
-	Claims      []ClaimKind
-	ChowChoices []ChowOption
+	Seat              Seat
+	Concealed         []Tile
+	LastDrawn         Tile
+	PassedWin         bool
+	WaitingDraw       bool
+	IsSupplementDraw  bool
+	SelfPrompt        []SelfDeclareKind
+	SelfPromptDetail  *SelfDeclarePromptEvent
+	Claims            []ClaimKind
+	ClaimPromptDetail *ClaimPromptEvent
+	ChowChoices       []ChowOption
+	ChowPromptDetail  *ChowChoicePromptEvent
 }

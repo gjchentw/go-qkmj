@@ -1,0 +1,77 @@
+# table/table-actor Specification
+
+## Purpose
+
+定義 `internal/table` 的單一擁有者牌桌執行期（Single-Owner Table Actor）：涵蓋牌桌狀態機（`Open` / `Playing` / `Dissolved`）、1–4 號座位分配與 AI 補位、統一 `Player` 與外部 Consumer-Side Port 依賴注入、低介入桌長自治（整桌靜音、`/kick` 禁重入同桌、私人密碼桌、黑名單阻擋）、思考時間累計、局末同步結算與強跳處理，以及優雅關機不變量。
+
+## Requirements
+
+### Requirement: 單一擁有者 Table Actor 與依賴隔離
+系統 SHALL 為每張牌桌配置單一專屬的 Actor goroutine 獨占所有可變狀態（含 `rules.MatchEngine`、四席座位、牌桌設定與踢除名單），所有外部操作皆須透過強型別指令（Command）進入該 Actor 序列化處理。`internal/table` MUST NOT 宣告任何套件層級單例或可變全域狀態，MUST NOT 使用 `init()`，且 MUST NOT 匯入 `internal/store`、`internal/bot`、`gin`、`ginmill`、`go-kittyd`、`wish` 或 `bubbletea`；所有外部能力（結算、AI 工廠、黑名單檢查、亂數來源與時鐘）皆 MUST 透過 Consumer-Side Port 介面與建構期驗證之 Functional Options 注入。
+
+#### Scenario: 透過注入埠建構並並發送出操作不發生資料競態
+- **WHEN** 四位玩家 goroutine 並發送出動作、聊天與查詢指令至同一 `Table` 實例，並以 `-race` 執行驗證
+- **THEN** 所有指令皆由單一 Table Actor goroutine 依序處理，不產生資料競態，且建構時若傳入無效設定（如缺漏桌長或無效緩衝大小）SHALL 於建構期即回傳型別錯誤
+
+#### Scenario: 優雅關機與已解散牌桌安全拒收
+- **WHEN** 系統取消牌桌 context 或呼叫 `Close()`，隨後外部再次向該桌送出指令
+- **THEN** Table Actor 依序釋放所有座位與 AI 機器人並乾淨結束 goroutine（零洩漏），對已解散牌桌之任何後續呼叫皆立即回傳牌桌已關閉錯誤而不永久阻塞
+
+### Requirement: 牌桌生命週期、座位分配與自動開賽
+每張牌桌 SHALL 維護三種生命週期狀態：`Open`（等人，1–3 席）、`Playing`（打牌中，4 席）與 `Dissolved`（已解散，終態）。開桌時桌長固定坐 1 號位（`Seat1`），後續加入之真人或 AI 依目前最小空位（`Seat2` → `Seat3` → `Seat4`）入座，牌桌人數僅計入已成功入座者且不設負數餘額門檻。當已入座人數達 4 席時，Table Actor SHALL 立即以四家目前餘額呼叫 `MatchEngine.StartMatch` 自動開打；打牌中若有非桌長成員離開或被踢，Table Actor SHALL 呼叫 `MatchEngine.PlayerLeft` 中止本場並回退至 `Open` 等待補人；桌長於任一狀態離開或斷線時，牌桌 SHALL 立即進入 `Dissolved` 解散並通知全體成員。
+
+#### Scenario: 最小空位補位與湊滿四席自動開賽
+- **WHEN** 桌長坐 1 號位，玩家 B、C 依序坐 2、3 號位，玩家 B 離開後玩家 D 加入，最後第 4 位玩家 E 加入
+- **THEN** 玩家 D 分配至 2 號位、玩家 E 分配至 4 號位，第 4 席入座當下自動進入 `Playing` 並啟動第一局
+
+#### Scenario: 桌長於打牌中離開導致整桌解散
+- **WHEN** 四人於 `Playing` 狀態進行牌局時，桌長主動離開或連線中斷
+- **THEN** 本局立即中止、牌桌進入 `Dissolved` 終態、所有在席成員收到桌長離桌解散通知，且所有在席 AI 均被乾淨釋放
+
+### Requirement: 桌長主動補位 AI 機器人語意
+系統 SHALL 僅允許桌長於 `Open` 狀態下透過語意化指令向注入之 `BotFactory` 請求空閒 AI（例如 `QKMJ0`–`QKMJ9` 池中未佔用帳號）補入空位，並允許桌長於 `Open` 或 `Playing` 狀態下將已入座之 AI 移出牌桌。AI 入座後 SHALL 透過與真人完全相同之 `Player` 介面參與湊滿 4 席自動開賽、出牌宣告與帳務結算；同一張牌桌 MUST NOT 重複入座相同帳號之 AI；牌桌解散或 AI 被移出時 MUST 透過 `BotFactory` 釋放該 AI 並停止其 goroutine。
+
+#### Scenario: 桌長補入 AI 湊滿四席開打並於關桌時回收
+- **WHEN** 桌長與一名真人成員在桌時，桌長連續補入 2 名 AI 機器人，隨後於牌局中關桌
+- **THEN** 第 2 名 AI 入座後自動開打且兩名 AI 帳號互不重複；關桌後兩名 AI 皆透過 `BotFactory` 釋放且無殘留 goroutine
+
+#### Scenario: 非桌長或滿席時禁止補入 AI
+- **WHEN** 一般成員嘗試補入 AI，或牌桌已滿 4 席時桌長嘗試再補入 AI
+- **THEN** 系統拒絕操作並回傳對應權限或滿席錯誤，座位狀態不變
+
+### Requirement: 桌長低介入自治（整桌靜音、踢除禁重入、私人密碼桌與黑名單）
+系統 SHALL 將牌桌自治權限完全集中於桌長（不對全域管理員另開牌桌干預後門），包含四項機制：
+1. **整桌靜音（Table-level Mute）**：可於開桌時設定或由桌長隨時切換；靜音開啟期間任何成員（含桌長）送出之同桌對話 MUST 被擋下並回傳靜音提示而不廣播。
+2. **`/kick` 禁重入同桌**：僅桌長可踢除其他在席成員（不可踢自己）；被踢之真人成員 MUST 立即移出座位並記入該桌之禁重入名單（不分大小寫），於該桌解散前禁止再次加入同一桌；若桌長移出的是 AI，則不記入禁重入名單。
+3. **私人密碼桌**：開桌時可選設密碼；真人加入有密碼之牌桌 MUST 提供相符密碼（以常數時間比對驗證），且牌桌對外摘要僅揭露 `HasPassword` 布林旗標，MUST NOT 暴露密碼明文。
+4. **個人黑名單阻擋**：若注入選配之 `BlockChecker`，真人加入牌桌前系統 SHALL 檢查桌長或任一在席真人是否與加入者存在封鎖關係（含逾時保護），若遭封鎖則拒絕入桌。
+
+#### Scenario: 整桌靜音切換阻擋一般交談
+- **WHEN** 桌長開啟整桌靜音後，成員送出同桌聊天文字，隨後桌長解除靜音該成員再次發言
+- **THEN** 靜音期間發言遭拒且同桌無人收到聊天事件；解除靜音後發言正常廣播至全桌所有成員
+
+#### Scenario: 真人被桌長踢除後禁止重入同桌，AI 被踢除不列入禁重入
+- **WHEN** 桌長踢除真人玩家 B 並移出 AI `QKMJ0`，隨後 B 嘗試重新加入同桌，桌長則重新補入 `QKMJ0`
+- **THEN** B 收到被踢通知且再次加入同一桌時遭拒（回傳禁重入錯誤）；`QKMJ0` 可被桌長再次正常補入
+
+#### Scenario: 私人密碼桌驗證與黑名單阻擋入桌
+- **WHEN** 桌長開設設密牌桌且已封鎖玩家 C；玩家 B 以錯誤密碼嘗試加入、玩家 C 以正確密碼嘗試加入、玩家 D 以正確密碼嘗試加入
+- **THEN** B 因密碼錯誤遭拒、C 因黑名單關係遭拒、D 成功入座，且牌桌摘要僅標示 `HasPassword=true` 不含密碼明文
+
+### Requirement: 思考時間累計與局末同步帳務結算
+系統 SHALL 透過注入之時鐘累計各家思考時間並傳入 `MatchEngine.Apply`，不強制出牌或宣告逾時。當 `MatchEngine` 產生 `HandSettledEvent`（含胡牌與和局）時，Table Actor SHALL 以帶逾時之 context 同步呼叫 `HandSettler.SettleHand`（附唯一 `HandID`、`NodeName`、`EndReason` 與四家明細），成功落盤後才廣播結算並開放進入下一局；若結算失敗，MUST 廣播結算錯誤並中止本場退回 `Open`。
+
+#### Scenario: 胡牌與和局皆同步落盤後才進入局間準備
+- **WHEN** 一局以胡牌或流局結束並產生 `HandSettledEvent`
+- **THEN** Table Actor 以唯一 `HandID` 與 `NodeName` 同步呼叫 `HandSettler.SettleHand` 完成四家（含 AI）帳務寫入，成功後才向四家投遞結算與等待確認事件
+
+#### Scenario: 結算寫入失敗時安全中止本場避免帳務脫鉤
+- **WHEN** 一局結束呼叫 `HandSettler.SettleHand` 時底層回傳逾時或資料庫錯誤
+- **THEN** Table Actor 向全桌廣播結算錯誤通知並中止本場退回 `Open`，不允許以未落盤餘額直接推進下一局
+
+### Requirement: 中途離桌強跳紀錄邊界
+當 `MatchAbortedEvent.HandAborted == true` 時，系統 SHALL 僅在離桌者為真人且離桌原因為主動離開、斷線或慢消費者剔除（含桌長中途強跳）時，以帶逾時之 context 呼叫 `HandSettler.RecordAbandonedHand`；被桌長 `/kick` 或 AI 移出 MUST NOT 計入 `abandoned_hands`。
+
+#### Scenario: 中途主動離桌計入強跳，被桌長踢出不計入強跳
+- **WHEN** 案例一：打牌中成員 B 主動離開；案例二：打牌中桌長將成員 C 踢出牌桌
+- **THEN** 案例一對 B 呼叫一次 `RecordAbandonedHand`；案例二中止本局但不呼叫 `RecordAbandonedHand`
