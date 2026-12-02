@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -176,7 +177,11 @@ func TestRun_SQLiteBootstrapAndGracefulShutdown(t *testing.T) {
 	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
 		t.Fatalf("decode /healthz: %v", err)
 	}
-	if payload["status"] != "ok" || payload["node"] != "test-node" || payload["driver"] != "sqlite" || payload["ai"] != "enabled" {
+	if payload["status"] != "ok" ||
+		payload["version"] != version ||
+		payload["node"] != "test-node" ||
+		payload["driver"] != "sqlite" ||
+		payload["ai"] != "enabled" {
 		t.Fatalf("/healthz payload = %+v", payload)
 	}
 
@@ -190,7 +195,11 @@ func TestRun_SQLiteBootstrapAndGracefulShutdown(t *testing.T) {
 		t.Fatal("run did not shut down within 3s after context cancel")
 	}
 
-	if strings.Contains(logBuf.String(), secretKey) {
+	logOutput := logBuf.String()
+	if !strings.Contains(logOutput, "version="+version) {
+		t.Fatalf("startup logs missing version=%s: %s", version, logOutput)
+	}
+	if strings.Contains(logOutput, secretKey) {
 		t.Fatal("startup/shutdown logs leaked GEMINI_API_KEY")
 	}
 }
@@ -199,7 +208,7 @@ func TestRun_RejectsUnsupportedDriver(t *testing.T) {
 	t.Parallel()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := run(t.Context(), []string{"--store-driver=postgres"}, func(string) string { return "" }, logger)
+	err := run(t.Context(), []string{"--store-driver=postgres"}, func(string) string { return "" }, io.Discard, logger)
 	if err == nil {
 		t.Fatal("expected error for unsupported store driver, got nil")
 	}
@@ -266,7 +275,7 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 	t.Run("invalid flag returns parse error", func(t *testing.T) {
 		t.Parallel()
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		if err := run(t.Context(), []string{"--nonexistent-flag=1"}, emptyEnv, logger); err == nil {
+		if err := run(t.Context(), []string{"--nonexistent-flag=1"}, emptyEnv, io.Discard, logger); err == nil {
 			t.Fatal("expected parse error for unknown flag")
 		}
 	})
@@ -278,7 +287,7 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 			"--store-driver=rqlite",
 			"--store-dsn=http://127.0.0.1:1",
 			"--rqlite-consistency=bogus",
-		}, emptyEnv, logger)
+		}, emptyEnv, io.Discard, logger)
 		if !errors.Is(err, store.ErrInvalidConfig) {
 			t.Fatalf("err = %v, want store.ErrInvalidConfig", err)
 		}
@@ -291,7 +300,7 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 			"--store-driver=rqlite",
 			"--store-dsn= , ",
 			"--rqlite-consistency=weak",
-		}, emptyEnv, logger)
+		}, emptyEnv, io.Discard, logger)
 		if err == nil {
 			t.Fatal("expected error for empty rqlite endpoints")
 		}
@@ -306,7 +315,7 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 			"--store-dsn=" + dbPath,
 			"--bootstrap-admin=nobody",
 			"--health-addr=",
-		}, emptyEnv, logger)
+		}, emptyEnv, io.Discard, logger)
 		if err == nil {
 			t.Fatal("expected error when bootstrapping nonexistent admin")
 		}
@@ -322,7 +331,7 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 			"--gemini-api-key=test-key",
 			"--gemini-base-url=not-a-valid-url",
 			"--health-addr=",
-		}, emptyEnv, logger)
+		}, emptyEnv, io.Discard, logger)
 		if !errors.Is(err, bot.ErrInvalidConfig) {
 			t.Fatalf("err = %v, want bot.ErrInvalidConfig", err)
 		}
@@ -372,4 +381,241 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 			t.Fatalf("run returned error on shutdown: %v", err)
 		}
 	})
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestFormatBuildInfoAndDefaultVersion(t *testing.T) {
+	t.Parallel()
+
+	if got, want := formatVersion(), "qkmj dev (commit=none, built=unknown)"; got != want {
+		t.Fatalf("formatVersion() = %q, want %q", got, want)
+	}
+
+	tests := []struct {
+		name string
+		info buildInfo
+		want string
+	}{
+		{
+			name: "default metadata",
+			info: buildInfo{version: "dev", commit: "none", buildDate: "unknown"},
+			want: "qkmj dev (commit=none, built=unknown)",
+		},
+		{
+			name: "release semver metadata",
+			info: buildInfo{version: "v1.2.3", commit: "abc1234", buildDate: "2026-12-01T00:00:00Z"},
+			want: "qkmj v1.2.3 (commit=abc1234, built=2026-12-01T00:00:00Z)",
+		},
+		{
+			name: "prerelease semver metadata",
+			info: buildInfo{version: "v0.1.0-rc.1", commit: "0123456789abcdef", buildDate: "2026-12-02T04:00:00Z"},
+			want: "qkmj v0.1.0-rc.1 (commit=0123456789abcdef, built=2026-12-02T04:00:00Z)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := formatBuildInfo(tt.info); got != tt.want {
+				t.Fatalf("formatBuildInfo(%+v) = %q, want %q", tt.info, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseConfig_VersionFlag(t *testing.T) {
+	t.Parallel()
+
+	emptyEnv := func(string) string { return "" }
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "omitted defaults false", args: nil, want: false},
+		{name: "version flag enables", args: []string{"--version"}, want: true},
+		{name: "version explicit true", args: []string{"--version=true"}, want: true},
+		{name: "version explicit false", args: []string{"--version=false"}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := parseConfig(tt.args, emptyEnv)
+			if err != nil {
+				t.Fatalf("parseConfig(%v): %v", tt.args, err)
+			}
+			if cfg.showVersion != tt.want {
+				t.Fatalf("cfg.showVersion = %v, want %v", cfg.showVersion, tt.want)
+			}
+		})
+	}
+}
+
+func TestRun_VersionFlagExitsBeforeStoreAndHealthInit(t *testing.T) {
+	t.Parallel()
+
+	emptyEnv := func(string) string { return "" }
+
+	t.Run("does not create sqlite file or start health server", func(t *testing.T) {
+		t.Parallel()
+
+		dbPath := filepath.Join(t.TempDir(), "nested-missing", "should-not-exist.db")
+		readyCh := make(chan string, 1)
+		var out bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+		err := runWithBuildInfo(
+			t.Context(),
+			[]string{
+				"--version",
+				"--store-driver=sqlite",
+				"--store-dsn=" + dbPath,
+				"--health-addr=127.0.0.1:0",
+			},
+			emptyEnv,
+			&out,
+			logger,
+			currentBuildInfo(),
+			readyCh,
+		)
+		if err != nil {
+			t.Fatalf("runWithBuildInfo(--version) err = %v, want nil", err)
+		}
+		if got, want := out.String(), formatVersion()+"\n"; got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+		if _, statErr := os.Stat(dbPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected sqlite file %q not to be created, stat err = %v", dbPath, statErr)
+		}
+		if len(readyCh) != 0 {
+			t.Fatalf("expected health server not to start on --version, readyCh len = %d", len(readyCh))
+		}
+	})
+
+	t.Run("short circuits before invalid store driver validation", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		custom := buildInfo{version: "v1.2.3", commit: "deadbeef", buildDate: "2026-12-01T00:00:00Z"}
+
+		err := runWithBuildInfo(
+			t.Context(),
+			[]string{"--version", "--store-driver=postgres", "--store-dsn="},
+			emptyEnv,
+			&out,
+			logger,
+			custom,
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("runWithBuildInfo(--version, bogus store) err = %v, want nil", err)
+		}
+		if got, want := out.String(), "qkmj v1.2.3 (commit=deadbeef, built=2026-12-01T00:00:00Z)\n"; got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("run writes default version to injected stdout", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		if err := run(t.Context(), []string{"--version"}, emptyEnv, &out, logger); err != nil {
+			t.Fatalf("run(--version) err = %v, want nil", err)
+		}
+		if got, want := out.String(), formatVersion()+"\n"; got != want {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("nil stdout writer falls back safely", func(t *testing.T) {
+		t.Parallel()
+
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		if err := run(t.Context(), []string{"--version"}, emptyEnv, nil, logger); err != nil {
+			t.Fatalf("run(--version, nil stdout) err = %v, want nil", err)
+		}
+	})
+
+	t.Run("write error is returned wrapped", func(t *testing.T) {
+		t.Parallel()
+
+		writeErr := errors.New("broken pipe")
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := run(t.Context(), []string{"--version"}, emptyEnv, failingWriter{err: writeErr}, logger)
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("run(--version, failingWriter) err = %v, want errors.Is(_, %v)", err, writeErr)
+		}
+	})
+}
+
+func TestRunWithBuildInfo_CustomVersionInHealthzAndStartupLog(t *testing.T) {
+	t.Parallel()
+
+	dbPath := filepath.Join(t.TempDir(), "custom-ver.db")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	custom := buildInfo{version: "v0.9.0-test", commit: "abc1234", buildDate: "2026-12-01T00:00:00Z"}
+
+	readyCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithBuildInfo(ctx, []string{
+			"--store-driver=sqlite",
+			"--store-dsn=" + dbPath,
+			"--node-name=ver-node",
+			"--health-addr=127.0.0.1:0",
+		}, func(string) string { return "" }, io.Discard, logger, custom, readyCh)
+	}()
+
+	var boundAddr string
+	select {
+	case boundAddr = <-readyCh:
+	case err := <-errCh:
+		t.Fatalf("runWithBuildInfo exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for qkmj startup")
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+boundAddr+"/healthz", http.NoBody)
+	if err != nil {
+		t.Fatalf("build healthz request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var payload map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode /healthz: %v", err)
+	}
+	if payload["status"] != "ok" ||
+		payload["version"] != "v0.9.0-test" ||
+		payload["node"] != "ver-node" ||
+		payload["driver"] != "sqlite" ||
+		payload["ai"] != "disabled" {
+		t.Fatalf("/healthz payload = %+v", payload)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("runWithBuildInfo shutdown err = %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "version=v0.9.0-test") {
+		t.Fatalf("startup log missing version=v0.9.0-test: %s", logBuf.String())
+	}
 }

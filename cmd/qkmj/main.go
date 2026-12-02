@@ -24,6 +24,45 @@ import (
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
+// Build metadata injected at link time via -ldflags -X.
+var (
+	version   = "dev"
+	commit    = "none"
+	buildDate = "unknown"
+)
+
+type buildInfo struct {
+	version   string
+	commit    string
+	buildDate string
+}
+
+func currentBuildInfo() buildInfo {
+	return buildInfo{
+		version:   version,
+		commit:    commit,
+		buildDate: buildDate,
+	}
+}
+
+func formatBuildInfo(info buildInfo) string {
+	return fmt.Sprintf("qkmj %s (commit=%s, built=%s)", info.version, info.commit, info.buildDate)
+}
+
+func formatVersion() string {
+	return formatBuildInfo(currentBuildInfo())
+}
+
+func writeVersion(stdout io.Writer, info buildInfo) error {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if _, err := fmt.Fprintln(stdout, formatBuildInfo(info)); err != nil {
+		return fmt.Errorf("write version output: %w", err)
+	}
+	return nil
+}
+
 type appConfig struct {
 	storeDriver         string
 	storeDSN            string
@@ -35,6 +74,7 @@ type appConfig struct {
 	geminiDecisionModel string
 	geminiChatModel     string
 	geminiBaseURL       string
+	showVersion         bool
 }
 
 func main() {
@@ -46,7 +86,7 @@ func mainExit() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, os.Args[1:], os.Getenv, logger); err != nil {
+	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout, logger); err != nil {
 		logger.Error("qkmj exited with error", "err", err)
 		return 1
 	}
@@ -69,6 +109,7 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	defaultBaseURL := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_BASE_URL")), bot.DefaultGoogleBaseURL)
 
 	var cfg appConfig
+	fs.BoolVar(&cfg.showVersion, "version", false, "print build version information and exit")
 	fs.StringVar(&cfg.storeDriver, "store-driver", defaultDriver, "storage backend driver: sqlite or rqlite")
 	fs.StringVar(&cfg.storeDSN, "store-dsn", defaultDSN, "sqlite path/:memory: or comma-separated rqlite URLs")
 	fs.StringVar(&cfg.rqliteConsistency, "rqlite-consistency", defaultConsistency, "rqlite read consistency: none, weak, or strong")
@@ -99,14 +140,29 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	return cfg, nil
 }
 
-func run(ctx context.Context, args []string, getenv func(string) string, logger *slog.Logger) error {
-	return runWithReady(ctx, args, getenv, logger, nil)
+func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer, logger *slog.Logger) error {
+	return runWithBuildInfo(ctx, args, getenv, stdout, logger, currentBuildInfo(), nil)
 }
 
 func runWithReady(ctx context.Context, args []string, getenv func(string) string, logger *slog.Logger, readyCh chan<- string) error {
+	return runWithBuildInfo(ctx, args, getenv, io.Discard, logger, currentBuildInfo(), readyCh)
+}
+
+func runWithBuildInfo(
+	ctx context.Context,
+	args []string,
+	getenv func(string) string,
+	stdout io.Writer,
+	logger *slog.Logger,
+	info buildInfo,
+	readyCh chan<- string,
+) error {
 	cfg, err := parseConfig(args, getenv)
 	if err != nil {
 		return err
+	}
+	if cfg.showVersion {
+		return writeVersion(stdout, info)
 	}
 
 	st, err := openStore(ctx, cfg)
@@ -135,13 +191,14 @@ func runWithReady(ctx context.Context, args []string, getenv func(string) string
 		return err
 	}
 	logger.Info("qkmj store ready",
+		"version", info.version,
 		"node", cfg.nodeName,
 		"driver", cfg.storeDriver,
 		"bots", len(bots),
 		"ai_enabled", aiEnabled,
 	)
 
-	srv, boundAddr, serveErrCh, err := startHealthServer(ctx, cfg, aiEnabled, logger)
+	srv, boundAddr, serveErrCh, err := startHealthServer(ctx, cfg, info.version, aiEnabled, logger)
 	if err != nil {
 		return err
 	}
@@ -149,9 +206,19 @@ func runWithReady(ctx context.Context, args []string, getenv func(string) string
 		readyCh <- boundAddr
 	}
 
+	return waitForShutdown(ctx, srv, serveErrCh, cfg.nodeName, logger)
+}
+
+func waitForShutdown(
+	ctx context.Context,
+	srv *http.Server,
+	serveErrCh <-chan error,
+	nodeName string,
+	logger *slog.Logger,
+) error {
 	select {
 	case <-ctx.Done():
-		logger.Info("shutting down qkmj", "node", cfg.nodeName)
+		logger.Info("shutting down qkmj", "node", nodeName)
 		if srv != nil {
 			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
@@ -275,7 +342,7 @@ func splitEndpoints(raw string) []string {
 	return out
 }
 
-func startHealthServer(ctx context.Context, cfg appConfig, aiEnabled bool, logger *slog.Logger) (srv *http.Server, boundAddr string, errCh <-chan error, err error) {
+func startHealthServer(ctx context.Context, cfg appConfig, appVersion string, aiEnabled bool, logger *slog.Logger) (srv *http.Server, boundAddr string, errCh <-chan error, err error) {
 	ch := make(chan error, 1)
 	if cfg.healthAddr == "" {
 		return nil, "", ch, nil
@@ -295,10 +362,11 @@ func startHealthServer(ctx context.Context, cfg appConfig, aiEnabled bool, logge
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if encErr := json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-			"node":   cfg.nodeName,
-			"driver": cfg.storeDriver,
-			"ai":     aiStatus,
+			"status":  "ok",
+			"version": appVersion,
+			"node":    cfg.nodeName,
+			"driver":  cfg.storeDriver,
+			"ai":      aiStatus,
 		}); encErr != nil {
 			logger.Warn("write healthz response failed", "err", encErr)
 		}
