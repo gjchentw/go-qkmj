@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gjchentw/go-qkmj/internal/bot"
+	"github.com/gjchentw/go-qkmj/internal/lobby"
 	"github.com/gjchentw/go-qkmj/internal/store"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
@@ -140,6 +141,11 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	return cfg, nil
 }
 
+type startupHooks struct {
+	readyAddr  chan<- string
+	readyLobby chan<- *lobby.Lobby
+}
+
 func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer, logger *slog.Logger) error {
 	return runWithBuildInfo(ctx, args, getenv, stdout, logger, currentBuildInfo(), nil)
 }
@@ -157,6 +163,18 @@ func runWithBuildInfo(
 	info buildInfo,
 	readyCh chan<- string,
 ) error {
+	return runWithHooks(ctx, args, getenv, stdout, logger, info, startupHooks{readyAddr: readyCh})
+}
+
+func runWithHooks(
+	ctx context.Context,
+	args []string,
+	getenv func(string) string,
+	stdout io.Writer,
+	logger *slog.Logger,
+	info buildInfo,
+	hooks startupHooks,
+) error {
 	cfg, err := parseConfig(args, getenv)
 	if err != nil {
 		return err
@@ -165,7 +183,10 @@ func runWithBuildInfo(
 		return writeVersion(stdout, info)
 	}
 
-	st, err := openStore(ctx, cfg)
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	st, err := openStore(runCtx, cfg)
 	if err != nil {
 		return err
 	}
@@ -176,20 +197,32 @@ func runWithBuildInfo(
 	}()
 
 	if cfg.bootstrapAdmin != "" {
-		if bootErr := st.BootstrapAdmin(ctx, cfg.bootstrapAdmin); bootErr != nil {
+		if bootErr := st.BootstrapAdmin(runCtx, cfg.bootstrapAdmin); bootErr != nil {
 			return fmt.Errorf("bootstrap admin %q: %w", cfg.bootstrapAdmin, bootErr)
 		}
 		logger.Info("bootstrapped admin role", "username", cfg.bootstrapAdmin)
 	}
 
-	bots, err := st.ListBotAccounts(ctx)
+	bots, err := st.ListBotAccounts(runCtx)
 	if err != nil {
 		return fmt.Errorf("verify built-in bot accounts: %w", err)
 	}
-	aiEnabled, err := initAI(ctx, cfg, st, len(bots), logger)
+	botFactory, aiEnabled, err := initAI(runCtx, cfg, st, len(bots), logger)
 	if err != nil {
 		return err
 	}
+
+	lb, err := startLobby(context.WithoutCancel(runCtx), cfg, st, botFactory, runCancel, logger)
+	if err != nil {
+		return fmt.Errorf("start lobby actor: %w", err)
+	}
+	// Guarantee Lobby stops before deferred st.Close() on any early return path.
+	defer lb.Close()
+
+	if hooks.readyLobby != nil {
+		hooks.readyLobby <- lb
+	}
+
 	logger.Info("qkmj store ready",
 		"version", info.version,
 		"node", cfg.nodeName,
@@ -198,24 +231,48 @@ func runWithBuildInfo(
 		"ai_enabled", aiEnabled,
 	)
 
-	srv, boundAddr, serveErrCh, err := startHealthServer(ctx, cfg, info.version, aiEnabled, logger)
+	srv, boundAddr, serveErrCh, err := startHealthServer(runCtx, cfg, info.version, aiEnabled, logger)
 	if err != nil {
 		return err
 	}
-	if readyCh != nil {
-		readyCh <- boundAddr
+	if hooks.readyAddr != nil {
+		hooks.readyAddr <- boundAddr
 	}
 
-	return waitForShutdown(ctx, srv, serveErrCh, cfg.nodeName, logger)
+	return waitForShutdown(runCtx, srv, lb, serveErrCh, cfg.nodeName, logger)
+}
+
+func startLobby(
+	ctx context.Context,
+	cfg appConfig,
+	st *store.Store,
+	botFactory table.BotFactory,
+	shutdownFn func(),
+	logger *slog.Logger,
+) (*lobby.Lobby, error) {
+	adapter := newStoreAdapter(st)
+	opts := []lobby.Option{
+		lobby.WithNodeName(cfg.nodeName),
+		lobby.WithHandSettler(adapter),
+		lobby.WithBlockChecker(adapter),
+		lobby.WithShutdownFunc(shutdownFn),
+		lobby.WithLogger(logger),
+	}
+	if botFactory != nil {
+		opts = append(opts, lobby.WithBotFactory(botFactory))
+	}
+	return lobby.NewLobby(ctx, adapter, opts...)
 }
 
 func waitForShutdown(
 	ctx context.Context,
 	srv *http.Server,
+	lb *lobby.Lobby,
 	serveErrCh <-chan error,
 	nodeName string,
 	logger *slog.Logger,
 ) error {
+	var runErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutting down qkmj", "node", nodeName)
@@ -223,29 +280,33 @@ func waitForShutdown(
 			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			if shutErr := srv.Shutdown(shutdownCtx); shutErr != nil {
-				return fmt.Errorf("shutdown health server: %w", shutErr)
+				runErr = fmt.Errorf("shutdown health server: %w", shutErr)
 			}
 		}
-		return nil
 	case srvErr := <-serveErrCh:
-		return srvErr
+		runErr = srvErr
 	}
+	// Strict shutdown order: HTTP health server -> Lobby Actor -> deferred Store.Close().
+	if lb != nil {
+		lb.Close()
+	}
+	return runErr
 }
 
-func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (bool, error) {
+func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (table.BotFactory, bool, error) {
 	botFactory, err := buildBotFactory(ctx, cfg, st, logger)
 	if errors.Is(err, bot.ErrAINotConfigured) {
 		logger.Info("qkmj ai disabled",
 			"node", cfg.nodeName,
 			"reason", bot.AINotConfiguredMessage,
 		)
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if botFactory == nil {
-		return false, nil
+		return nil, false, nil
 	}
 	logger.Info("qkmj ai ready",
 		"node", cfg.nodeName,
@@ -253,7 +314,7 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 		"decision_model", cfg.geminiDecisionModel,
 		"chat_model", cfg.geminiChatModel,
 	)
-	return true, nil
+	return botFactory, true, nil
 }
 
 func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
