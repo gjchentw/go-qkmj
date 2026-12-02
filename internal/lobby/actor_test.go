@@ -132,6 +132,58 @@ func TestLobby_AuthDuplicateLoginMaxOnlineAndParallelIsolation(t *testing.T) {
 	}
 }
 
+func TestLobby_LoginAndSessionPreferences(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	st := newFakeAccountStore()
+	st.seedAccount("Alice", "password123", RolePlayer)
+	wantPrefs := UserPreferences{
+		DefaultNote: "偏好測試桌",
+		Beep:        BeepPrefs{Turn: true, Chat: false, Invite: true, Prompt: true, Claim: true},
+		TileColors:  TileColorPrefs{Wan: "#ff0000", Suo: "#00ff00"},
+		Display:     DisplayPrefs{ColorLevel: "truecolor", AmbiguousWidth: "narrow", ASCIIBorders: true},
+		FunctionKeys: map[string]string{
+			"F1": "/free",
+			"F2": "/who",
+		},
+	}
+	if err := st.SavePreferences(ctx, "Alice", wantPrefs); err != nil {
+		t.Fatalf("SavePreferences: %v", err)
+	}
+
+	lb, err := NewLobby(ctx, st, WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if err != nil {
+		t.Fatalf("NewLobby: %v", err)
+	}
+	defer lb.Close()
+
+	sess, outcome, err := lb.Login(ctx, "Alice", "password123", false)
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if outcome.Preferences.DefaultNote != "偏好測試桌" || !outcome.Preferences.Display.ASCIIBorders || outcome.Preferences.FunctionKeys["F2"] != "/who" {
+		t.Fatalf("Login outcome.Preferences = %+v, want %+v", outcome.Preferences, wantPrefs)
+	}
+
+	gotPrefs, err := lb.SessionPreferences(ctx, sess.ID())
+	if err != nil {
+		t.Fatalf("SessionPreferences: %v", err)
+	}
+	if gotPrefs.DefaultNote != "偏好測試桌" || gotPrefs.TileColors.Wan != "#ff0000" {
+		t.Fatalf("SessionPreferences = %+v, want %+v", gotPrefs, wantPrefs)
+	}
+
+	if _, err := lb.SessionPreferences(ctx, "no-such-session"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("SessionPreferences(unknown) err = %v, want ErrSessionNotFound", err)
+	}
+
+	lb.Close()
+	if _, err := lb.SessionPreferences(ctx, sess.ID()); !errors.Is(err, ErrLobbyClosed) {
+		t.Fatalf("SessionPreferences(closed) err = %v, want ErrLobbyClosed", err)
+	}
+}
+
 func TestLobby_ConcurrentDuplicateLoginsAndSlowConsumerEviction(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

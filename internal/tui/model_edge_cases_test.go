@@ -1,0 +1,693 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/rules"
+	"github.com/gjchentw/go-qkmj/internal/table"
+)
+
+func TestOptionsAndEnumValidation(t *testing.T) {
+	t.Parallel()
+
+	client := newStubLobbyClient()
+
+	if _, err := NewModel(nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("NewModel(nil) err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewModel(client, nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("NewModel(nil opt) err = %v, want ErrInvalidConfig", err)
+	}
+
+	invalidOpts := []struct {
+		name string
+		opt  Option
+	}{
+		{"invalid color level", WithColorLevel(ColorLevelUnknown)},
+		{"invalid glyph mode", WithGlyphMode(GlyphModeUnknown)},
+		{"invalid size zero width", WithInitialSize(0, 24)},
+		{"invalid size zero height", WithInitialSize(80, 0)},
+		{"nil clock", WithClock(nil)},
+		{"nil logger", WithLogger(nil)},
+		{"non-positive timeout", WithOpTimeout(0)},
+	}
+	for _, tc := range invalidOpts {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := NewModel(client, tc.opt); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("NewModel(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			}
+		})
+	}
+
+	fixed := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	m, err := NewModel(
+		client,
+		WithVersion("v2.0"),
+		WithColorLevel(ColorLevel256),
+		WithNoColor(true),
+		WithGlyphMode(GlyphModeASCII),
+		WithInitialSize(100, 30),
+		WithClock(func() time.Time { return fixed }),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		WithOpTimeout(2*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("NewModel valid opts: %v", err)
+	}
+	if m.Init() != nil {
+		t.Fatalf("Init() should return nil")
+	}
+	if m.colorLevel != ColorLevelNone || m.glyphMode != GlyphModeASCII {
+		t.Fatalf("color=%v glyph=%v, want (none, ascii)", m.colorLevel, m.glyphMode)
+	}
+
+	// Verify enum Valid() and String() across all values.
+	for _, cl := range []ColorLevel{ColorLevelUnknown, ColorLevelNone, ColorLevel16, ColorLevel256, ColorLevelTrueColor, ColorLevel(99)} {
+		if cl.String() == "" {
+			t.Fatalf("ColorLevel(%d).String() empty", cl)
+		}
+	}
+	for _, gm := range []GlyphMode{GlyphModeUnknown, GlyphModeNarrow, GlyphModeWide, GlyphModeASCII, GlyphMode(99)} {
+		if gm.String() == "" {
+			t.Fatalf("GlyphMode(%d).String() empty", gm)
+		}
+	}
+	if PhaseUnknown.Valid() || !PhaseLobby.Valid() || !PhasePlaying.Valid() {
+		t.Fatalf("ShellPhase.Valid() mismatch")
+	}
+	if InputModeUnknown.Valid() || !InputModeTalk.Valid() || !InputModePrompt.Valid() {
+		t.Fatalf("InputMode.Valid() mismatch")
+	}
+}
+
+func TestModel_AuthErrorsRetriesAndPasswdCancel(t *testing.T) {
+	t.Parallel()
+
+	// Test formatAuthError mapping for all lobby sentinels.
+	sentinels := []error{
+		lobby.ErrInvalidUsername,
+		lobby.ErrReservedUsername,
+		lobby.ErrUsernameTaken,
+		lobby.ErrInvalidPassword,
+		lobby.ErrInvalidCredentials,
+		lobby.ErrBotLoginForbidden,
+		lobby.ErrServerFull,
+		errors.New("other error"),
+	}
+	for _, err := range sentinels {
+		if got := formatAuthError(err); got == "" {
+			t.Fatalf("formatAuthError(%v) returned empty string", err)
+		}
+	}
+
+	client := newStubLobbyClient()
+	m, err := NewModel(client)
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+
+	// Unexpected LookupAccount error stays in PhaseWaitName.
+	m.Update(lookupResultMsg{username: "bob", found: false, err: errors.New("db offline")})
+	if m.Phase() != PhaseWaitName {
+		t.Fatalf("expected PhaseWaitName after lookup error, got %v", m.Phase())
+	}
+
+	// New user flow: 'n' returns to PhaseWaitName; 'y' -> short password -> mismatch -> register error.
+	m.Update(lookupResultMsg{username: "newbie", found: false, err: lobby.ErrAccountNotFound})
+	if m.Phase() != PhaseWaitNewUser {
+		t.Fatalf("expected PhaseWaitNewUser, got %v", m.Phase())
+	}
+	m.Update(tea.PasteMsg{Content: "n"})
+	m.Update(keyCode(tea.KeyEnter))
+	if m.Phase() != PhaseWaitName {
+		t.Fatalf("expected PhaseWaitName after declining register, got %v", m.Phase())
+	}
+
+	m.Update(lookupResultMsg{username: "newbie", found: false, err: lobby.ErrAccountNotFound})
+	m.Update(keyText("y"))
+	m.Update(keyCode(tea.KeyEnter))
+	if m.Phase() != PhaseWaitNewPassword {
+		t.Fatalf("expected PhaseWaitNewPassword, got %v", m.Phase())
+	}
+	// Short password rejected.
+	m.Update(tea.PasteMsg{Content: "short"})
+	m.Update(keyCode(tea.KeyEnter))
+	if m.Phase() != PhaseWaitNewPassword {
+		t.Fatalf("expected PhaseWaitNewPassword after short password, got %v", m.Phase())
+	}
+	// Valid password then mismatched confirm resets to PhaseWaitNewPassword.
+	m.Update(tea.PasteMsg{Content: "GoodPass123"})
+	m.Update(keyCode(tea.KeyEnter))
+	if m.Phase() != PhaseWaitConfirmPassword {
+		t.Fatalf("expected PhaseWaitConfirmPassword, got %v", m.Phase())
+	}
+	m.Update(tea.PasteMsg{Content: "WrongConfirm"})
+	m.Update(keyCode(tea.KeyEnter))
+	if m.Phase() != PhaseWaitNewPassword {
+		t.Fatalf("expected PhaseWaitNewPassword after mismatch, got %v", m.Phase())
+	}
+	// Register error prints message and returns to PhaseWaitName.
+	m.Update(registerResultMsg{err: lobby.ErrUsernameTaken})
+	if m.Phase() != PhaseWaitName {
+		t.Fatalf("expected PhaseWaitName after register error, got %v", m.Phase())
+	}
+
+	// Banned account login error.
+	m.Update(loginResultMsg{err: &lobby.AccountBannedError{Reason: "洗分"}})
+	if m.Phase() != PhaseWaitName {
+		t.Fatalf("expected PhaseWaitName after banned error, got %v", m.Phase())
+	}
+
+	// Duplicate kill declined -> tea.Quit.
+	m.Update(loginResultMsg{err: lobby.ErrAlreadyOnline})
+	if m.Phase() != PhaseWaitKillDup {
+		t.Fatalf("expected PhaseWaitKillDup, got %v", m.Phase())
+	}
+	m.Update(keyText("n"))
+	_, quitCmd := m.Update(keyCode(tea.KeyEnter))
+	if quitCmd == nil {
+		t.Fatalf("expected tea.Quit cmd when declining duplicate kill")
+	}
+	if _, isQuit := quitCmd().(tea.QuitMsg); !isQuit {
+		t.Fatalf("expected tea.QuitMsg when declining duplicate kill")
+	}
+
+	// 3 consecutive wrong passwords -> tea.Quit.
+	m.phase = PhaseWaitPassword
+	m.passwordTries = 0
+	for i := range 2 {
+		_, cmd := m.Update(loginResultMsg{err: lobby.ErrInvalidCredentials})
+		if cmd != nil {
+			t.Fatalf("attempt %d should not quit yet", i+1)
+		}
+	}
+	_, cmd3 := m.Update(loginResultMsg{err: lobby.ErrInvalidCredentials})
+	if cmd3 == nil {
+		t.Fatalf("expected tea.Quit on 3rd failed password")
+	}
+	if _, isQuit := cmd3().(tea.QuitMsg); !isQuit {
+		t.Fatalf("expected tea.QuitMsg on 3rd failed password")
+	}
+
+	// /passwd sub-flow edge cases: Esc cancel, empty old password cancel, short new, mismatch, server error.
+	m.phase = PhaseLobby
+	m.inputMode = InputModeTalk
+	m.startPasswdPrompt()
+	if text, _, _ := m.activePromptDisplay(); !strings.Contains(text, "舊密碼") {
+		t.Fatalf("unexpected old password prompt: %q", text)
+	}
+	// Cancel via Esc.
+	m.Update(keyCode(tea.KeyEsc))
+	if m.passwdStep != passwdStepNone || m.InputMode() != InputModeTalk {
+		t.Fatalf("expected Esc to cancel passwd prompt, step=%v mode=%v", m.passwdStep, m.InputMode())
+	}
+	// Cancel via empty Enter on old password.
+	m.startPasswdPrompt()
+	m.Update(keyCode(tea.KeyEnter))
+	if m.passwdStep != passwdStepNone {
+		t.Fatalf("expected empty old password to cancel passwd")
+	}
+	// Short new password and mismatch confirm.
+	m.startPasswdPrompt()
+	m.Update(tea.PasteMsg{Content: "secret123"})
+	m.Update(keyCode(tea.KeyEnter))
+	if text, _, _ := m.activePromptDisplay(); !strings.Contains(text, "新密碼") {
+		t.Fatalf("unexpected new password prompt: %q", text)
+	}
+	m.Update(tea.PasteMsg{Content: "123"})
+	m.Update(keyCode(tea.KeyEnter))
+	if m.passwdStep != passwdStepNew {
+		t.Fatalf("expected short new password to stay at passwdStepNew")
+	}
+	m.Update(tea.PasteMsg{Content: "NewStrong99"})
+	m.Update(keyCode(tea.KeyEnter))
+	if text, _, _ := m.activePromptDisplay(); !strings.Contains(text, "再輸入一次") {
+		t.Fatalf("unexpected confirm prompt: %q", text)
+	}
+	m.Update(tea.PasteMsg{Content: "Different99"})
+	m.Update(keyCode(tea.KeyEnter))
+	if m.passwdStep != passwdStepNew {
+		t.Fatalf("expected mismatch confirm to reset to passwdStepNew")
+	}
+	m.Update(passwdResultMsg{err: lobby.ErrInvalidCredentials})
+	if m.passwdStep != passwdStepNone || m.InputMode() != InputModeTalk {
+		t.Fatalf("expected passwdResultMsg error to exit passwd prompt")
+	}
+}
+
+func TestModel_LobbyEventsPagerWindowSizeAndTalkShortcuts(t *testing.T) {
+	t.Parallel()
+
+	client := newStubLobbyClient()
+	m, err := NewModel(client)
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	m.phase = PhaseLobby
+	m.inputMode = InputModeTalk
+	m.sessionID = "sess-1"
+	m.username = "alice"
+
+	// WindowSizeMsg too small hides cursor in View().
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	if v := m.View(); v.Cursor != nil {
+		t.Fatalf("expected nil cursor on undersized 60x20 terminal")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if v := m.View(); v.Cursor == nil {
+		t.Fatalf("expected hardware cursor on 100x30 terminal")
+	}
+
+	// Ctrl-L returns ClearScreen cmd.
+	_, clearCmd := m.Update(keyCtrl('l'))
+	if clearCmd == nil {
+		t.Fatalf("expected ClearScreen cmd on Ctrl-L")
+	}
+
+	// All Lobby list and notification events format and append cleanly.
+	lobbyEvents := []lobby.Event{
+		lobby.NoticeEvent{Text: "hello notice", IsError: false},
+		lobby.NoticeEvent{Text: "err notice", IsError: true},
+		lobby.HelpEvent{Entries: []lobby.HelpEntry{{Command: "/help", Aliases: "/h", Description: "說明"}}},
+		lobby.PlayerListEvent{Usernames: []string{"alice", "bob"}},
+		lobby.TableListEvent{Tables: []lobby.TableListing{{HostUsername: "alice", SeatedCount: 2, Note: "hi", HasPassword: true}}},
+		lobby.WhoEvent{HostUsername: "alice", Seats: []table.SeatSummary{{Seat: rules.Seat1, Username: "alice"}, {Seat: rules.Seat2, Username: "QKMJ0", IsBot: true}}},
+		lobby.FindEvent{Target: "bob", Found: true, Online: true, HostUsername: "alice"},
+		lobby.StatEvent{Account: lobby.AccountInfo{Username: "alice", Balance: 20000, LoginCount: 2, GamesPlayed: 1}, OnlineCount: 1},
+		lobby.BlockListEvent{Blocked: []string{"troll"}},
+		lobby.WhisperEvent{From: "alice", To: "bob", Message: "hi", SelfCopy: true},
+		lobby.WhisperEvent{From: "bob", To: "alice", Message: "yo", SelfCopy: false},
+		lobby.InviteEvent{From: "bob", HostUsername: "bob"},
+		lobby.BroadcastEvent{From: "admin", Message: "maintenance"},
+		lobby.TableDetachedEvent{Reason: "已離開牌桌"},
+	}
+	for _, ev := range lobbyEvents {
+		m.Update(lobbyEventMsg{ev: ev})
+	}
+	// Overflow 400-line ring buffer cap.
+	for range 410 {
+		m.appendMessage("line", false, false)
+	}
+	if len(m.messages) != 400 {
+		t.Fatalf("message ring cap = %d, want 400", len(m.messages))
+	}
+
+	// Talk shortcuts: paste, left, right, home, end, delete, backspace, ctrl+u, history prev/next, F2/F3/F4.
+	m.Update(tea.PasteMsg{Content: "abc"})
+	m.Update(keyCode(tea.KeyLeft))
+	m.Update(keyCode(tea.KeyRight))
+	m.Update(keyCode(tea.KeyHome))
+	m.Update(keyCode(tea.KeyDelete))
+	m.Update(keyCode(tea.KeyEnd))
+	m.Update(keyCode(tea.KeyBackspace))
+	if m.talkEditor.Value() != "b" {
+		t.Fatalf("after edits talkEditor = %q, want %q", m.talkEditor.Value(), "b")
+	}
+	_, cmd := m.Update(keyCode(tea.KeyEnter))
+	pumpCmd(t, m, cmd)
+	m.Update(keyCode(tea.KeyUp))
+	if m.talkEditor.Value() != "b" {
+		t.Fatalf("HistoryPrev expected %q, got %q", "b", m.talkEditor.Value())
+	}
+	m.Update(keyCode(tea.KeyDown))
+	m.Update(keyCtrl('u'))
+	// Function keys F2, F3, F4.
+	for _, fk := range []rune{tea.KeyF2, tea.KeyF3, tea.KeyF4} {
+		_, fcmd := m.Update(keyCode(fk))
+		pumpCmd(t, m, fcmd)
+	}
+	// Empty enter does nothing.
+	if _, ecmd := m.Update(keyCode(tea.KeyEnter)); ecmd != nil {
+		t.Fatalf("empty Enter in Talk mode should return nil cmd")
+	}
+
+	// ExecLine error & ActionResult error display messages.
+	m.Update(execLineResultMsg{err: errors.New("boom")})
+	m.Update(actionResultMsg{err: errors.New("bad move")})
+
+	// Pager navigation across 2 pages.
+	m.pagerLines = make([]string, LobbyMsgH+5)
+	for i := range m.pagerLines {
+		m.pagerLines[i] = "pager line"
+	}
+	canvas, _, _ := m.RenderCanvas()
+	if !strings.Contains(canvas.PlainRow(23, FrameCols), "下一頁") {
+		t.Fatalf("expected next-page prompt on pager page 0, got %q", canvas.PlainRow(23, FrameCols))
+	}
+	m.Update(keyText("x")) // ignored non-Enter
+	if m.pagerPage != 0 {
+		t.Fatalf("non-Enter should not advance pager")
+	}
+	m.Update(keyCode(tea.KeyEnter))
+	if m.pagerPage != 1 {
+		t.Fatalf("Enter should advance pager to page 1, got %d", m.pagerPage)
+	}
+	m.Update(keyCode(tea.KeyEnter))
+	if len(m.pagerLines) != 0 || m.pagerPage != 0 {
+		t.Fatalf("final Enter should close pager")
+	}
+
+	// DisconnectedEvent and lobbyEventMsg{closed: true} quit cleanly.
+	_, discCmd := m.Update(lobbyEventMsg{ev: lobby.DisconnectedEvent{Message: "bye"}})
+	if discCmd == nil {
+		t.Fatalf("expected tea.Quit on DisconnectedEvent")
+	}
+	m.quitting = false
+	_, closedCmd := m.Update(lobbyEventMsg{closed: true})
+	if closedCmd == nil {
+		t.Fatalf("expected tea.Quit on closed lobby channel")
+	}
+
+	// Ctrl-C calls Disconnect and returns disconnectDoneMsg -> tea.Quit.
+	m.quitting = false
+	m.sessionID = "sess-ctrlc"
+	_, ctrlCCmd := m.Update(keyCtrl('c'))
+	if ctrlCCmd == nil {
+		t.Fatalf("expected disconnect cmd on Ctrl-C")
+	}
+	doneMsg := ctrlCCmd()
+	if _, ok := doneMsg.(disconnectDoneMsg); !ok {
+		t.Fatalf("expected disconnectDoneMsg, got %T", doneMsg)
+	}
+	_, finalQuit := m.Update(doneMsg)
+	if finalQuit == nil {
+		t.Fatalf("expected tea.Quit after disconnectDoneMsg")
+	}
+}
+
+func TestModel_TableEventsPromptsSubChoicesAndAllSeatMelds(t *testing.T) {
+	t.Parallel()
+
+	client := newStubLobbyClient()
+	fixed := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	m, err := NewModel(client, WithClock(func() time.Time { return fixed }))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+
+	var submitted []rules.PlayerAction
+	m.submitActionFn = func(_ context.Context, act rules.PlayerAction) error {
+		submitted = append(submitted, act)
+		return nil
+	}
+
+	m.phase = PhasePlaying
+	m.inputMode = InputModePlay
+	m.viewerSeat = rules.Seat1
+	m.tableID = "t1"
+	m.timerRunning = true
+
+	// timerTickMsg reschedules in Playing, stops outside Playing.
+	if _, cmd := m.Update(timerTickMsg{now: fixed}); cmd == nil {
+		t.Fatalf("expected timerTickMsg to reschedule in PhasePlaying")
+	}
+
+	// Stale snapshot sequence is ignored; current sequence is applied and recovers prompts.
+	m.snapshotSeq = 5
+	m.Update(tableSnapshotMsg{tableID: "t1", seq: 4, view: table.PlayerView{Table: table.Summary{Note: "stale"}}})
+	if m.tableSummary.Note == "stale" {
+		t.Fatalf("stale snapshot seq 4 should be ignored when current seq is 5")
+	}
+
+	// Snapshot with SelfPromptDetail recovers InputModeAction automatically.
+	selfDetail := rules.SelfDeclarePromptEvent{
+		Seat:               rules.Seat1,
+		CanSelfWin:         true,
+		CanRiichi:          true,
+		CanNineTerminals:   true,
+		ConcealedKongTiles: []rules.Tile{rules.Wan1},
+		AddedKongTiles:     []rules.Tile{rules.Suo5},
+		RiichiDiscardTiles: []rules.Tile{rules.Tong2, rules.Tong3},
+	}
+	snap := &rules.HandSnapshot{
+		RoundWind:         rules.WindEast,
+		Dealer:            rules.Seat1,
+		DealerStreak:      2,
+		CurrentTurn:       rules.Seat1,
+		TurnPhase:         rules.PhaseWaitSelfDeclare,
+		DrawableRemaining: 40,
+		Seats: map[rules.Seat]rules.SeatPublicView{
+			rules.Seat1: {
+				Seat:     rules.Seat1,
+				SeatWind: rules.WindEast,
+				Melds: []rules.PublicMeld{
+					{Kind: rules.MeldChow, Tiles: []rules.Tile{rules.Wan1, rules.Wan2, rules.Wan3}},
+					{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon}},
+				},
+			},
+			rules.Seat2: {
+				Seat:           rules.Seat2,
+				SeatWind:       rules.WindSouth,
+				ConcealedCount: 14, // 14%3 == 2 -> extra drawn slot!
+				Melds: []rules.PublicMeld{
+					{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.Suo2, rules.Suo2, rules.Suo2}},
+					{Kind: rules.MeldConcealedKong},
+				},
+			},
+			rules.Seat3: {
+				Seat:           rules.Seat3,
+				SeatWind:       rules.WindWest,
+				ConcealedCount: 14,
+				Melds: []rules.PublicMeld{
+					{Kind: rules.MeldConcealedKong},
+				},
+			},
+			rules.Seat4: {
+				Seat:           rules.Seat4,
+				SeatWind:       rules.WindNorth,
+				ConcealedCount: 14,
+				Melds: []rules.PublicMeld{
+					{Kind: rules.MeldAddedKong, Tiles: []rules.Tile{rules.NorthWind, rules.NorthWind, rules.NorthWind, rules.NorthWind}},
+					{Kind: rules.MeldConcealedKong},
+				},
+			},
+		},
+		ThinkingTime: map[rules.Seat]time.Duration{
+			rules.Seat1: 10 * time.Second,
+		},
+		Private: rules.PlayerPrivateView{
+			Seat:             rules.Seat1,
+			Concealed:        []rules.Tile{rules.Wan1, rules.Wan2, rules.Wan3, rules.Suo4, rules.Suo5, rules.Suo6, rules.Tong2, rules.Tong3},
+			LastDrawn:        rules.Tong3,
+			SelfPromptDetail: &selfDetail,
+		},
+	}
+	m.Update(tableSnapshotMsg{tableID: "t1", seq: 5, view: table.PlayerView{
+		Table: table.Summary{
+			State: table.StatePlaying,
+			Seats: []table.SeatSummary{
+				{Seat: rules.Seat1, Username: "alice", Balance: 20000},
+				{Seat: rules.Seat2, Username: "QKMJ0", Balance: 20000, IsBot: true},
+				{Seat: rules.Seat3, Username: "QKMJ1", Balance: 20000, IsBot: true},
+				{Seat: rules.Seat4, Username: "QKMJ2", Balance: 20000, IsBot: true},
+			},
+		},
+		Hand: snap,
+	}})
+	if m.InputMode() != InputModeAction || !m.actionOpts.CanRiichi || !m.actionOpts.CanNineTerminals {
+		t.Fatalf("expected snapshot sync to activate self-declare prompt, mode=%v opts=%+v", m.InputMode(), m.actionOpts)
+	}
+
+	// Render with all 4 seats' melds (open + concealed kong) and verify 5聽/6九 selection highlight.
+	m.actionOpts.Selected = 5
+	c5, cx5, cy5 := m.RenderCanvas()
+	if cx5 != 61 || cy5 != 16 {
+		t.Fatalf("Selected=5 cursor = (%d,%d), want (61,16)", cx5, cy5)
+	}
+	if w := c5.RowWidth(16, FrameCols); w != FrameCols {
+		t.Fatalf("row 16 width = %d, want %d", w, FrameCols)
+	}
+	m.actionOpts.Selected = 6
+	_, cx6, cy6 := m.RenderCanvas()
+	if cx6 != 68 || cy6 != 16 {
+		t.Fatalf("Selected=6 cursor = (%d,%d), want (68,16)", cx6, cy6)
+	}
+
+	// Test multi-Kong picker: press '3' -> SubChoiceKong -> Right -> Left -> Esc -> '3' -> '2' (AddedKong).
+	m.Update(keyText("3"))
+	if m.InputMode() != InputModeChow || m.subChoice == nil || m.subChoice.Kind != SubChoiceKong {
+		t.Fatalf("expected SubChoiceKong, mode=%v sc=%+v", m.InputMode(), m.subChoice)
+	}
+	m.Update(keyCode(tea.KeyRight))
+	if m.subChoice.Selected != 1 {
+		t.Fatalf("expected SubChoiceKong Selected=1, got %d", m.subChoice.Selected)
+	}
+	m.Update(keyCode(tea.KeyLeft))
+	m.Update(keyCode(tea.KeyEsc))
+	if m.InputMode() != InputModeAction {
+		t.Fatalf("Esc from SubChoiceKong should return to InputModeAction, got %v", m.InputMode())
+	}
+	m.Update(keyText("3"))
+	_, kongCmd := m.Update(keyText("2"))
+	pumpCmd(t, m, kongCmd)
+	if len(submitted) == 0 || submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareAddedKong || submitted[len(submitted)-1].Tile != rules.Suo5 {
+		t.Fatalf("expected SelfDeclareAddedKong(Suo5), got %+v", submitted)
+	}
+
+	// Test multi-Riichi picker + single Riichi + NineTerminals + SelfWin + SelfPass.
+	m.activateSelfDeclarePrompt(selfDetail)
+	m.Update(keyText("5"))
+	if m.subChoice == nil || m.subChoice.Kind != SubChoiceRiichi {
+		t.Fatalf("expected SubChoiceRiichi")
+	}
+	_, riichiCmd := m.Update(keyText("2"))
+	pumpCmd(t, m, riichiCmd)
+	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareRiichi || submitted[len(submitted)-1].Tile != rules.Tong3 {
+		t.Fatalf("expected SelfDeclareRiichi(Tong3), got %+v", submitted[len(submitted)-1])
+	}
+
+	// Single Riichi submits directly.
+	singleSelf := rules.SelfDeclarePromptEvent{
+		Seat:               rules.Seat1,
+		CanRiichi:          true,
+		CanNineTerminals:   true,
+		AddedKongTiles:     []rules.Tile{rules.Wan1},
+		RiichiDiscardTiles: []rules.Tile{rules.Tong2},
+	}
+	m.activateSelfDeclarePrompt(singleSelf)
+	_, r1 := m.Update(keyText("5"))
+	pumpCmd(t, m, r1)
+	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareRiichi {
+		t.Fatalf("expected direct SelfDeclareRiichi")
+	}
+	m.activateSelfDeclarePrompt(singleSelf)
+	_, k1 := m.Update(keyText("3"))
+	pumpCmd(t, m, k1)
+	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareAddedKong {
+		t.Fatalf("expected direct SelfDeclareAddedKong")
+	}
+	m.activateSelfDeclarePrompt(singleSelf)
+	_, nt := m.Update(keyText("6"))
+	pumpCmd(t, m, nt)
+	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareNineTerminals {
+		t.Fatalf("expected SelfDeclareNineTerminals")
+	}
+	m.activateSelfDeclarePrompt(selfDetail)
+	_, sw := m.Update(keyText("4"))
+	pumpCmd(t, m, sw)
+	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareSelfWin {
+		t.Fatalf("expected SelfDeclareSelfWin")
+	}
+	m.activateSelfDeclarePrompt(selfDetail)
+	_, sp := m.Update(keyText("0"))
+	pumpCmd(t, m, sp)
+	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclarePass || m.playSub != PlaySubWaitThrow {
+		t.Fatalf("expected SelfDeclarePass + PlaySubWaitThrow")
+	}
+
+	// Claim actions: single chow, pong, kong, win, pass.
+	claimEv := rules.ClaimPromptEvent{
+		Seat:    rules.Seat1,
+		Options: []rules.ClaimKind{rules.ClaimChow, rules.ClaimPong, rules.ClaimKong, rules.ClaimWin},
+		ChowOptions: []rules.ChowOption{
+			{Tiles: [3]rules.Tile{rules.Wan1, rules.Wan2, rules.Wan3}},
+		},
+	}
+	for _, tc := range []struct {
+		key  string
+		want rules.ClaimKind
+	}{
+		{"1", rules.ClaimChow},
+		{"2", rules.ClaimPong},
+		{"3", rules.ClaimKong},
+		{"4", rules.ClaimWin},
+		{"0", rules.ClaimPass},
+	} {
+		m.activateClaimPrompt(claimEv)
+		_, ccmd := m.Update(keyText(tc.key))
+		pumpCmd(t, m, ccmd)
+		if submitted[len(submitted)-1].Claim != tc.want {
+			t.Fatalf("claim key %q submitted %v, want %v", tc.key, submitted[len(submitted)-1].Claim, tc.want)
+		}
+	}
+
+	// Test PlaySubWaitDraw + Space draw, and uppercase quick discard 'A'.
+	m.playSub = PlaySubWaitDraw
+	m.inputMode = InputModePlay
+	_, drawCmd := m.Update(keyCode(tea.KeySpace))
+	pumpCmd(t, m, drawCmd)
+	if submitted[len(submitted)-1].Kind != rules.ActionDraw {
+		t.Fatalf("expected ActionDraw on Space")
+	}
+	m.playSub = PlaySubWaitThrow
+	_, upperCmd := m.Update(keyText("A"))
+	pumpCmd(t, m, upperCmd)
+	if submitted[len(submitted)-1].Kind != rules.ActionDiscard {
+		t.Fatalf("expected ActionDiscard on uppercase A")
+	}
+
+	// Revealed hands & Win overlay with SelfDraw + DealerExtraFan + active PromptText in Playing screen.
+	snap.Revealed = map[rules.Seat]rules.SeatReveal{
+		rules.Seat1: {Concealed: snap.Private.Concealed, Melds: snap.Seats[rules.Seat1].Melds},
+		rules.Seat2: {Concealed: []rules.Tile{rules.Suo1, rules.Suo2}, Melds: []rules.PublicMeld{{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.Suo9}}}},
+		rules.Seat3: {Concealed: []rules.Tile{rules.Wan1, rules.Wan2}, Melds: []rules.PublicMeld{{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.Wan9}}}},
+		rules.Seat4: {Concealed: []rules.Tile{rules.Tong1, rules.Tong2}, Melds: []rules.PublicMeld{{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.Tong9}}}},
+	}
+	m.handleHandSettled(rules.HandSettledEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:       rules.Seat1,
+			WinKind:      rules.WinSelfDraw,
+			DealerStreak: 2,
+			TotalFan:     7,
+			Fans:         []rules.Fan{{Name: "門清自摸", Points: 3}, {Name: "莊家連二拉二", Points: 5}},
+		},
+		Balances: map[rules.Seat]rules.SeatBalanceChange{
+			rules.Seat1: {Before: 20000, Delta: 3000, After: 23000},
+			rules.Seat2: {Before: 20000, Delta: -1000, After: 19000},
+		},
+	})
+	winCanvas, _, _ := m.RenderCanvas()
+	if !strings.Contains(winCanvas.PlainRow(5, FrameCols), "自摸") {
+		t.Fatalf("expected 自摸 in self-draw win overlay, got %q", winCanvas.PlainRow(5, FrameCols))
+	}
+
+	// RenderTableCanvas with active /passwd PromptText.
+	m.waitEnterPrompt = ""
+	m.overlay = OverlayNone
+	m.startPasswdPrompt()
+	promptCanvas, _, cyP := m.RenderCanvas()
+	if cyP != 23 || !strings.Contains(promptCanvas.PlainRow(23, FrameCols), "舊密碼") {
+		t.Fatalf("expected passwd prompt on table row 23, cy=%d row=%q", cyP, promptCanvas.PlainRow(23, FrameCols))
+	}
+	m.cancelPasswdPrompt()
+
+	// Table events: Chat, MutedChanged (true & false), NoteChanged, SettlementFailed, Rules MeldDeclared/MatchAborted, SeatLeft -> AtTable, Dissolved -> Lobby.
+	tableEvents := []table.Event{
+		table.ChatEvent{Username: "alice", Message: "gg"},
+		table.MutedChangedEvent{ByUsername: "alice", Muted: true},
+		table.MutedChangedEvent{ByUsername: "alice", Muted: false},
+		table.NoteChangedEvent{Note: "new note"},
+		table.SettlementFailedEvent{Err: errors.New("write err")},
+		table.RulesEvent{Event: rules.MeldDeclaredEvent{Seat: rules.Seat1, Meld: rules.PublicMeld{Kind: rules.MeldPong}}},
+		table.RulesEvent{Event: rules.MatchAbortedEvent{}},
+		table.SeatLeftEvent{Username: "QKMJ2", SeatedCount: 3},
+	}
+	for _, tev := range tableEvents {
+		m.Update(tableEventMsg{tableID: "t1", ev: tev})
+	}
+	if m.Phase() != PhaseAtTable || m.tableSummary.Note != "new note" {
+		t.Fatalf("expected PhaseAtTable and updated note, phase=%v note=%q", m.Phase(), m.tableSummary.Note)
+	}
+	// timerTickMsg outside Playing clears timerRunning.
+	m.Update(timerTickMsg{now: fixed})
+	if m.timerRunning {
+		t.Fatalf("expected timerRunning=false outside PhasePlaying")
+	}
+
+	m.Update(tableEventMsg{tableID: "t1", ev: table.DissolvedEvent{}})
+	if m.Phase() != PhaseLobby {
+		t.Fatalf("expected PhaseLobby after DissolvedEvent, got %v", m.Phase())
+	}
+	m.Update(tableEventMsg{tableID: "", closed: true})
+}

@@ -282,10 +282,11 @@ type AccountRank struct {
 	Total     int64
 }
 
-// AuthOutcome combines an authenticated account with whether QKMJ 95p3 login relief was granted.
+// AuthOutcome combines an authenticated account with login relief status and persisted preferences.
 type AuthOutcome struct {
 	Account       AccountInfo
 	ReliefGranted bool
+	Preferences   UserPreferences
 }
 
 // BeepPrefs stores per-event sound alert toggles.

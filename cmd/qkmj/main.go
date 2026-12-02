@@ -19,10 +19,13 @@ import (
 	"syscall"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/gjchentw/go-qkmj/internal/bot"
 	"github.com/gjchentw/go-qkmj/internal/lobby"
 	"github.com/gjchentw/go-qkmj/internal/store"
 	"github.com/gjchentw/go-qkmj/internal/table"
+	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
 // Build metadata injected at link time via -ldflags -X.
@@ -76,6 +79,7 @@ type appConfig struct {
 	geminiChatModel     string
 	geminiBaseURL       string
 	showVersion         bool
+	localTUI            bool
 }
 
 func main() {
@@ -111,6 +115,7 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 
 	var cfg appConfig
 	fs.BoolVar(&cfg.showVersion, "version", false, "print build version information and exit")
+	fs.BoolVar(&cfg.localTUI, "local-tui", false, "run interactive local terminal TUI against embedded Lobby and AI bots")
 	fs.StringVar(&cfg.storeDriver, "store-driver", defaultDriver, "storage backend driver: sqlite or rqlite")
 	fs.StringVar(&cfg.storeDSN, "store-dsn", defaultDSN, "sqlite path/:memory: or comma-separated rqlite URLs")
 	fs.StringVar(&cfg.rqliteConsistency, "rqlite-consistency", defaultConsistency, "rqlite read consistency: none, weak, or strong")
@@ -144,6 +149,7 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 type startupHooks struct {
 	readyAddr  chan<- string
 	readyLobby chan<- *lobby.Lobby
+	runTUI     func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer, logger *slog.Logger) error {
@@ -182,56 +188,43 @@ func runWithHooks(
 	if cfg.showVersion {
 		return writeVersion(stdout, info)
 	}
+	if cfg.localTUI && hooks.runTUI == nil {
+		// Prevent structured logs from corrupting the interactive AltScreen terminal.
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 
-	st, err := openStore(runCtx, cfg)
+	rt, err := setupRuntime(runCtx, cfg, runCancel, logger)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if closeErr := st.Close(); closeErr != nil {
+		if closeErr := rt.store.Close(); closeErr != nil {
 			logger.Error("close store failed", "err", closeErr)
 		}
 	}()
-
-	if cfg.bootstrapAdmin != "" {
-		if bootErr := st.BootstrapAdmin(runCtx, cfg.bootstrapAdmin); bootErr != nil {
-			return fmt.Errorf("bootstrap admin %q: %w", cfg.bootstrapAdmin, bootErr)
-		}
-		logger.Info("bootstrapped admin role", "username", cfg.bootstrapAdmin)
-	}
-
-	bots, err := st.ListBotAccounts(runCtx)
-	if err != nil {
-		return fmt.Errorf("verify built-in bot accounts: %w", err)
-	}
-	botFactory, aiEnabled, err := initAI(runCtx, cfg, st, len(bots), logger)
-	if err != nil {
-		return err
-	}
-
-	lb, err := startLobby(context.WithoutCancel(runCtx), cfg, st, botFactory, runCancel, logger)
-	if err != nil {
-		return fmt.Errorf("start lobby actor: %w", err)
-	}
-	// Guarantee Lobby stops before deferred st.Close() on any early return path.
-	defer lb.Close()
+	// Guarantee Lobby stops before deferred store.Close() on any early return path.
+	defer rt.lobby.Close()
 
 	if hooks.readyLobby != nil {
-		hooks.readyLobby <- lb
+		hooks.readyLobby <- rt.lobby
+	}
+
+	if cfg.localTUI {
+		return runLocalTUI(runCtx, rt.lobby, info.version, getenv, logger, hooks.runTUI)
 	}
 
 	logger.Info("qkmj store ready",
 		"version", info.version,
 		"node", cfg.nodeName,
 		"driver", cfg.storeDriver,
-		"bots", len(bots),
-		"ai_enabled", aiEnabled,
+		"bots", rt.botCount,
+		"ai_enabled", rt.aiEnabled,
 	)
 
-	srv, boundAddr, serveErrCh, err := startHealthServer(runCtx, cfg, info.version, aiEnabled, logger)
+	srv, boundAddr, serveErrCh, err := startHealthServer(runCtx, cfg, info.version, rt.aiEnabled, logger)
 	if err != nil {
 		return err
 	}
@@ -239,7 +232,124 @@ func runWithHooks(
 		hooks.readyAddr <- boundAddr
 	}
 
-	return waitForShutdown(runCtx, srv, lb, serveErrCh, cfg.nodeName, logger)
+	return waitForShutdown(runCtx, srv, rt.lobby, serveErrCh, cfg.nodeName, logger)
+}
+
+type runtimeHandles struct {
+	store     *store.Store
+	lobby     *lobby.Lobby
+	botCount  int
+	aiEnabled bool
+}
+
+func setupRuntime(
+	runCtx context.Context,
+	cfg appConfig,
+	runCancel context.CancelFunc,
+	logger *slog.Logger,
+) (runtimeHandles, error) {
+	st, err := openStore(runCtx, cfg)
+	if err != nil {
+		return runtimeHandles{}, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			if closeErr := st.Close(); closeErr != nil {
+				logger.Error("close store failed", "err", closeErr)
+			}
+		}
+	}()
+
+	if cfg.bootstrapAdmin != "" {
+		if bootErr := st.BootstrapAdmin(runCtx, cfg.bootstrapAdmin); bootErr != nil {
+			return runtimeHandles{}, fmt.Errorf("bootstrap admin %q: %w", cfg.bootstrapAdmin, bootErr)
+		}
+		logger.Info("bootstrapped admin role", "username", cfg.bootstrapAdmin)
+	}
+
+	bots, err := st.ListBotAccounts(runCtx)
+	if err != nil {
+		return runtimeHandles{}, fmt.Errorf("verify built-in bot accounts: %w", err)
+	}
+	botFactory, aiEnabled, err := initBotPool(runCtx, cfg, st, len(bots), logger)
+	if err != nil {
+		return runtimeHandles{}, err
+	}
+
+	lb, err := startLobby(context.WithoutCancel(runCtx), cfg, st, botFactory, runCancel, logger)
+	if err != nil {
+		return runtimeHandles{}, fmt.Errorf("start lobby actor: %w", err)
+	}
+	ready = true
+	return runtimeHandles{
+		store:     st,
+		lobby:     lb,
+		botCount:  len(bots),
+		aiEnabled: aiEnabled,
+	}, nil
+}
+
+func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (table.BotFactory, bool, error) {
+	botFactory, aiEnabled, err := initAI(ctx, cfg, st, botCount, logger)
+	if err != nil {
+		return nil, false, err
+	}
+	if botFactory == nil && cfg.localTUI {
+		localPool, poolErr := buildLocalBotFactory(ctx, st, logger)
+		if poolErr != nil {
+			return nil, false, poolErr
+		}
+		return localPool, true, nil
+	}
+	return botFactory, aiEnabled, nil
+}
+
+func buildLocalBotFactory(ctx context.Context, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
+	identities, err := loadBotIdentities(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("load local bot identities: %w", err)
+	}
+	pool, err := bot.NewPool(
+		identities,
+		bot.NewHeuristicPolicy(),
+		bot.WithAccountLoader(func(loadCtx context.Context) ([]table.PlayerIdentity, error) {
+			return loadBotIdentities(loadCtx, st)
+		}),
+		bot.WithPoolLogger(logger),
+		bot.WithPoolBotOptions(bot.WithBotLogger(logger)),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("init local heuristic bot pool: %w", err)
+	}
+	return pool, nil
+}
+
+func runLocalTUI(
+	ctx context.Context,
+	lb *lobby.Lobby,
+	appVersion string,
+	getenv func(string) string,
+	logger *slog.Logger,
+	runner func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error,
+) error {
+	model, err := tui.NewModel(
+		lb,
+		tui.WithVersion(appVersion),
+		tui.WithNoColor(strings.TrimSpace(getenv("NO_COLOR")) != ""),
+		tui.WithLogger(logger),
+	)
+	if err != nil {
+		return fmt.Errorf("init local tui model: %w", err)
+	}
+	if runner != nil {
+		return runner(ctx, lb, model)
+	}
+	prog := tea.NewProgram(model, tea.WithContext(ctx))
+	if _, err := prog.Run(); err != nil {
+		return fmt.Errorf("run local tui: %w", err)
+	}
+	return nil
 }
 
 func startLobby(

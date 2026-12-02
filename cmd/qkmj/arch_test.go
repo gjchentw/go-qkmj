@@ -46,8 +46,10 @@ func TestArchitecture_LayeringAndFrameworkBoundaries(t *testing.T) {
 		"github.com/gjchentw/go-kittyd",
 		"charm.land/wish",
 		"charm.land/bubbletea",
+		"charm.land/lipgloss",
 		"github.com/charmbracelet/wish",
 		"github.com/charmbracelet/bubbletea",
+		"github.com/charmbracelet/lipgloss",
 	}
 
 	// Pure domain layer (internal/rules) must not perform I/O, networking, or DB access.

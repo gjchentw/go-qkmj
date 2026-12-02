@@ -242,8 +242,9 @@ func (l *Lobby) Login(ctx context.Context, username, password string, forceKickD
 		return nil, AuthOutcome{}, err
 	}
 
-	defaultNote := l.loadDefaultNote(ctx, outcome.Account.Username)
-	sess, err := l.registerSession(ctx, outcome.Account, defaultNote, forceKickDuplicate)
+	prefs := l.loadPreferences(ctx, outcome.Account.Username)
+	outcome.Preferences = prefs
+	sess, err := l.registerSession(ctx, outcome.Account, strings.TrimSpace(prefs.DefaultNote), forceKickDuplicate)
 	if err != nil {
 		return nil, AuthOutcome{}, err
 	}
@@ -262,12 +263,26 @@ func (l *Lobby) Register(ctx context.Context, username, password string) (*Clien
 		return nil, AccountInfo{}, err
 	}
 
-	defaultNote := l.loadDefaultNote(ctx, acc.Username)
-	sess, err := l.registerSession(ctx, acc, defaultNote, false)
+	prefs := l.loadPreferences(ctx, acc.Username)
+	sess, err := l.registerSession(ctx, acc, strings.TrimSpace(prefs.DefaultNote), false)
 	if err != nil {
 		return nil, AccountInfo{}, err
 	}
 	return sess, acc, nil
+}
+
+// SessionPreferences returns the latest persisted UserPreferences for an active session.
+func (l *Lobby) SessionPreferences(ctx context.Context, sessionID string) (UserPreferences, error) {
+	if err := l.ensureOpen(); err != nil {
+		return UserPreferences{}, err
+	}
+	username, err := l.sessionUsername(ctx, sessionID)
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	storeCtx, cancel := context.WithTimeout(ctx, l.storeTimeout)
+	defer cancel()
+	return l.accounts.GetPreferences(storeCtx, username)
 }
 
 // ChangePassword verifies oldPassword and updates the account password for an active session.
@@ -555,14 +570,14 @@ func (l *Lobby) sessionUsername(ctx context.Context, sessionID string) (string, 
 	return username, opErr
 }
 
-func (l *Lobby) loadDefaultNote(ctx context.Context, username string) string {
+func (l *Lobby) loadPreferences(ctx context.Context, username string) UserPreferences {
 	storeCtx, cancel := context.WithTimeout(ctx, l.storeTimeout)
 	defer cancel()
 	prefs, err := l.accounts.GetPreferences(storeCtx, username)
 	if err != nil {
-		return ""
+		return UserPreferences{}
 	}
-	return strings.TrimSpace(prefs.DefaultNote)
+	return prefs
 }
 
 func (l *Lobby) collectTableListings(ctx context.Context, entries []*tableEntry, freeOnly bool) []TableListing {
