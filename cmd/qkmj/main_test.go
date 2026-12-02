@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,4 +203,173 @@ func TestRun_RejectsUnsupportedDriver(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unsupported store driver, got nil")
 	}
+}
+
+func TestParseReadConsistency(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		raw     string
+		want    store.ReadConsistency
+		wantErr bool
+	}{
+		{name: "none", raw: "none", want: store.ReadConsistencyNone},
+		{name: "weak explicit", raw: "weak", want: store.ReadConsistencyWeak},
+		{name: "empty defaults weak", raw: "", want: store.ReadConsistencyWeak},
+		{name: "strong", raw: "strong", want: store.ReadConsistencyStrong},
+		{name: "invalid rejected", raw: "linearizable", want: store.ReadConsistencyUnknown, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := parseReadConsistency(tt.raw)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseReadConsistency(%q) err = %v, wantErr %v", tt.raw, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("parseReadConsistency(%q) = %v, want %v", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplitEndpoints(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{name: "empty", raw: " , , ", want: nil},
+		{name: "single trimmed", raw: " http://node1:4001 ", want: []string{"http://node1:4001"}},
+		{name: "multiple with blanks", raw: "http://n1:4001, ,http://n2:4001,", want: []string{"http://n1:4001", "http://n2:4001"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := splitEndpoints(tt.raw); !slices.Equal(got, tt.want) {
+				t.Fatalf("splitEndpoints(%q) = %v, want %v", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
+	t.Parallel()
+
+	emptyEnv := func(string) string { return "" }
+
+	t.Run("invalid flag returns parse error", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		if err := run(t.Context(), []string{"--nonexistent-flag=1"}, emptyEnv, logger); err == nil {
+			t.Fatal("expected parse error for unknown flag")
+		}
+	})
+
+	t.Run("rqlite with invalid consistency fails fast", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := run(t.Context(), []string{
+			"--store-driver=rqlite",
+			"--store-dsn=http://127.0.0.1:1",
+			"--rqlite-consistency=bogus",
+		}, emptyEnv, logger)
+		if !errors.Is(err, store.ErrInvalidConfig) {
+			t.Fatalf("err = %v, want store.ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("rqlite with empty endpoints fails fast", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := run(t.Context(), []string{
+			"--store-driver=rqlite",
+			"--store-dsn= , ",
+			"--rqlite-consistency=weak",
+		}, emptyEnv, logger)
+		if err == nil {
+			t.Fatal("expected error for empty rqlite endpoints")
+		}
+	})
+
+	t.Run("bootstrap admin for missing user fails", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		dbPath := filepath.Join(t.TempDir(), "boot.db")
+		err := run(t.Context(), []string{
+			"--store-driver=sqlite",
+			"--store-dsn=" + dbPath,
+			"--bootstrap-admin=nobody",
+			"--health-addr=",
+		}, emptyEnv, logger)
+		if err == nil {
+			t.Fatal("expected error when bootstrapping nonexistent admin")
+		}
+	})
+
+	t.Run("invalid gemini base url fails ai initialization", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		dbPath := filepath.Join(t.TempDir(), "badai.db")
+		err := run(t.Context(), []string{
+			"--store-driver=sqlite",
+			"--store-dsn=" + dbPath,
+			"--gemini-api-key=test-key",
+			"--gemini-base-url=not-a-valid-url",
+			"--health-addr=",
+		}, emptyEnv, logger)
+		if !errors.Is(err, bot.ErrInvalidConfig) {
+			t.Fatalf("err = %v, want bot.ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("health server disabled starts and shuts down cleanly", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		dbPath := filepath.Join(t.TempDir(), "nohealth.db")
+
+		// Seed a user so --bootstrap-admin success path is also exercised.
+		seedStore, err := store.OpenSQLite(t.Context(), dbPath)
+		if err != nil {
+			t.Fatalf("OpenSQLite: %v", err)
+		}
+		if _, err := seedStore.CreateAccount(t.Context(), "adminuser", "StrongPass123!"); err != nil {
+			t.Fatalf("CreateAccount: %v", err)
+		}
+		if err := seedStore.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		readyCh := make(chan string, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runWithReady(ctx, []string{
+				"--store-driver=sqlite",
+				"--store-dsn=" + dbPath,
+				"--bootstrap-admin=adminuser",
+				"--health-addr=",
+			}, emptyEnv, logger, readyCh)
+		}()
+
+		select {
+		case addr := <-readyCh:
+			if addr != "" {
+				t.Fatalf("expected empty bound addr when health disabled, got %q", addr)
+			}
+		case err := <-errCh:
+			t.Fatalf("run exited early: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for startup")
+		}
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("run returned error on shutdown: %v", err)
+		}
+	})
 }

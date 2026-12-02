@@ -193,4 +193,140 @@ func TestHeuristicPolicy_SelfDeclareAndClaims(t *testing.T) {
 			t.Fatalf("Decide() error = %v, want ErrEmptyOptions", err)
 		}
 	})
+
+	t.Run("self declare picks nine terminals, riichi, concealed kong, added kong, or pass", func(t *testing.T) {
+		t.Parallel()
+		// 1. Weak hand with 9 distinct terminals/honors chooses nine terminals draw.
+		weakHand := []rules.Tile{
+			rules.Wan1, rules.Wan9, rules.Suo1, rules.Suo9, rules.Tong1, rules.Tong9,
+			rules.EastWind, rules.SouthWind, rules.WestWind, rules.NorthWind,
+			rules.RedDragon, rules.GreenDragon, rules.WhiteDragon,
+			rules.Wan4, rules.Suo5, rules.Tong6, rules.Wan7,
+		}
+		req9 := BuildSelfDeclareRequest(BoardView{Seat: rules.Seat1, Concealed: weakHand}, rules.SelfDeclarePromptEvent{
+			Seat:             rules.Seat1,
+			CanNineTerminals: true,
+		}, true)
+		if act, err := policy.Decide(t.Context(), req9); err != nil || act.SelfDeclare != rules.SelfDeclareNineTerminals {
+			t.Fatalf("nine terminals = (%+v, %v)", act, err)
+		}
+
+		// 2. Tenpai hand with >=4 waits declares Riichi.
+		tenpaiHand := []rules.Tile{
+			rules.Wan1, rules.Wan2, rules.Wan3,
+			rules.Wan4, rules.Wan5, rules.Wan6,
+			rules.Suo2, rules.Suo3, rules.Suo4,
+			rules.Tong5, rules.Tong6,
+			rules.RedDragon, rules.RedDragon, rules.RedDragon,
+			rules.EastWind, rules.EastWind, rules.WhiteDragon,
+		}
+		reqR := BuildSelfDeclareRequest(BoardView{Seat: rules.Seat1, Concealed: tenpaiHand}, rules.SelfDeclarePromptEvent{
+			Seat:               rules.Seat1,
+			CanRiichi:          true,
+			RiichiDiscardTiles: []rules.Tile{rules.WhiteDragon},
+		}, true)
+		if act, err := policy.Decide(t.Context(), reqR); err != nil || act.SelfDeclare != rules.SelfDeclareRiichi {
+			t.Fatalf("riichi = (%+v, %v)", act, err)
+		}
+
+		// 3. Safe concealed kong (does not worsen shanten) and added kong (no opponent riichi).
+		kongHand := []rules.Tile{
+			rules.Wan1, rules.Wan1, rules.Wan1, rules.Wan1,
+			rules.Suo2, rules.Suo3, rules.Suo4,
+			rules.Tong1, rules.Tong2, rules.Tong3,
+			rules.Tong7, rules.Tong8, rules.Tong9,
+			rules.EastWind, rules.EastWind, rules.RedDragon, rules.WhiteDragon,
+		}
+		reqCK := BuildSelfDeclareRequest(BoardView{Seat: rules.Seat1, Concealed: kongHand}, rules.SelfDeclarePromptEvent{
+			Seat:               rules.Seat1,
+			ConcealedKongTiles: []rules.Tile{rules.Wan1},
+		}, true)
+		if act, err := policy.Decide(t.Context(), reqCK); err != nil || act.SelfDeclare != rules.SelfDeclareConcealedKong {
+			t.Fatalf("concealed kong = (%+v, %v)", act, err)
+		}
+
+		reqAK := BuildSelfDeclareRequest(BoardView{Seat: rules.Seat1, Concealed: kongHand}, rules.SelfDeclarePromptEvent{
+			Seat:           rules.Seat1,
+			AddedKongTiles: []rules.Tile{rules.RedDragon},
+		}, true)
+		if act, err := policy.Decide(t.Context(), reqAK); err != nil || act.SelfDeclare != rules.SelfDeclareAddedKong {
+			t.Fatalf("added kong = (%+v, %v)", act, err)
+		}
+
+		// Added kong skipped when an opponent declared Riichi -> Pass.
+		reqAKRisky := BuildSelfDeclareRequest(BoardView{
+			Seat:           rules.Seat1,
+			Concealed:      kongHand,
+			OpponentRiichi: map[rules.Seat]bool{rules.Seat3: true},
+			River:          []rules.DiscardRecord{{Seat: rules.Seat3, Tile: rules.NorthWind}},
+		}, rules.SelfDeclarePromptEvent{
+			Seat:           rules.Seat1,
+			AddedKongTiles: []rules.Tile{rules.RedDragon},
+		}, true)
+		if act, err := policy.Decide(t.Context(), reqAKRisky); err != nil || act.SelfDeclare != rules.SelfDeclarePass {
+			t.Fatalf("risky added kong = (%+v, %v), want Pass", act, err)
+		}
+	})
+
+	t.Run("claim kong and claim chow options evaluate cleanly", func(t *testing.T) {
+		t.Parallel()
+		hand := []rules.Tile{
+			rules.Wan1, rules.Wan1, rules.Wan1,
+			rules.Suo2, rules.Suo3,
+			rules.Tong1, rules.Tong2, rules.Tong3,
+			rules.Tong7, rules.Tong8, rules.Tong9,
+			rules.EastWind, rules.EastWind, rules.SouthWind, rules.WestWind, rules.NorthWind,
+		}
+		view := BoardView{Seat: rules.Seat2, RoundWind: rules.WindEast, SeatWind: rules.WindSouth, Concealed: hand}
+		reqKong := BuildClaimRequest(view, rules.ClaimPromptEvent{
+			Seat:        rules.Seat2,
+			TriggerTile: rules.Wan1,
+			Options:     []rules.ClaimKind{rules.ClaimKong, rules.ClaimPass},
+		}, true)
+		if act, err := policy.Decide(t.Context(), reqKong); err != nil || act.Claim != rules.ClaimKong {
+			t.Fatalf("claim kong = (%+v, %v)", act, err)
+		}
+
+		reqChow := BuildClaimRequest(view, rules.ClaimPromptEvent{
+			Seat:        rules.Seat2,
+			TriggerTile: rules.Suo4,
+			Options:     []rules.ClaimKind{rules.ClaimChow},
+			ChowOptions: []rules.ChowOption{{Tiles: [3]rules.Tile{rules.Suo2, rules.Suo3, rules.Suo4}}},
+		}, true)
+		if act, err := policy.Decide(t.Context(), reqChow); err != nil || act.Claim != rules.ClaimChow {
+			t.Fatalf("claim chow = (%+v, %v)", act, err)
+		}
+
+		// Empty ChowOptions fallback still emits a valid claim_chow candidate.
+		reqChowEmpty := BuildClaimRequest(view, rules.ClaimPromptEvent{
+			Seat:        rules.Seat2,
+			TriggerTile: rules.Suo4,
+			Options:     []rules.ClaimKind{rules.ClaimChow, rules.ClaimPass},
+		}, false)
+		if len(reqChowEmpty.Options) != 2 {
+			t.Fatalf("empty chow options len = %d, want 2", len(reqChowEmpty.Options))
+		}
+	})
+
+	t.Run("context cancel and unknown kind handled cleanly", func(t *testing.T) {
+		t.Parallel()
+		// Exercise tileASCIIKey for all winds, dragons, and invalid tiles.
+		for _, tile := range []rules.Tile{
+			rules.EastWind, rules.SouthWind, rules.WestWind, rules.NorthWind,
+			rules.RedDragon, rules.WhiteDragon, rules.GreenDragon, rules.FlowerSpring,
+		} {
+			if key := tileASCIIKey(tile); key == "" {
+				t.Fatalf("tileASCIIKey(%v) returned empty", tile)
+			}
+		}
+		if got, err := policy.Decide(t.Context(), DecisionRequest{
+			Kind: DecisionUnknown,
+			Options: []CandidateOption{
+				{Key: "a", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionReady}},
+				{Key: "b", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDraw}},
+			},
+		}); err != nil || got.Kind != rules.ActionReady {
+			t.Fatalf("unknown kind Decide = (%+v, %v)", got, err)
+		}
+	})
 }

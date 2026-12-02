@@ -89,6 +89,64 @@ func TestPool_AcquireReleaseExhaustionAndBalanceRefresh(t *testing.T) {
 	}
 	pool.ReleaseBot(b2)
 	pool.ReleaseBot(b3)
+	pool.ReleaseBot(nil)
+}
+
+func TestPool_ValidationNewGooglePoolAndEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Pool option & account validation.
+	if _, err := NewPool(sampleBotAccounts(1), NewHeuristicPolicy(), nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil pool opt err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewPool(sampleBotAccounts(1), NewHeuristicPolicy(), WithPoolBotOptions(nil)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil bot opt err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewPool(sampleBotAccounts(1), NewHeuristicPolicy(), WithPoolLogger(nil)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil logger err = %v, want ErrInvalidConfig", err)
+	}
+	dup := []table.PlayerIdentity{
+		{Username: "QKMJ0", Balance: 20000, IsBot: true},
+		{Username: "qkmj0", Balance: 20000, IsBot: true},
+	}
+	if _, err := NewPool(dup, NewHeuristicPolicy()); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("duplicate account err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewPool([]table.PlayerIdentity{{Username: "", Balance: 0, IsBot: true}}, NewHeuristicPolicy()); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("invalid account err = %v, want ErrInvalidConfig", err)
+	}
+
+	// NewGooglePool rejects empty API key with ErrAINotConfigured and succeeds with valid key.
+	if _, _, err := NewGooglePool("", sampleBotAccounts(2), nil); !errors.Is(err, ErrAINotConfigured) {
+		t.Fatalf("NewGooglePool(empty) err = %v, want ErrAINotConfigured", err)
+	}
+	gPool, gClient, err := NewGooglePool("valid-key", sampleBotAccounts(2), nil)
+	if err != nil || gPool == nil || gClient == nil {
+		t.Fatalf("NewGooglePool(valid) = (%v, %v, %v)", gPool, gClient, err)
+	}
+
+	// AccountLoader error falls back cleanly to cached balance; canceled ctx fails AcquireBot.
+	pool, err := NewPool(
+		sampleBotAccounts(1),
+		NewHeuristicPolicy(),
+		WithAccountLoader(func(context.Context) ([]table.PlayerIdentity, error) {
+			return nil, errors.New("temporary db hiccup")
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewPool() err = %v", err)
+	}
+	b, err := pool.AcquireBot(t.Context(), "tbl", nil)
+	if err != nil || b.Identity().Balance != 20000 {
+		t.Fatalf("AcquireBot fallback = (%v, %v)", b, err)
+	}
+	pool.ReleaseBot(b)
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := pool.AcquireBot(canceledCtx, "tbl", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquireBot(canceled) err = %v, want context.Canceled", err)
+	}
 }
 
 type recordingSettler struct {

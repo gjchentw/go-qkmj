@@ -215,3 +215,139 @@ func TestStore_BlockLimitEnforced(t *testing.T) {
 		t.Fatalf("block U3 over limit err = %v, want ErrBlockLimitReached", err)
 	}
 }
+
+func TestStore_GovernanceValidationAndPermanentBan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	clk := newFakeClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	s, err := OpenSQLite(ctx, ":memory:", WithClock(clk.Now), WithArgon2Params(testArgon2Params()))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	for _, name := range []string{"AdminOne", "Victim"} {
+		if _, err := s.CreateAccount(ctx, name, "password123"); err != nil {
+			t.Fatalf("CreateAccount(%s): %v", name, err)
+		}
+	}
+
+	// BootstrapAdmin validation + bot rejection + idempotency.
+	if err := s.BootstrapAdmin(ctx, "bad name!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("BootstrapAdmin(bad) err = %v, want ErrInvalidUsername", err)
+	}
+	if err := s.BootstrapAdmin(ctx, "Ghost"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("BootstrapAdmin(Ghost) err = %v, want ErrAccountNotFound", err)
+	}
+	if err := s.BootstrapAdmin(ctx, "QKMJ0"); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("BootstrapAdmin(QKMJ0) err = %v, want ErrInvalidRole", err)
+	}
+	if err := s.BootstrapAdmin(ctx, "AdminOne"); err != nil {
+		t.Fatalf("BootstrapAdmin(AdminOne): %v", err)
+	}
+	if err := s.BootstrapAdmin(ctx, "AdminOne"); err != nil {
+		t.Fatalf("idempotent BootstrapAdmin(AdminOne): %v", err)
+	}
+
+	// AssignRole / RevokeRole validation & bot guards.
+	if err := s.AssignRole(ctx, "AdminOne", "Victim", RoleBot, "nope"); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("AssignRole(RoleBot) err = %v, want ErrInvalidRole", err)
+	}
+	if err := s.AssignRole(ctx, "AdminOne", "QKMJ0", RoleModerator, "nope"); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("AssignRole(bot target) err = %v, want ErrInvalidRole", err)
+	}
+	if err := s.RevokeRole(ctx, "AdminOne", "Victim", RoleUnknown, "nope"); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("RevokeRole(RoleUnknown) err = %v, want ErrInvalidRole", err)
+	}
+	if err := s.AssignRole(ctx, "bad!", "Victim", RoleModerator, ""); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("AssignRole(bad actor) err = %v, want ErrInvalidUsername", err)
+	}
+	if err := s.AssignRole(ctx, "AdminOne", "bad!", RoleModerator, ""); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("AssignRole(bad target) err = %v, want ErrInvalidUsername", err)
+	}
+	if err := s.AssignRole(ctx, "Ghost", "Victim", RoleModerator, ""); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("AssignRole(missing actor) err = %v, want ErrAccountNotFound", err)
+	}
+	if err := s.AssignRole(ctx, "AdminOne", "Ghost", RoleModerator, ""); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("AssignRole(missing target) err = %v, want ErrAccountNotFound", err)
+	}
+
+	// Banning a bot is forbidden; permanent ban (until == nil) sets AccountBannedError.Until == nil.
+	if err := s.BanAccount(ctx, "AdminOne", "QKMJ0", "nope", nil); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("BanAccount(bot) err = %v, want ErrPermissionDenied", err)
+	}
+	if err := s.BanAccount(ctx, "AdminOne", "Victim", "perm ban", nil); err != nil {
+		t.Fatalf("permanent BanAccount: %v", err)
+	}
+	_, authErr := s.Authenticate(ctx, "Victim", "password123", "node1")
+	bannedErr, ok := errors.AsType[*AccountBannedError](authErr)
+	if !ok || bannedErr.Until != nil || bannedErr.Reason != "perm ban" {
+		t.Fatalf("permanent ban auth err = %v (parsed=%+v, ok=%v), want Until=nil", authErr, bannedErr, ok)
+	}
+	if err := s.UnbanAccount(ctx, "Victim", "Victim", "nope"); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("UnbanAccount(non-mod) err = %v, want ErrPermissionDenied", err)
+	}
+
+	// ListModerationLogs default limit (limit <= 0) and validation errors.
+	logs, err := s.ListModerationLogs(ctx, "Victim", 0)
+	if err != nil || len(logs) != 1 || logs[0].ExpiresAt != nil {
+		t.Fatalf("ListModerationLogs(limit=0) = (%+v, %v), want 1 permanent ban log", logs, err)
+	}
+	if _, err := s.ListModerationLogs(ctx, "bad!", 10); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("ListModerationLogs(bad) err = %v, want ErrInvalidUsername", err)
+	}
+	if _, err := s.ListModerationLogs(ctx, "Ghost", 10); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("ListModerationLogs(Ghost) err = %v, want ErrAccountNotFound", err)
+	}
+
+	// Blocklist & Preferences validation paths.
+	if err := s.BlockUser(ctx, "bad!", "Victim"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("BlockUser(bad owner) err = %v", err)
+	}
+	if err := s.BlockUser(ctx, "AdminOne", "bad!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("BlockUser(bad target) err = %v", err)
+	}
+	if err := s.BlockUser(ctx, "Ghost", "Victim"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("BlockUser(Ghost owner) err = %v", err)
+	}
+	if err := s.UnblockUser(ctx, "bad!", "Victim"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("UnblockUser(bad owner) err = %v", err)
+	}
+	if err := s.UnblockUser(ctx, "AdminOne", "bad!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("UnblockUser(bad target) err = %v", err)
+	}
+	if err := s.UnblockUser(ctx, "Ghost", "Victim"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("UnblockUser(Ghost owner) err = %v", err)
+	}
+	if err := s.UnblockUser(ctx, "AdminOne", "Ghost"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("UnblockUser(Ghost target) err = %v", err)
+	}
+	if blocked, err := s.IsBlocked(ctx, "AdminOne", "adminone"); err != nil || blocked {
+		t.Fatalf("IsBlocked(self) = (%v, %v), want (false, nil)", blocked, err)
+	}
+	if _, err := s.IsBlocked(ctx, "bad!", "Victim"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("IsBlocked(bad owner) err = %v", err)
+	}
+	if _, err := s.IsBlocked(ctx, "AdminOne", "bad!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("IsBlocked(bad target) err = %v", err)
+	}
+	if _, err := s.ListBlockedUsers(ctx, "bad!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("ListBlockedUsers(bad) err = %v", err)
+	}
+	if _, err := s.ListBlockedUsers(ctx, "Ghost"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("ListBlockedUsers(Ghost) err = %v", err)
+	}
+	if _, err := s.GetPreferences(ctx, "bad!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("GetPreferences(bad) err = %v", err)
+	}
+	if _, err := s.GetPreferences(ctx, "Ghost"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("GetPreferences(Ghost) err = %v", err)
+	}
+	if err := s.SavePreferences(ctx, "bad!", DefaultUserPreferences()); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("SavePreferences(bad) err = %v", err)
+	}
+	if err := s.SavePreferences(ctx, "Ghost", DefaultUserPreferences()); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("SavePreferences(Ghost) err = %v", err)
+	}
+}

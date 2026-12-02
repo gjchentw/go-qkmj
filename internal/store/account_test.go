@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -228,4 +229,113 @@ func lowerOf(t *testing.T, s string) string {
 		t.Fatalf("ValidateUsername(%q): %v", s, err)
 	}
 	return lower
+}
+
+func TestStore_AccountErrorPathsAndBackendConversions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("store open errors and nil HTTP client option", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		if _, err := OpenSQLite(ctx, ":memory:", WithHTTPClient(nil)); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("WithHTTPClient(nil) err = %v, want ErrInvalidConfig", err)
+		}
+		if _, err := OpenRqlite(ctx, nil, WithArgon2Params(testArgon2Params())); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("OpenRqlite(nil) err = %v, want ErrInvalidConfig", err)
+		}
+		if _, err := OpenRqlite(ctx, []string{"http://127.0.0.1:4001"}, nil); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("OpenRqlite(nil opt) err = %v, want ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("account validation, not found, and bot restrictions", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		s, err := OpenSQLite(ctx, ":memory:", WithArgon2Params(testArgon2Params()))
+		if err != nil {
+			t.Fatalf("OpenSQLite: %v", err)
+		}
+		defer func() { _ = s.Close() }()
+
+		if _, err := s.CreateAccount(ctx, "Alice", "short"); !errors.Is(err, ErrInvalidPassword) {
+			t.Fatalf("weak password err = %v, want ErrInvalidPassword", err)
+		}
+		if _, err := s.CreateAccount(ctx, "bad name!", "StrongPass123"); !errors.Is(err, ErrInvalidUsername) {
+			t.Fatalf("bad username err = %v, want ErrInvalidUsername", err)
+		}
+		if _, err := s.Authenticate(ctx, "bad name!", "StrongPass123", "node"); !errors.Is(err, ErrInvalidUsername) {
+			t.Fatalf("Authenticate bad username err = %v, want ErrInvalidUsername", err)
+		}
+		if _, err := s.Authenticate(ctx, "GhostUser", "StrongPass123", "node"); !errors.Is(err, ErrAccountNotFound) {
+			t.Fatalf("Authenticate nonexistent err = %v, want ErrAccountNotFound", err)
+		}
+		if err := s.ChangePassword(ctx, "bad name!", "old12345", "new12345"); !errors.Is(err, ErrInvalidUsername) {
+			t.Fatalf("ChangePassword bad username err = %v, want ErrInvalidUsername", err)
+		}
+		if err := s.ChangePassword(ctx, "QKMJ0", "old12345", "new12345"); !errors.Is(err, ErrBotLoginForbidden) {
+			t.Fatalf("ChangePassword bot err = %v, want ErrBotLoginForbidden", err)
+		}
+		if err := s.ChangePassword(ctx, "Alice", "old12345", "short"); !errors.Is(err, ErrInvalidPassword) {
+			t.Fatalf("ChangePassword weak new err = %v, want ErrInvalidPassword", err)
+		}
+		if err := s.ChangePassword(ctx, "GhostUser", "old12345", "new12345"); !errors.Is(err, ErrAccountNotFound) {
+			t.Fatalf("ChangePassword missing user err = %v, want ErrAccountNotFound", err)
+		}
+		if _, err := s.GetAccount(ctx, "bad name!"); !errors.Is(err, ErrInvalidUsername) {
+			t.Fatalf("GetAccount invalid err = %v, want ErrInvalidUsername", err)
+		}
+		if _, err := s.GetAccount(ctx, "GhostUser"); !errors.Is(err, ErrAccountNotFound) {
+			t.Fatalf("GetAccount missing err = %v, want ErrAccountNotFound", err)
+		}
+		if _, err := s.GetAccountRank(ctx, "GhostUser"); !errors.Is(err, ErrAccountNotFound) {
+			t.Fatalf("GetAccountRank missing err = %v, want ErrAccountNotFound", err)
+		}
+	})
+
+	t.Run("backend driver type conversions and timestamp parsing", func(t *testing.T) {
+		t.Parallel()
+		intCases := []struct {
+			name string
+			in   any
+			want int64
+		}{
+			{name: "int64", in: int64(42), want: 42},
+			{name: "int", in: int(7), want: 7},
+			{name: "int32", in: int32(9), want: 9},
+			{name: "uint64 ok", in: uint64(11), want: 11},
+			{name: "uint64 overflow", in: uint64(1 << 63), want: 0},
+			{name: "float64", in: float64(123), want: 123},
+			{name: "json.Number valid", in: json.Number("99"), want: 99},
+			{name: "json.Number invalid", in: json.Number("bad"), want: 0},
+			{name: "string valid", in: "55", want: 55},
+			{name: "string invalid", in: "abc", want: 0},
+			{name: "bytes valid", in: []byte("88"), want: 88},
+			{name: "bytes invalid", in: []byte("xyz"), want: 0},
+			{name: "nil default", in: nil, want: 0},
+		}
+		for _, tc := range intCases {
+			if got := toInt64(tc.in); got != tc.want {
+				t.Errorf("toInt64(%s) = %d, want %d", tc.name, got, tc.want)
+			}
+		}
+
+		if got := toString([]byte("hi")); got != "hi" {
+			t.Errorf("toString([]byte) = %q, want hi", got)
+		}
+		if got := toString(123); got != "123" {
+			t.Errorf("toString(123) = %q, want 123", got)
+		}
+		if _, _, err := parseOptionalTime("not-a-timestamp"); err == nil {
+			t.Error("parseOptionalTime(invalid) expected error")
+		}
+		if _, err := toRequiredTime("not-a-timestamp"); err == nil {
+			t.Error("toRequiredTime(invalid) expected error")
+		}
+		if isUniqueConstraintErr(nil) {
+			t.Error("isUniqueConstraintErr(nil) must be false")
+		}
+		if _, err := decodeAccountRow([]any{1, 2}); !errors.Is(err, ErrBackendFailure) {
+			t.Errorf("decodeAccountRow(short) err = %v, want ErrBackendFailure", err)
+		}
+	})
 }

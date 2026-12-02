@@ -343,3 +343,103 @@ func TestGoogleClient_GenerateBanter_Hydrogen4WireFormatAndSanitization(t *testi
 		t.Fatalf("line = %q, want sanitized quote-free line", line)
 	}
 }
+
+func TestGoogleClient_OptionsAccessorsAndEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	invalidCases := []struct {
+		name string
+		opt  GoogleOption
+	}{
+		{name: "nil option", opt: nil},
+		{name: "invalid base URL", opt: WithBaseURL("ftp://bad-scheme")},
+		{name: "empty decision model", opt: WithDecisionModel("  ")},
+		{name: "empty chat model", opt: WithChatModel("")},
+		{name: "unsupported thinking level", opt: WithChatThinkingLevel("ULTRA")},
+		{name: "non-positive max output tokens", opt: WithChatMaxOutputTokens(0)},
+		{name: "non-positive chat timeout", opt: WithChatTimeout(0)},
+		{name: "nil http client", opt: WithHTTPClient(nil)},
+		{name: "nil fallback policy", opt: WithFallbackPolicy(nil)},
+		{name: "nil logger", opt: WithGoogleLogger(nil)},
+	}
+	for _, tt := range invalidCases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := NewGoogleClient("k", tt.opt); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("NewGoogleClient() err = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+
+	t.Run("custom models, fast paths, and banter edge cases", func(t *testing.T) {
+		t.Parallel()
+
+		var mode string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			switch mode {
+			case "thought":
+				if _, err := w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"internal chain of thought","thought":true},{"text":"這把運氣真迷哈哈"}]}}]}`)); err != nil {
+					t.Errorf("write: %v", err)
+				}
+			case "empty":
+				if _, err := w.Write([]byte(`{"candidates":[]}`)); err != nil {
+					t.Errorf("write: %v", err)
+				}
+			case "badjson":
+				if _, err := w.Write([]byte(`{not-json`)); err != nil {
+					t.Errorf("write: %v", err)
+				}
+			default:
+				http.Error(w, "boom", http.StatusInternalServerError)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := NewGoogleClient("k",
+			WithBaseURL(srv.URL),
+			WithDecisionModel("custom-dec"),
+			WithChatModel("custom-chat"),
+			WithChatThinkingLevel("MINIMAL"),
+			WithChatMaxOutputTokens(512),
+			WithChatTimeout(time.Second),
+			WithHTTPClient(srv.Client()),
+			WithFallbackPolicy(NewHeuristicPolicy()),
+		)
+		if err != nil {
+			t.Fatalf("NewGoogleClient(custom) err = %v", err)
+		}
+		if client.DecisionModel() != "custom-dec" || client.ChatModel() != "custom-chat" {
+			t.Fatalf("models = (%q, %q)", client.DecisionModel(), client.ChatModel())
+		}
+
+		if _, err := client.Decide(t.Context(), DecisionRequest{Kind: DecisionDiscard}); !errors.Is(err, ErrEmptyOptions) {
+			t.Fatalf("empty Decide err = %v, want ErrEmptyOptions", err)
+		}
+		only := rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan1}
+		act, err := client.Decide(t.Context(), DecisionRequest{
+			Kind:    DecisionDiscard,
+			Options: []CandidateOption{{Key: "discard_w1", Label: "打一萬", Action: only}},
+		})
+		if err != nil || act != only {
+			t.Fatalf("single-option Decide = (%+v, %v), want %+v", act, err, only)
+		}
+
+		ctxReq := BanterContext{BotUsername: "QKMJ0", Trigger: BanterTriggerMatchStart, RoundWind: rules.WindEast}
+		mode = "thought"
+		if got, err := client.GenerateBanter(t.Context(), ctxReq); err != nil || got != "這把運氣真迷哈哈" {
+			t.Fatalf("thought filter = (%q, %v)", got, err)
+		}
+		mode = "empty"
+		if got, err := client.GenerateBanter(t.Context(), ctxReq); err != nil || got != "" {
+			t.Fatalf("empty candidates = (%q, %v)", got, err)
+		}
+		mode = "badjson"
+		if _, err := client.GenerateBanter(t.Context(), ctxReq); err == nil {
+			t.Fatal("expected decode error for invalid JSON")
+		}
+		mode = "500"
+		if _, err := client.GenerateBanter(t.Context(), ctxReq); err == nil {
+			t.Fatal("expected error for HTTP 500")
+		}
+	})
+}

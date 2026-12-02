@@ -265,3 +265,150 @@ func TestRqliteExecutor_WireProtocolRedirectFailoverAndTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestRqliteExecutor_ErrorModesAndEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects malformed endpoint URL and defaults non-positive timeout", func(t *testing.T) {
+		t.Parallel()
+		if _, err := newRqliteExecutor([]string{"ftp://127.0.0.1:4001"}, ReadConsistencyWeak, time.Second, nil); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("ftp endpoint err = %v, want ErrInvalidConfig", err)
+		}
+		exec, err := newRqliteExecutor([]string{"http://127.0.0.1:4001/"}, ReadConsistencyNone, 0, nil)
+		if err != nil {
+			t.Fatalf("newRqliteExecutor default timeout: %v", err)
+		}
+		defer func() { _ = exec.Close() }()
+		if exec.timeout != defaultRqliteTimeout {
+			t.Fatalf("timeout = %v, want %v", exec.timeout, defaultRqliteTimeout)
+		}
+		// Empty ExecBatch is a no-op.
+		res, err := exec.ExecBatch(t.Context(), nil)
+		if err != nil || res != nil {
+			t.Fatalf("ExecBatch(nil) = (%v, %v), want (nil, nil)", res, err)
+		}
+	})
+
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		call    func(ctx context.Context, exec *rqliteExecutor) error
+		wantErr error
+	}{
+		{
+			name: "query empty results array",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONResponse(w, map[string]any{"results": []any{}})
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.Query(ctx, stmt{query: "SELECT 1"})
+				return err
+			},
+			wantErr: ErrBackendFailure,
+		},
+		{
+			name: "query sql error string",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONResponse(w, map[string]any{"results": []map[string]any{{"error": "no such table"}}})
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.Query(ctx, stmt{query: "SELECT * FROM missing"})
+				return err
+			},
+			wantErr: ErrBackendFailure,
+		},
+		{
+			name: "execute empty results array",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONResponse(w, map[string]any{"results": []any{}})
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.ExecBatch(ctx, []stmt{{query: "INSERT INTO t VALUES (1)"}})
+				return err
+			},
+			wantErr: ErrBackendFailure,
+		},
+		{
+			name: "http 503 non-2xx response",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "raft leader unavailable", http.StatusServiceUnavailable)
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.Query(ctx, stmt{query: "SELECT 1"})
+				return err
+			},
+			wantErr: ErrBackendFailure,
+		},
+		{
+			name: "malformed json response",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := w.Write([]byte("{not-json")); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+				}
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.Query(ctx, stmt{query: "SELECT 1"})
+				return err
+			},
+		},
+		{
+			name: "redirect missing Location header",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.Query(ctx, stmt{query: "SELECT 1"})
+				return err
+			},
+			wantErr: ErrBackendFailure,
+		},
+		{
+			name: "redirect loop exceeds max hops",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			},
+			call: func(ctx context.Context, exec *rqliteExecutor) error {
+				_, err := exec.Query(ctx, stmt{query: "SELECT 1"})
+				return err
+			},
+			wantErr: ErrBackendFailure,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+
+			exec, err := newRqliteExecutor([]string{srv.URL}, ReadConsistencyWeak, time.Second, srv.Client())
+			if err != nil {
+				t.Fatalf("newRqliteExecutor: %v", err)
+			}
+			defer func() { _ = exec.Close() }()
+
+			err = tc.call(t.Context(), exec)
+			if err == nil {
+				t.Fatalf("%s: expected error, got nil", tc.name)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("canceled context short-circuits failover", func(t *testing.T) {
+		t.Parallel()
+		exec, err := newRqliteExecutor([]string{"http://127.0.0.1:4001"}, ReadConsistencyWeak, time.Second, nil)
+		if err != nil {
+			t.Fatalf("newRqliteExecutor: %v", err)
+		}
+		defer func() { _ = exec.Close() }()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := exec.Query(ctx, stmt{query: "SELECT 1"}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled Query err = %v, want context.Canceled", err)
+		}
+	})
+}

@@ -138,3 +138,31 @@ func TestPlayerSession_And_SealedEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestHandEndReasonNameAndInvalidLeaveReason(t *testing.T) {
+	t.Parallel()
+
+	if LeaveReason(99).String() != "unknown" || LeaveReason(99).CountsAsAbandon() {
+		t.Fatal("out-of-range LeaveReason must format as unknown and not count as abandon")
+	}
+
+	cases := []struct {
+		reason rules.HandEndReason
+		want   string
+	}{
+		{rules.HandEndWin, "win"},
+		{rules.HandEndExhausted, "exhausted"},
+		{rules.HandEndFourWinds, "four_winds"},
+		{rules.HandEndFourKongs, "four_kongs"},
+		{rules.HandEndTripleRon, "triple_ron"},
+		{rules.HandEndNineTerminals, "nine_terminals"},
+		{rules.HandEndAborted, "aborted"},
+		{rules.HandEndUnknown, "unknown"},
+		{rules.HandEndReason(99), "unknown"},
+	}
+	for _, tc := range cases {
+		if got := handEndReasonName(tc.reason); got != tc.want {
+			t.Errorf("handEndReasonName(%v) = %q, want %q", tc.reason, got, tc.want)
+		}
+	}
+}

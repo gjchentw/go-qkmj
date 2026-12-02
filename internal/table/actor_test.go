@@ -570,3 +570,84 @@ func TestTable_AddBotRemoveBot_And_DeadlockFreeBotStop(t *testing.T) {
 		}
 	})
 }
+
+func TestTable_IDAndErrorGuards(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("NewTable rejects invalid config", func(t *testing.T) {
+		t.Parallel()
+		//nolint:staticcheck,contextcheck // Intentionally testing nil context guard in NewTable.
+		if _, _, err := table.NewTable(nil, "tbl-x", table.PlayerIdentity{Username: "Alice"}, rand.NewPCG(1, 2)); !errors.Is(err, table.ErrInvalidConfig) {
+			t.Fatalf("nil ctx err = %v, want ErrInvalidConfig", err)
+		}
+		if _, _, err := table.NewTable(ctx, "", table.PlayerIdentity{Username: "Alice"}, rand.NewPCG(1, 2)); !errors.Is(err, table.ErrInvalidConfig) {
+			t.Fatalf("empty id err = %v, want ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("ID accessor, guard errors, and dissolved table rejection", func(t *testing.T) {
+		t.Parallel()
+		tbl, _, err := table.NewTable(
+			ctx,
+			"tbl-guards",
+			table.PlayerIdentity{Username: "Alice", Balance: 20000},
+			rand.NewPCG(9, 10),
+			table.WithPassword("pass123"),
+		)
+		if err != nil {
+			t.Fatalf("NewTable: %v", err)
+		}
+		if tbl.ID() != "tbl-guards" {
+			t.Fatalf("ID() = %q, want tbl-guards", tbl.ID())
+		}
+
+		// Join validation: invalid identity, wrong password, success with right password.
+		if _, err := tbl.Join(ctx, table.PlayerIdentity{}, "pass123"); !errors.Is(err, table.ErrInvalidConfig) {
+			t.Fatalf("Join(empty) err = %v, want ErrInvalidConfig", err)
+		}
+		if _, err := tbl.Join(ctx, table.PlayerIdentity{Username: "Bob"}, "wrong"); !errors.Is(err, table.ErrInvalidPassword) {
+			t.Fatalf("Join(wrong pass) err = %v, want ErrInvalidPassword", err)
+		}
+		if _, err := tbl.Join(ctx, table.PlayerIdentity{Username: "Bob", Balance: 20000}, "pass123"); err != nil {
+			t.Fatalf("Join(Bob): %v", err)
+		}
+
+		// RemoveBot guards: non-host, invalid seat, empty seat.
+		if err := tbl.RemoveBot(ctx, "Bob", rules.Seat3); !errors.Is(err, table.ErrNotHost) {
+			t.Fatalf("RemoveBot(non-host) err = %v, want ErrNotHost", err)
+		}
+		if err := tbl.RemoveBot(ctx, "Alice", rules.SeatUnknown); !errors.Is(err, table.ErrInvalidSeat) {
+			t.Fatalf("RemoveBot(unknown seat) err = %v, want ErrInvalidSeat", err)
+		}
+		if err := tbl.RemoveBot(ctx, "Alice", rules.Seat3); !errors.Is(err, table.ErrNotSeated) {
+			t.Fatalf("RemoveBot(empty seat) err = %v, want ErrNotSeated", err)
+		}
+
+		// Kick / Chat / Mute / Note guards.
+		if err := tbl.Kick(ctx, "Bob", "Alice"); !errors.Is(err, table.ErrNotHost) {
+			t.Fatalf("Kick(non-host) err = %v, want ErrNotHost", err)
+		}
+		if err := tbl.Kick(ctx, "Alice", "Nobody"); !errors.Is(err, table.ErrNotSeated) {
+			t.Fatalf("Kick(missing) err = %v, want ErrNotSeated", err)
+		}
+		if err := tbl.SendChat(ctx, "Nobody", "hello"); !errors.Is(err, table.ErrNotSeated) {
+			t.Fatalf("SendChat(unseated) err = %v, want ErrNotSeated", err)
+		}
+		if err := tbl.SetMuted(ctx, "Bob", true); !errors.Is(err, table.ErrNotHost) {
+			t.Fatalf("SetMuted(non-host) err = %v, want ErrNotHost", err)
+		}
+		if err := tbl.SetNote(ctx, "Bob", "hi"); !errors.Is(err, table.ErrNotHost) {
+			t.Fatalf("SetNote(non-host) err = %v, want ErrNotHost", err)
+		}
+		if err := tbl.Leave(ctx, "Nobody"); !errors.Is(err, table.ErrNotSeated) {
+			t.Fatalf("Leave(unseated) err = %v, want ErrNotSeated", err)
+		}
+
+		// Close table and verify operations fail cleanly with ErrTableClosed.
+		tbl.Close()
+		if _, err := tbl.Summary(ctx); !errors.Is(err, table.ErrTableClosed) {
+			t.Fatalf("Summary after Close err = %v, want ErrTableClosed", err)
+		}
+	})
+}

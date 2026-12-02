@@ -46,7 +46,7 @@ Project instructions and workflow orchestration for `go-qkmj`.
 - `make test` — Run all unit tests.
 - `make test-race` — Run full test suite with Go race detector (`-race -count=1`).
 - `make test-coverage` — Run tests with `-race` and generate coverage profile + per-function summary.
-- `make coverage-check` — Verify total coverage meets `COVERAGE_MIN` (default `80%`).
+- `make coverage-check` — Verify total coverage meets `COVERAGE_MIN` (default `90%`).
 - `make lint` — Run `golangci-lint` using `.golangci.yml`.
 - `make check` — Run the complete pre-archive quality gate (`fmt-check`, `vet`, `lint`, `test-coverage`).
 - `GOWORK=off make check` — Verify standalone build/test/lint without local `go.work`.

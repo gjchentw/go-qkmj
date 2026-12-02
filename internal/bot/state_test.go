@@ -244,3 +244,97 @@ func TestStateTracker_MeldsConcealedKongAddedKongAndOpponentVisibility(t *testin
 		t.Fatal("expected self PassedWin to be true")
 	}
 }
+
+func TestStateTracker_SeatLeaveAbortAndPingPongProtocol(t *testing.T) {
+	t.Parallel()
+
+	st := NewStateTracker(rules.Seat2, "QKMJ0")
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat1, Player: table.PlayerIdentity{Username: "alice", IsBot: false}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat3, Player: table.PlayerIdentity{Username: "QKMJ1", IsBot: true}})
+
+	// Self riichi and ready clearing.
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	st.Apply(table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat2}})
+	if !st.Snapshot().SelfRiichi {
+		t.Fatal("expected SelfRiichi=true")
+	}
+	st.Apply(table.RulesEvent{Event: rules.WaitReadyEvent{}})
+	if !st.awaitReady {
+		t.Fatal("expected awaitReady=true after WaitReadyEvent")
+	}
+	st.Apply(table.RulesEvent{Event: rules.PlayerReadyEvent{Seat: rules.Seat2}})
+	if st.awaitReady {
+		t.Fatal("expected awaitReady=false after own PlayerReadyEvent")
+	}
+
+	// MatchAbortedEvent resets hand state.
+	st.Apply(table.RulesEvent{Event: rules.MatchAbortedEvent{}})
+	if st.Snapshot().SelfRiichi {
+		t.Fatal("expected MatchAbortedEvent to reset SelfRiichi")
+	}
+
+	// NextSeatedBotSeat edge cases.
+	if got := st.NextSeatedBotSeat(rules.SeatUnknown); got != rules.SeatUnknown {
+		t.Fatalf("NextSeatedBotSeat(unknown) = %v, want SeatUnknown", got)
+	}
+	if got := st.NextSeatedBotSeat(rules.Seat2); got != rules.Seat3 {
+		t.Fatalf("NextSeatedBotSeat(Seat2) = %v, want Seat3", got)
+	}
+
+	// Ping-pong skit alternation for maxChain > 3 (tests lines 1, 2, 3, 4 and skit window cap).
+	origin := NewStateTracker(rules.Seat2, "QKMJ0")
+	partner := NewStateTracker(rules.Seat3, "QKMJ1")
+	for _, tr := range []*StateTracker{origin, partner} {
+		tr.Apply(table.SeatJoinedEvent{Seat: rules.Seat2, Player: table.PlayerIdentity{Username: "QKMJ0", IsBot: true}})
+		tr.Apply(table.SeatJoinedEvent{Seat: rules.Seat3, Player: table.PlayerIdentity{Username: "QKMJ1", IsBot: true}})
+	}
+
+	line1 := table.ChatEvent{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true, Message: "第一句"}
+	origin.Apply(line1)
+	partner.Apply(line1)
+	if _, ok := partner.ShouldReplyToBotChat(line1, 1); ok {
+		t.Fatal("maxChain=1 must disallow reply")
+	}
+	if _, ok := origin.ShouldReplyToBotChat(line1, 5); ok {
+		t.Fatal("origin must not reply to its own chat")
+	}
+	if bypass, ok := partner.ShouldReplyToBotChat(line1, 5); !ok || bypass {
+		t.Fatalf("partner line1 reply = (%v, %v), want (false, true)", bypass, ok)
+	}
+
+	line2 := table.ChatEvent{Seat: rules.Seat3, Username: "QKMJ1", IsBot: true, Message: "第二句"}
+	origin.Apply(line2)
+	partner.Apply(line2)
+	if bypass, ok := origin.ShouldReplyToBotChat(line2, 5); !ok || !bypass {
+		t.Fatalf("origin line2 reply = (%v, %v), want (true, true)", bypass, ok)
+	}
+
+	line3 := table.ChatEvent{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true, Message: "第三句"}
+	origin.Apply(line3)
+	partner.Apply(line3)
+	if bypass, ok := partner.ShouldReplyToBotChat(line3, 5); !ok || bypass {
+		t.Fatalf("partner line3 reply (maxChain=5) = (%v, %v), want (false, true)", bypass, ok)
+	}
+
+	line4 := table.ChatEvent{Seat: rules.Seat3, Username: "QKMJ1", IsBot: true, Message: "第四句"}
+	origin.Apply(line4)
+	partner.Apply(line4)
+	if bypass, ok := origin.ShouldReplyToBotChat(line4, 5); !ok || !bypass {
+		t.Fatalf("origin line4 reply (maxChain=5) = (%v, %v), want (true, true)", bypass, ok)
+	}
+	if len(origin.SkitLines()) > maxSkitWindowLines {
+		t.Fatalf("SkitLines len = %d exceeds cap %d", len(origin.SkitLines()), maxSkitWindowLines)
+	}
+
+	// SeatLeftEvent removes QKMJ1 from seated bots.
+	st.Apply(table.SeatLeftEvent{Seat: rules.Seat3})
+	if st.IsBotUsername("QKMJ1") {
+		t.Fatal("expected QKMJ1 removed after SeatLeftEvent")
+	}
+	if got := st.NextSeatedBotSeat(rules.Seat2); got != rules.SeatUnknown {
+		t.Fatalf("NextSeatedBotSeat with no other bot = %v, want SeatUnknown", got)
+	}
+	if st.IsBotUsername("   ") {
+		t.Fatal("blank username must not be treated as bot")
+	}
+}

@@ -167,3 +167,106 @@ func TestRBAC_RolesAndPermissions(t *testing.T) {
 		t.Error("account with expired BannedUntil should not be banned")
 	}
 }
+
+func TestEnumsAndAccountBannedError(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Role String covers unknown and out-of-range", func(t *testing.T) {
+		t.Parallel()
+		for _, r := range []store.Role{store.RoleUnknown, store.Role(99)} {
+			if got := r.String(); got != "unknown" {
+				t.Errorf("Role(%d).String() = %q, want unknown", r, got)
+			}
+			if (store.Account{Roles: []store.Role{r}}).HasPermission(store.PermTablePlay) {
+				t.Errorf("invalid role %d must not grant permissions", r)
+			}
+		}
+	})
+
+	t.Run("Permission String and invalid checks", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			p    store.Permission
+			want string
+		}{
+			{store.PermTablePlay, "table:play"},
+			{store.PermUserKick, "user:kick"},
+			{store.PermUserBan, "user:ban"},
+			{store.PermServerAnnounce, "server:announce"},
+			{store.PermRoleAssign, "role:assign"},
+			{store.PermUnknown, "unknown"},
+			{store.Permission(99), "unknown"},
+		}
+		for _, tc := range cases {
+			if got := tc.p.String(); got != tc.want {
+				t.Errorf("Permission(%d).String() = %q, want %q", tc.p, got, tc.want)
+			}
+		}
+		if (store.Account{Roles: []store.Role{store.RoleAdmin}}).HasPermission(store.PermUnknown) {
+			t.Error("HasPermission(PermUnknown) must be false even for admin")
+		}
+		if (store.Account{Roles: []store.Role{store.RoleModerator}}).HasPermission(store.Permission(99)) {
+			t.Error("HasPermission(99) must be false for moderator")
+		}
+	})
+
+	t.Run("ModerationAction String and ParseModerationAction", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			act  store.ModerationAction
+			want string
+		}{
+			{store.ModActionBan, "ban"},
+			{store.ModActionUnban, "unban"},
+			{store.ModActionAssignRole, "assign_role"},
+			{store.ModActionRevokeRole, "revoke_role"},
+		}
+		for _, tc := range cases {
+			if !tc.act.Valid() || tc.act.String() != tc.want {
+				t.Errorf("ModerationAction(%d) = (%v, %q), want (true, %q)", tc.act, tc.act.Valid(), tc.act.String(), tc.want)
+			}
+			parsed, err := store.ParseModerationAction(tc.want)
+			if err != nil || parsed != tc.act {
+				t.Errorf("ParseModerationAction(%q) = (%v, %v), want (%v, nil)", tc.want, parsed, err, tc.act)
+			}
+		}
+		if store.ModActionUnknown.String() != "unknown" || store.ModerationAction(99).String() != "unknown" {
+			t.Error("unknown ModerationAction must format as unknown")
+		}
+		if _, err := store.ParseModerationAction("nope"); !errors.Is(err, store.ErrInvalidAction) {
+			t.Errorf("ParseModerationAction(nope) err = %v, want ErrInvalidAction", err)
+		}
+	})
+
+	t.Run("ReadConsistency String and Valid", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			c    store.ReadConsistency
+			want string
+		}{
+			{store.ReadConsistencyNone, "none"},
+			{store.ReadConsistencyWeak, "weak"},
+			{store.ReadConsistencyStrong, "strong"},
+			{store.ReadConsistencyUnknown, "unknown"},
+			{store.ReadConsistency(99), "unknown"},
+		}
+		for _, tc := range cases {
+			if got := tc.c.String(); got != tc.want {
+				t.Errorf("ReadConsistency(%d).String() = %q, want %q", tc.c, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("AccountBannedError formatting and Unwrap", func(t *testing.T) {
+		t.Parallel()
+		until := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		timed := &store.AccountBannedError{Reason: "spam", Until: &until}
+		if !errors.Is(timed, store.ErrAccountBanned) || timed.Error() == "" {
+			t.Fatalf("timed ban error = %v", timed)
+		}
+		perm := &store.AccountBannedError{Reason: "cheating"}
+		if !errors.Is(perm, store.ErrAccountBanned) || perm.Error() != "account permanently banned: cheating" {
+			t.Fatalf("permanent ban error = %q", perm.Error())
+		}
+	})
+}

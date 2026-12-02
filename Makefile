@@ -7,7 +7,7 @@ GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo "$$($(GO) 
 COVERAGE_DIR := .coverage
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML := $(COVERAGE_DIR)/coverage.html
-COVERAGE_MIN ?= 80.0
+COVERAGE_MIN ?= 90.0
 
 GO_PKGS := $(shell $(GO) list ./... 2>/dev/null)
 
@@ -83,7 +83,7 @@ coverage-html: test-coverage ## Generate HTML coverage report in .coverage/cover
 		echo "HTML coverage report written to $(COVERAGE_HTML)"; \
 	fi
 
-coverage-check: test-coverage ## Enforce minimum total coverage (default 80.0%, override via COVERAGE_MIN)
+coverage-check: test-coverage ## Enforce minimum total coverage (default 90.0%, override via COVERAGE_MIN)
 	@if [ ! -f "$(COVERAGE_FILE)" ]; then \
 		echo "No coverage file generated; skipping threshold check."; \
 	else \

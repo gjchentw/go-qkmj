@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -449,5 +451,337 @@ verifySkit:
 	}
 	if len(inputs[2].SkitLines) != 2 || !inputs[2].SkitLines[0].IsSelf || inputs[2].SkitLines[1].IsSelf {
 		t.Fatalf("QKMJ0 [3] SkitLines = %+v, want [self, partner]", inputs[2].SkitLines)
+	}
+}
+
+func TestNewBot_OptionsValidationAndLifecycle(t *testing.T) {
+	t.Parallel()
+
+	validID := table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true}
+	policy := NewHeuristicPolicy()
+
+	invalidCases := []struct {
+		name   string
+		id     table.PlayerIdentity
+		policy DecisionPolicy
+		opts   []Option
+	}{
+		{name: "invalid identity", id: table.PlayerIdentity{}, policy: policy},
+		{name: "nil policy", id: validID, policy: nil},
+		{name: "nil option", id: validID, policy: policy, opts: []Option{nil}},
+		{name: "negative cooldown", id: validID, policy: policy, opts: []Option{WithBanterCooldown(-time.Second)}},
+		{name: "negative max banter", id: validID, policy: policy, opts: []Option{WithMaxBanterPerHand(-1)}},
+		{name: "negative banter prob", id: validID, policy: policy, opts: []Option{WithBanterProbability(-0.1)}},
+		{name: "over-1 banter prob", id: validID, policy: policy, opts: []Option{WithBanterProbability(1.1)}},
+		{name: "negative bot chain", id: validID, policy: policy, opts: []Option{WithMaxBotChatChain(-1)}},
+		{name: "negative bot reply prob", id: validID, policy: policy, opts: []Option{WithBotReplyProbability(-0.1)}},
+		{name: "over-1 bot reply prob", id: validID, policy: policy, opts: []Option{WithBotReplyProbability(1.1)}},
+		{name: "negative bot reply delay", id: validID, policy: policy, opts: []Option{WithBotReplyDelay(-time.Millisecond)}},
+		{name: "non-positive action timeout", id: validID, policy: policy, opts: []Option{WithActionTimeout(0)}},
+		{name: "nil clock", id: validID, policy: policy, opts: []Option{WithBotClock(nil)}},
+		{name: "nil rng", id: validID, policy: policy, opts: []Option{WithBanterRNG(nil)}},
+		{name: "nil logger", id: validID, policy: policy, opts: []Option{WithBotLogger(nil)}},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := NewBot(tc.id, tc.policy, tc.opts...); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("NewBot(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("valid options and lifecycle idempotency", func(t *testing.T) {
+		t.Parallel()
+
+		gc, err := NewGoogleClient("test-key", WithIncludeHints(false))
+		if err != nil {
+			t.Fatalf("NewGoogleClient: %v", err)
+		}
+		discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		b, err := NewBot(
+			validID,
+			gc,
+			WithBotIncludeHints(true),
+			WithActionTimeout(time.Second),
+			WithBotLogger(discardLogger),
+		)
+		if err != nil {
+			t.Fatalf("NewBot: %v", err)
+		}
+		if !b.includeHints {
+			t.Fatal("expected WithBotIncludeHints(true) to override GoogleClient default")
+		}
+
+		// Start with nil player/submitter is a safe no-op.
+		b.Start(nil, nil)
+		// Stop before Start is safe and marks bot stopped.
+		b.Stop()
+		// Start after Stop is a no-op.
+		player := &fakePlayer{seat: rules.Seat1, identity: validID, events: make(chan table.Event, 4)}
+		client := newFakeTableClient()
+		b.Start(player, client)
+		// Second Stop is idempotent.
+		b.Stop()
+	})
+}
+
+type failingPolicy struct{}
+
+func (failingPolicy) Decide(context.Context, DecisionRequest) (rules.PlayerAction, error) {
+	return rules.PlayerAction{}, errors.New("upstream llm failure")
+}
+
+type errorTableClient struct {
+	fakeTableClient
+	submitErr error
+	chatErr   error
+}
+
+func (e *errorTableClient) SubmitAction(ctx context.Context, action rules.PlayerAction) error {
+	if e.submitErr != nil {
+		return e.submitErr
+	}
+	return e.fakeTableClient.SubmitAction(ctx, action)
+}
+
+func (e *errorTableClient) SendChat(ctx context.Context, username, message string) error {
+	if e.chatErr != nil {
+		return e.chatErr
+	}
+	return e.fakeTableClient.SendChat(ctx, username, message)
+}
+
+func TestBot_ActionPromptsAndFallback(t *testing.T) {
+	t.Parallel()
+
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b, err := NewBot(
+		table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true},
+		failingPolicy{},
+		WithBotLogger(discardLogger),
+		WithActionTimeout(time.Second),
+	)
+	if err != nil {
+		t.Fatalf("NewBot: %v", err)
+	}
+
+	// Empty options must return ErrEmptyOptions.
+	if _, err := b.decideWithFallback(t.Context(), DecisionRequest{}); !errors.Is(err, ErrEmptyOptions) {
+		t.Fatalf("decideWithFallback(empty) err = %v, want ErrEmptyOptions", err)
+	}
+
+	player := &fakePlayer{
+		seat:     rules.Seat2,
+		identity: b.Identity(),
+		events:   make(chan table.Event, 64),
+	}
+	client := &errorTableClient{fakeTableClient: *newFakeTableClient()}
+	b.Start(player, client)
+	defer b.Stop()
+
+	// Deal hand to Seat2.
+	player.events <- table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}}
+	player.events <- table.RulesEvent{Event: rules.HandDealtEvent{
+		Seat: rules.Seat2,
+		Tiles: []rules.Tile{
+			rules.Wan1, rules.Wan2, rules.Wan3, rules.Wan4, rules.Wan5,
+			rules.Suo2, rules.Suo3, rules.Suo4,
+			rules.Tong4, rules.Tong5, rules.Tong6,
+			rules.EastWind, rules.SouthWind, rules.WestWind, rules.NorthWind, rules.WhiteDragon,
+		},
+	}}
+
+	// 1. SelfDeclarePrompt with CanSelfWin=true -> fast-path SelfDeclareSelfWin.
+	player.events <- table.RulesEvent{Event: rules.SelfDeclarePromptEvent{Seat: rules.Seat2, CanSelfWin: true}}
+	select {
+	case act := <-client.actions:
+		if act.Kind != rules.ActionSelfDeclare || act.SelfDeclare != rules.SelfDeclareSelfWin {
+			t.Fatalf("got %+v, want SelfDeclareSelfWin", act)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for SelfDeclareSelfWin")
+	}
+
+	// 2. ClaimPrompt with ClaimWin -> fast-path ClaimWin.
+	player.events <- table.RulesEvent{Event: rules.ClaimPromptEvent{
+		Seat:        rules.Seat2,
+		TriggerSeat: rules.Seat1,
+		TriggerTile: rules.Wan5,
+		Options:     []rules.ClaimKind{rules.ClaimPass, rules.ClaimWin},
+	}}
+	select {
+	case act := <-client.actions:
+		if act.Kind != rules.ActionClaim || act.Claim != rules.ClaimWin {
+			t.Fatalf("got %+v, want ClaimWin", act)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for ClaimWin")
+	}
+
+	// 3. ChowChoicePrompt -> falls back to heuristic when failingPolicy errors.
+	player.events <- table.RulesEvent{Event: rules.ChowChoicePromptEvent{
+		Seat:        rules.Seat2,
+		TriggerSeat: rules.Seat1,
+		TriggerTile: rules.Wan3,
+		Choices: []rules.ChowOption{
+			{Tiles: [3]rules.Tile{rules.Wan1, rules.Wan2, rules.Wan3}},
+			{Tiles: [3]rules.Tile{rules.Wan3, rules.Wan4, rules.Wan5}},
+		},
+	}}
+	select {
+	case act := <-client.actions:
+		if act.Kind != rules.ActionClaim || act.Claim != rules.ClaimChow {
+			t.Fatalf("got %+v, want ActionClaim/ClaimChow", act)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for ClaimChow")
+	}
+
+	// 4. Draw tile + SelfDeclarePrompt (no win, NineTerminals unavailable, pass) ->
+	// SelfDeclarePass followed immediately by Discard in processPendingAction loop!
+	player.events <- table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.GreenDragon}}
+	player.events <- table.RulesEvent{Event: rules.SelfDeclarePromptEvent{
+		Seat:               rules.Seat2,
+		RiichiDiscardTiles: []rules.Tile{rules.GreenDragon},
+	}}
+	// We expect either Riichi or Pass+Discard; drain first action and verify valid.
+	select {
+	case act := <-client.actions:
+		if act.Kind != rules.ActionSelfDeclare && act.Kind != rules.ActionDiscard {
+			t.Fatalf("unexpected action after draw+selfPrompt: %+v", act)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for action after SelfDeclarePrompt")
+	}
+}
+
+func TestBot_RulesBanterMilestonesAndDelayCancel(t *testing.T) {
+	t.Parallel()
+
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b, err := NewBot(
+		table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true},
+		NewHeuristicPolicy(),
+		WithBanterGenerator(&stubBanter{reply: "哈哈這把穩了"}),
+		WithBanterCooldown(0),
+		WithMaxBanterPerHand(10),
+		WithBanterProbability(1.0),
+		WithBotReplyDelay(5*time.Second),
+		WithBotLogger(discardLogger),
+	)
+	if err != nil {
+		t.Fatalf("NewBot: %v", err)
+	}
+
+	tracker := NewStateTracker(rules.Seat2, "QKMJ0")
+	tracker.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+
+	milestoneCases := []struct {
+		name        string
+		ev          table.Event
+		wantOK      bool
+		wantTrigger BanterTriggerKind
+	}{
+		{
+			name:        "self riichi",
+			ev:          table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat2}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerSelfRiichi,
+		},
+		{
+			name:        "opponent riichi",
+			ev:          table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat3}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerOpponentRiichi,
+		},
+		{
+			name:   "self meld ignored",
+			ev:     table.RulesEvent{Event: rules.MeldDeclaredEvent{Seat: rules.Seat2}},
+			wantOK: false,
+		},
+		{
+			name:        "opponent meld stolen",
+			ev:          table.RulesEvent{Event: rules.MeldDeclaredEvent{Seat: rules.Seat1}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerMeldStolen,
+		},
+		{
+			name:        "hand draw",
+			ev:          table.RulesEvent{Event: rules.HandEndedEvent{Reason: rules.HandEndExhausted}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerHandDraw,
+		},
+		{
+			name:   "hand ended win missing score ignored",
+			ev:     table.RulesEvent{Event: rules.HandEndedEvent{Reason: rules.HandEndWin}},
+			wantOK: false,
+		},
+		{
+			name: "hand won by self",
+			ev: table.RulesEvent{Event: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score:  &rules.ScoreResult{Winner: rules.Seat2, Payer: rules.Seat1, TotalFan: 5},
+			}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerHandWon,
+		},
+		{
+			name: "hand dealt in by self",
+			ev: table.RulesEvent{Event: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score:  &rules.ScoreResult{Winner: rules.Seat3, Payer: rules.Seat2, TotalFan: 4},
+			}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerHandDealtIn,
+		},
+		{
+			name: "hand won by other",
+			ev: table.RulesEvent{Event: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score:  &rules.ScoreResult{Winner: rules.Seat1, Payer: rules.Seat3, TotalFan: 3},
+			}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerHandLost,
+		},
+	}
+
+	for _, tc := range milestoneCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			job, ok := b.buildBanterJob(tracker, tc.ev)
+			if ok != tc.wantOK {
+				t.Fatalf("buildBanterJob(%s) ok = %v, want %v", tc.name, ok, tc.wantOK)
+			}
+			if ok && job.ctx.Trigger != tc.wantTrigger {
+				t.Fatalf("Trigger = %v, want %v", job.ctx.Trigger, tc.wantTrigger)
+			}
+		})
+	}
+
+	// Verify waitBotReplyDelay returns false promptly when context is canceled.
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if b.waitBotReplyDelay(cancelCtx) {
+		t.Fatal("expected waitBotReplyDelay to return false on canceled context")
+	}
+
+	// Verify SendChat error in processBanterJob does not advance handSentCount.
+	errClient := &errorTableClient{
+		fakeTableClient: *newFakeTableClient(),
+		chatErr:         errors.New("chat closed"),
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	var state banterRateState
+	b.processBanterJob(t.Context(), errClient, rng, banterJob{
+		handSeq: 1,
+		ctx: BanterContext{
+			BotUsername: "QKMJ0",
+			Trigger:     BanterTriggerMatchStart,
+		},
+	}, &state)
+	if state.handSentCount != 0 {
+		t.Fatalf("handSentCount = %d after SendChat error, want 0", state.handSentCount)
 	}
 }
