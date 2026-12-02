@@ -1,0 +1,345 @@
+package bot
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gjchentw/go-qkmj/internal/rules"
+)
+
+func TestNewGoogleClient_Validation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		apiKey  string
+		opts    []GoogleOption
+		wantErr error
+	}{
+		{
+			name:    "empty api key fails with ErrAINotConfigured",
+			apiKey:  "",
+			wantErr: ErrAINotConfigured,
+		},
+		{
+			name:    "whitespace api key fails with ErrAINotConfigured",
+			apiKey:  "   \t\n ",
+			wantErr: ErrAINotConfigured,
+		},
+		{
+			name:    "rejects MINIMAL thinking level on gemini-4-hydrogen",
+			apiKey:  "test-key",
+			opts:    []GoogleOption{WithChatThinkingLevel("MINIMAL")},
+			wantErr: ErrInvalidConfig,
+		},
+		{
+			name:    "rejects invalid confidence threshold",
+			apiKey:  "test-key",
+			opts:    []GoogleOption{WithMinConfidence(1.5)},
+			wantErr: ErrInvalidConfig,
+		},
+		{
+			name:    "rejects non-positive timeout",
+			apiKey:  "test-key",
+			opts:    []GoogleOption{WithDecisionTimeout(0)},
+			wantErr: ErrInvalidConfig,
+		},
+		{
+			name:   "valid default config",
+			apiKey: "test-key",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := NewGoogleClient(tt.apiKey, tt.opts...)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("NewGoogleClient() err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewGoogleClient() unexpected err = %v", err)
+			}
+			if !client.IncludeHints() {
+				t.Fatal("expected IncludeHints() default to be true")
+			}
+		})
+	}
+}
+
+func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
+	t.Parallel()
+
+	type capturedReq struct {
+		APIKey    string
+		Path      string
+		Model     string
+		Criteria  map[string]string
+		InputText string
+	}
+	capturedCh := make(chan capturedReq, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model     string `json:"model"`
+			Input     string `json:"input"`
+			Questions map[string]struct {
+				Type     string            `json:"type"`
+				Criteria map[string]string `json:"criteria"`
+			} `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		capturedCh <- capturedReq{
+			APIKey:    r.Header.Get("x-goog-api-key"),
+			Path:      r.URL.Path,
+			Model:     body.Model,
+			Criteria:  body.Questions["move"].Criteria,
+			InputText: body.Input,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{
+			"answers": {
+				"move": {
+					"type": "choice",
+					"choice": "discard_w1",
+					"confidence": 0.94
+				}
+			}
+		}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	req := DecisionRequest{
+		Kind:       DecisionDiscard,
+		Seat:       rules.Seat2,
+		PromptText: "台灣16張麻將測試局況",
+		Options: []CandidateOption{
+			{
+				Key:    "discard_w1",
+				Label:  "打出一萬",
+				Hint:   "聽牌, 有效進張8張, 安全高",
+				Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Wan1},
+			},
+			{
+				Key:    "discard_white",
+				Label:  "打出白板",
+				Hint:   "向聽1, 有效進張4張, 安全中",
+				Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.WhiteDragon},
+			},
+		},
+	}
+
+	// Default IncludeHints=true sends local feature hints in criteria.
+	cWithHints, err := NewGoogleClient("secret-key-123",
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+	)
+	if err != nil {
+		t.Fatalf("NewGoogleClient() err = %v", err)
+	}
+	act, err := cWithHints.Decide(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Decide() err = %v", err)
+	}
+	if act.Tile != rules.Wan1 {
+		t.Fatalf("got tile %v, want Wan1", act.Tile)
+	}
+	cap1 := <-capturedCh
+	if cap1.APIKey != "secret-key-123" || cap1.Path != "/v1beta/decisions" || cap1.Model != DefaultDecisionModel {
+		t.Fatalf("unexpected request metadata: %+v", cap1)
+	}
+	if !strings.Contains(cap1.Criteria["discard_w1"], "有效進張8張") {
+		t.Fatalf("expected hint included in criteria, got %q", cap1.Criteria["discard_w1"])
+	}
+
+	// IncludeHints=false omits local feature hints.
+	cNoHints, err := NewGoogleClient("secret-key-123",
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithIncludeHints(false),
+	)
+	if err != nil {
+		t.Fatalf("NewGoogleClient() err = %v", err)
+	}
+	if _, err := cNoHints.Decide(t.Context(), req); err != nil {
+		t.Fatalf("Decide(no hints) err = %v", err)
+	}
+	cap2 := <-capturedCh
+	if strings.Contains(cap2.Criteria["discard_w1"], "有效進張") {
+		t.Fatalf("expected hint omitted when IncludeHints=false, got %q", cap2.Criteria["discard_w1"])
+	}
+}
+
+func TestGoogleClient_Decide_FallbacksOnErrors(t *testing.T) {
+	t.Parallel()
+
+	// Build a hand where heuristic strongly picks WhiteDragon (leaves tenpai).
+	hand := []rules.Tile{
+		rules.Wan1, rules.Wan2, rules.Wan3,
+		rules.Wan4, rules.Wan5, rules.Wan6,
+		rules.Suo2, rules.Suo3, rules.Suo4,
+		rules.Tong5, rules.Tong6,
+		rules.RedDragon, rules.RedDragon, rules.RedDragon,
+		rules.EastWind, rules.EastWind,
+		rules.WhiteDragon,
+	}
+	req := BuildDiscardRequest(BoardView{Seat: rules.Seat2, Concealed: hand}, true)
+
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		timeout time.Duration
+	}{
+		{
+			name: "HTTP 429 rate limit falls back to heuristic",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "rate limited", http.StatusTooManyRequests)
+			},
+			timeout: time.Second,
+		},
+		{
+			name: "unknown choice key falls back to heuristic",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := w.Write([]byte(`{"answers":{"move":{"type":"choice","choice":"hallucinated_key","confidence":0.99}}}`)); err != nil {
+					t.Errorf("write response: %v", err)
+				}
+			},
+			timeout: time.Second,
+		},
+		{
+			name: "low confidence below threshold falls back to heuristic",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := w.Write([]byte(`{"answers":{"move":{"type":"choice","choice":"discard_w1","confidence":0.10}}}`)); err != nil {
+					t.Errorf("write response: %v", err)
+				}
+			},
+			timeout: time.Second,
+		},
+		{
+			name: "upstream timeout falls back to heuristic",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-time.After(300 * time.Millisecond):
+				case <-r.Context().Done():
+				}
+				w.WriteHeader(http.StatusOK)
+			},
+			timeout: 40 * time.Millisecond,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(tt.handler)
+			defer srv.Close()
+
+			client, err := NewGoogleClient("test-key",
+				WithBaseURL(srv.URL),
+				WithHTTPClient(srv.Client()),
+				WithDecisionTimeout(tt.timeout),
+				WithMinConfidence(0.5),
+			)
+			if err != nil {
+				t.Fatalf("NewGoogleClient() err = %v", err)
+			}
+			act, err := client.Decide(t.Context(), req)
+			if err != nil {
+				t.Fatalf("Decide() should fallback without error, got %v", err)
+			}
+			if act.Tile != rules.WhiteDragon {
+				t.Fatalf("fallback chose %v, want heuristic WhiteDragon", act.Tile)
+			}
+		})
+	}
+}
+
+func TestGoogleClient_GenerateBanter_Hydrogen4WireFormatAndSanitization(t *testing.T) {
+	t.Parallel()
+
+	var gotKey, gotPath, gotThinking string
+	var gotMaxOut int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("x-goog-api-key")
+		gotPath = r.URL.Path
+
+		var body struct {
+			GenerationConfig struct {
+				MaxOutputTokens int `json:"maxOutputTokens"`
+				ThinkingConfig  struct {
+					ThinkingLevel string `json:"thinkingLevel"`
+				} `json:"thinkingConfig"`
+			} `json:"generationConfig"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotThinking = body.GenerationConfig.ThinkingConfig.ThinkingLevel
+		gotMaxOut = body.GenerationConfig.MaxOutputTokens
+
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{
+			"candidates": [{
+				"content": {
+					"parts": [{"text": "「手氣背到我都在幫大家發紅包了哈哈」"}]
+				}
+			}]
+		}`)); err != nil {
+			t.Errorf("write banter response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewGoogleClient("shared-gemini-key",
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+	)
+	if err != nil {
+		t.Fatalf("NewGoogleClient() err = %v", err)
+	}
+
+	line, err := client.GenerateBanter(t.Context(), BanterContext{
+		BotUsername:       "QKMJ4",
+		Persona:           PersonaFor("QKMJ4"),
+		Trigger:           BanterTriggerHandDealtIn,
+		RoundWind:         rules.WindEast,
+		DrawableRemaining: 20,
+		EventSummary:      "放槍給對手",
+	})
+	if err != nil {
+		t.Fatalf("GenerateBanter() err = %v", err)
+	}
+	if gotKey != "shared-gemini-key" {
+		t.Fatalf("x-goog-api-key = %q, want shared-gemini-key", gotKey)
+	}
+	wantPath := "/v1beta/models/" + DefaultChatModel + ":generateContent"
+	if gotPath != wantPath {
+		t.Fatalf("path = %q, want %q", gotPath, wantPath)
+	}
+	if gotThinking != "LOW" {
+		t.Fatalf("thinkingLevel = %q, want LOW", gotThinking)
+	}
+	if gotMaxOut != DefaultChatMaxOutputTokens {
+		t.Fatalf("maxOutputTokens = %d, want %d", gotMaxOut, DefaultChatMaxOutputTokens)
+	}
+	if line != "手氣背到我都在幫大家發紅包了哈哈" {
+		t.Fatalf("line = %q, want sanitized quote-free line", line)
+	}
+}

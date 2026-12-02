@@ -1,0 +1,729 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/gjchentw/go-qkmj/internal/rules"
+)
+
+// HeuristicPolicy implements a pure-Go Taiwan 16-tile Mahjong decision policy
+// used as both a deterministic baseline and an automatic live fallback when
+// an external Decision AI call fails, times out, or hits rate limits.
+type HeuristicPolicy struct{}
+
+var _ DecisionPolicy = (*HeuristicPolicy)(nil)
+
+// NewHeuristicPolicy creates a stateless local Taiwan 16-tile heuristic DecisionPolicy.
+func NewHeuristicPolicy() *HeuristicPolicy {
+	return &HeuristicPolicy{}
+}
+
+// Decide selects one legal rules.PlayerAction from req.Options.
+func (p *HeuristicPolicy) Decide(ctx context.Context, req DecisionRequest) (rules.PlayerAction, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return rules.PlayerAction{}, ctx.Err()
+	}
+	if len(req.Options) == 0 {
+		return rules.PlayerAction{}, ErrEmptyOptions
+	}
+	if len(req.Options) == 1 {
+		return req.Options[0].Action, nil
+	}
+
+	switch req.Kind {
+	case DecisionDiscard:
+		return p.decideDiscard(req), nil
+	case DecisionSelfDeclare:
+		return p.decideSelfDeclare(req), nil
+	case DecisionClaim:
+		return p.decideClaim(req), nil
+	case DecisionChowChoice:
+		return p.decideChowChoice(req), nil
+	case DecisionUnknown:
+		return req.Options[0].Action, nil
+	default:
+		return req.Options[0].Action, nil
+	}
+}
+
+func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction {
+	eval := newDiscardBaseEvaluator(req.State)
+	bestOpt := req.Options[0]
+	bestScore := scoreDiscardFeature(eval.evaluate(bestOpt.Action.Tile))
+
+	for _, opt := range req.Options[1:] {
+		sc := scoreDiscardFeature(eval.evaluate(opt.Action.Tile))
+		if sc > bestScore {
+			bestScore = sc
+			bestOpt = opt
+		}
+	}
+	return bestOpt.Action
+}
+
+func scoreDiscardFeature(feat DiscardFeature) int {
+	tile := feat.Tile
+	// Lower shanten is dominant; higher ukeire breaks ties; danger penalizes risky discards.
+	score := -feat.ShantenAfter*10000 + feat.Ukeire*120 - feat.DangerScore*8
+	if feat.IsGenbutsu {
+		score += 80
+	}
+	// Slight preference for shedding isolated winds/dragons/terminals when otherwise equal.
+	switch {
+	case tile.IsHonor():
+		score += 15
+	case tile.IsTerminal():
+		score += 8
+	}
+	return score
+}
+
+func (p *HeuristicPolicy) decideSelfDeclare(req DecisionRequest) rules.PlayerAction {
+	// 1. Always take self-draw win.
+	for _, opt := range req.Options {
+		if opt.Action.SelfDeclare == rules.SelfDeclareSelfWin {
+			return opt.Action
+		}
+	}
+
+	// 2. Declare nine-terminals draw only if hand is weak (shanten >= 3).
+	baseShanten := Shanten16(req.State.Concealed, len(req.State.OwnMelds))
+	if baseShanten >= 3 {
+		for _, opt := range req.Options {
+			if opt.Action.SelfDeclare == rules.SelfDeclareNineTerminals {
+				return opt.Action
+			}
+		}
+	}
+
+	// 3. Pick best Riichi discard if it keeps decent ukeire (>= 4 visible waits).
+	bestRiichi, riichiUkeire := bestRiichiOption(req)
+	if bestRiichi != nil && riichiUkeire >= 4 {
+		return bestRiichi.Action
+	}
+
+	// 4. Take concealed kong if it does not worsen shanten; take added kong if no opponent is Riichi.
+	if act, ok := pickSafeKongOption(req, baseShanten); ok {
+		return act
+	}
+
+	// 5. Default to Pass so the bot enters normal discard evaluation.
+	for _, opt := range req.Options {
+		if opt.Action.SelfDeclare == rules.SelfDeclarePass {
+			return opt.Action
+		}
+	}
+	return req.Options[0].Action
+}
+
+func bestRiichiOption(req DecisionRequest) (best *CandidateOption, bestUkeire int) {
+	bestUkeire = -1
+	for i := range req.Options {
+		opt := &req.Options[i]
+		if opt.Action.SelfDeclare != rules.SelfDeclareRiichi {
+			continue
+		}
+		feat := EvaluateDiscard(req.State, opt.Action.Tile)
+		if feat.Ukeire > bestUkeire {
+			bestUkeire = feat.Ukeire
+			best = opt
+		}
+	}
+	return best, bestUkeire
+}
+
+func pickSafeKongOption(req DecisionRequest, baseShanten int) (rules.PlayerAction, bool) {
+	anyOppRiichi := hasOpponentRiichi(req.State)
+	for _, opt := range req.Options {
+		switch opt.Action.SelfDeclare {
+		case rules.SelfDeclareConcealedKong:
+			after := removeTileCopies(req.State.Concealed, opt.Action.Tile, 4)
+			if Shanten16(after, len(req.State.OwnMelds)+1) <= baseShanten {
+				return opt.Action, true
+			}
+		case rules.SelfDeclareAddedKong:
+			if !anyOppRiichi {
+				return opt.Action, true
+			}
+		case rules.SelfDeclareUnknown, rules.SelfDeclarePass, rules.SelfDeclareSelfWin, rules.SelfDeclareRiichi, rules.SelfDeclareNineTerminals:
+		}
+	}
+	return rules.PlayerAction{}, false
+}
+
+func (p *HeuristicPolicy) decideClaim(req DecisionRequest) rules.PlayerAction {
+	// 1. Always take ClaimWin (discard win, rob kong, or flower win).
+	for _, opt := range req.Options {
+		if opt.Action.Claim == rules.ClaimWin {
+			return opt.Action
+		}
+	}
+
+	baseShanten := Shanten16(req.State.Concealed, len(req.State.OwnMelds))
+	bestOpt := findPassClaim(req.Options)
+	bestGain := 0
+	trigger := req.TriggerTile
+	if !trigger.Valid() {
+		trigger = lastRiverTile(req.State)
+	}
+
+	for _, opt := range req.Options {
+		gain := evaluateClaimGain(req.State, trigger, baseShanten, opt.Action)
+		if gain > bestGain {
+			bestGain = gain
+			bestOpt = opt
+		}
+	}
+	return bestOpt.Action
+}
+
+func evaluateClaimGain(view BoardView, trigger rules.Tile, baseShanten int, act rules.PlayerAction) int {
+	switch act.Claim {
+	case rules.ClaimPong:
+		if !trigger.Valid() {
+			return 0
+		}
+		after := removeTileCopies(view.Concealed, trigger, 2)
+		nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+		improvement := baseShanten - nextShanten
+		bonus := 0
+		if isValueHonor(trigger, view.RoundWind, view.SeatWind) && nextShanten <= baseShanten {
+			bonus = 20
+		}
+		if improvement > 0 {
+			return improvement*100 + bonus
+		}
+		return bonus
+	case rules.ClaimKong:
+		if hasOpponentRiichi(view) || !trigger.Valid() {
+			return 0
+		}
+		after := removeTileCopies(view.Concealed, trigger, 3)
+		nextShanten := Shanten16(after, len(view.OwnMelds)+1)
+		if nextShanten <= baseShanten {
+			return (baseShanten-nextShanten)*80 + 15
+		}
+		return 0
+	case rules.ClaimChow:
+		if !trigger.Valid() || act.Chow == (rules.ChowOption{}) {
+			return 0
+		}
+		after := removeChowFromConcealed(view.Concealed, act.Chow, trigger)
+		nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+		improvement := baseShanten - nextShanten
+		if improvement > 0 {
+			return improvement * 70
+		}
+		return 0
+	case rules.ClaimUnknown, rules.ClaimPass, rules.ClaimWin:
+		return 0
+	default:
+		return 0
+	}
+}
+
+func (p *HeuristicPolicy) decideChowChoice(req DecisionRequest) rules.PlayerAction {
+	trigger := req.TriggerTile
+	if !trigger.Valid() {
+		trigger = lastRiverTile(req.State)
+	}
+	bestOpt := req.Options[0]
+	bestShanten := 99
+	for _, opt := range req.Options {
+		after := removeChowFromConcealed(req.State.Concealed, opt.Action.Chow, trigger)
+		sh := bestDiscardShanten(after, len(req.State.OwnMelds)+1)
+		if sh < bestShanten {
+			bestShanten = sh
+			bestOpt = opt
+		}
+	}
+	return bestOpt.Action
+}
+
+func findPassClaim(options []CandidateOption) CandidateOption {
+	for _, opt := range options {
+		if opt.Action.Claim == rules.ClaimPass {
+			return opt
+		}
+	}
+	return options[0]
+}
+
+func bestDiscardShanten(concealed []rules.Tile, meldCount int) int {
+	if len(concealed) == 0 {
+		return Shanten16(concealed, meldCount)
+	}
+	best := 99
+	seen := make(map[rules.Tile]bool, len(concealed))
+	for _, t := range concealed {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		after := removeTileCopies(concealed, t, 1)
+		if sh := Shanten16(after, meldCount); sh < best {
+			best = sh
+		}
+	}
+	return best
+}
+
+func hasOpponentRiichi(view BoardView) bool {
+	for seat, r := range view.OpponentRiichi {
+		if r && seat != view.Seat {
+			return true
+		}
+	}
+	return false
+}
+
+func isValueHonor(tile rules.Tile, roundWind, seatWind rules.Wind) bool {
+	if tile.Suit() == rules.SuitDragon {
+		return true
+	}
+	return tile == roundWind.Tile() || tile == seatWind.Tile()
+}
+
+func lastRiverTile(view BoardView) rules.Tile {
+	if len(view.River) == 0 {
+		return rules.TileInvalid
+	}
+	return view.River[len(view.River)-1].Tile
+}
+
+func removeTileCopies(src []rules.Tile, tile rules.Tile, count int) []rules.Tile {
+	out := make([]rules.Tile, 0, len(src))
+	removed := 0
+	for _, t := range src {
+		if t == tile && removed < count {
+			removed++
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func removeChowFromConcealed(src []rules.Tile, chow rules.ChowOption, trigger rules.Tile) []rules.Tile {
+	out := slices.Clone(src)
+	skippedTrigger := false
+	for _, t := range chow.Tiles {
+		if !skippedTrigger && t == trigger {
+			skippedTrigger = true
+			continue
+		}
+		out = removeTileCopies(out, t, 1)
+	}
+	return out
+}
+
+// BuildDiscardRequest builds a closed-set DecisionRequest for discarding a tile on the bot's turn.
+func BuildDiscardRequest(view BoardView, includeHints bool) DecisionRequest {
+	req := DecisionRequest{
+		Kind:       DecisionDiscard,
+		Seat:       view.Seat,
+		State:      view,
+		PromptText: formatBoardContext(view, "請選擇打出一張手牌"),
+	}
+
+	// Riichi locks discard strictly to the last drawn tile.
+	if view.SelfRiichi && view.LastDrawn.Valid() && !view.LastDrawn.IsFlower() {
+		opt := CandidateOption{
+			Key:   "discard_" + tileASCIIKey(view.LastDrawn),
+			Label: fmt.Sprintf("打出%s（立直鎖定）", view.LastDrawn),
+			Action: rules.PlayerAction{
+				Seat: view.Seat,
+				Kind: rules.ActionDiscard,
+				Tile: view.LastDrawn,
+			},
+		}
+		if includeHints {
+			opt.Hint = EvaluateDiscard(view, view.LastDrawn).FormatHint()
+		}
+		req.Options = []CandidateOption{opt}
+		return req
+	}
+
+	var eval discardBaseEvaluator
+	if includeHints {
+		eval = newDiscardBaseEvaluator(view)
+	}
+	seen := make(map[rules.Tile]bool, len(view.Concealed))
+	opts := make([]CandidateOption, 0, len(view.Concealed))
+	for _, t := range view.Concealed {
+		if !t.Valid() || t.IsFlower() || seen[t] {
+			continue
+		}
+		seen[t] = true
+		opt := CandidateOption{
+			Key:   "discard_" + tileASCIIKey(t),
+			Label: fmt.Sprintf("打出%s", t),
+			Action: rules.PlayerAction{
+				Seat: view.Seat,
+				Kind: rules.ActionDiscard,
+				Tile: t,
+			},
+		}
+		if includeHints {
+			opt.Hint = eval.evaluate(t).FormatHint()
+		}
+		opts = append(opts, opt)
+	}
+	req.Options = opts
+	return req
+}
+
+// BuildSelfDeclareRequest builds a closed-set DecisionRequest for SelfDeclarePromptEvent.
+func BuildSelfDeclareRequest(view BoardView, prompt rules.SelfDeclarePromptEvent, includeHints bool) DecisionRequest {
+	baseShanten := Shanten16(view.Concealed, len(view.OwnMelds))
+	opts := make([]CandidateOption, 0, 4+len(prompt.ConcealedKongTiles)+len(prompt.AddedKongTiles)+len(prompt.RiichiDiscardTiles))
+
+	if prompt.CanSelfWin {
+		opt := CandidateOption{
+			Key:   "self_win",
+			Label: "宣告自摸胡牌",
+			Action: rules.PlayerAction{
+				Seat:        view.Seat,
+				Kind:        rules.ActionSelfDeclare,
+				SelfDeclare: rules.SelfDeclareSelfWin,
+			},
+		}
+		if includeHints {
+			opt.Hint = "立即胡牌得分"
+		}
+		opts = append(opts, opt)
+	}
+
+	for _, t := range prompt.RiichiDiscardTiles {
+		opt := CandidateOption{
+			Key:   "self_riichi_" + tileASCIIKey(t),
+			Label: fmt.Sprintf("宣告立直並打出%s", t),
+			Action: rules.PlayerAction{
+				Seat:        view.Seat,
+				Kind:        rules.ActionSelfDeclare,
+				SelfDeclare: rules.SelfDeclareRiichi,
+				Tile:        t,
+			},
+		}
+		if includeHints {
+			opt.Hint = EvaluateDiscard(view, t).FormatHint()
+		}
+		opts = append(opts, opt)
+	}
+
+	for _, t := range prompt.ConcealedKongTiles {
+		opt := CandidateOption{
+			Key:   "self_ckong_" + tileASCIIKey(t),
+			Label: fmt.Sprintf("宣告暗槓%s", t),
+			Action: rules.PlayerAction{
+				Seat:        view.Seat,
+				Kind:        rules.ActionSelfDeclare,
+				SelfDeclare: rules.SelfDeclareConcealedKong,
+				Tile:        t,
+			},
+		}
+		if includeHints {
+			after := removeTileCopies(view.Concealed, t, 4)
+			opt.Hint = fmt.Sprintf("暗槓後向聽%d", Shanten16(after, len(view.OwnMelds)+1))
+		}
+		opts = append(opts, opt)
+	}
+
+	for _, t := range prompt.AddedKongTiles {
+		opt := CandidateOption{
+			Key:   "self_akong_" + tileASCIIKey(t),
+			Label: fmt.Sprintf("宣告加槓%s", t),
+			Action: rules.PlayerAction{
+				Seat:        view.Seat,
+				Kind:        rules.ActionSelfDeclare,
+				SelfDeclare: rules.SelfDeclareAddedKong,
+				Tile:        t,
+			},
+		}
+		if includeHints {
+			opt.Hint = "加槓補摸一張（注意他家搶槓風險）"
+		}
+		opts = append(opts, opt)
+	}
+
+	if prompt.CanNineTerminals {
+		opt := CandidateOption{
+			Key:   "self_nine_terminals",
+			Label: "宣告九種九牌流局",
+			Action: rules.PlayerAction{
+				Seat:        view.Seat,
+				Kind:        rules.ActionSelfDeclare,
+				SelfDeclare: rules.SelfDeclareNineTerminals,
+			},
+		}
+		if includeHints {
+			opt.Hint = fmt.Sprintf("目前向聽%d", baseShanten)
+		}
+		opts = append(opts, opt)
+	}
+
+	passOpt := CandidateOption{
+		Key:   "self_pass",
+		Label: "跳過自宣告，進入出牌",
+		Action: rules.PlayerAction{
+			Seat:        view.Seat,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclarePass,
+		},
+	}
+	if includeHints {
+		passOpt.Hint = fmt.Sprintf("維持手牌向聽%d", baseShanten)
+	}
+	opts = append(opts, passOpt)
+
+	return DecisionRequest{
+		Kind:       DecisionSelfDeclare,
+		Seat:       view.Seat,
+		State:      view,
+		Options:    opts,
+		PromptText: formatBoardContext(view, "請選擇自摸／立直／暗槓／加槓或跳過"),
+	}
+}
+
+// BuildClaimRequest builds a closed-set DecisionRequest for ClaimPromptEvent.
+func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHints bool) DecisionRequest {
+	baseShanten := Shanten16(view.Concealed, len(view.OwnMelds))
+	opts := make([]CandidateOption, 0, len(prompt.Options)+len(prompt.ChowOptions))
+
+	for _, ck := range prompt.Options {
+		switch ck {
+		case rules.ClaimWin:
+			opt := CandidateOption{
+				Key:   "claim_win",
+				Label: fmt.Sprintf("胡牌（%s）", prompt.TriggerTile),
+				Action: rules.PlayerAction{
+					Seat:  view.Seat,
+					Kind:  rules.ActionClaim,
+					Claim: rules.ClaimWin,
+				},
+			}
+			if includeHints {
+				opt.Hint = "立即胡牌得分"
+			}
+			opts = append(opts, opt)
+		case rules.ClaimKong:
+			opt := CandidateOption{
+				Key:   "claim_kong",
+				Label: fmt.Sprintf("明槓%s", prompt.TriggerTile),
+				Action: rules.PlayerAction{
+					Seat:  view.Seat,
+					Kind:  rules.ActionClaim,
+					Claim: rules.ClaimKong,
+				},
+			}
+			if includeHints {
+				after := removeTileCopies(view.Concealed, prompt.TriggerTile, 3)
+				opt.Hint = fmt.Sprintf("明槓後向聽%d", Shanten16(after, len(view.OwnMelds)+1))
+			}
+			opts = append(opts, opt)
+		case rules.ClaimPong:
+			opt := CandidateOption{
+				Key:   "claim_pong",
+				Label: fmt.Sprintf("碰%s", prompt.TriggerTile),
+				Action: rules.PlayerAction{
+					Seat:  view.Seat,
+					Kind:  rules.ActionClaim,
+					Claim: rules.ClaimPong,
+				},
+			}
+			if includeHints {
+				after := removeTileCopies(view.Concealed, prompt.TriggerTile, 2)
+				opt.Hint = fmt.Sprintf("碰牌後向聽%d→%d", baseShanten, bestDiscardShanten(after, len(view.OwnMelds)+1))
+			}
+			opts = append(opts, opt)
+		case rules.ClaimChow:
+			opts = append(opts, buildClaimChowOptions(view, prompt, baseShanten, includeHints)...)
+		case rules.ClaimPass:
+			opt := CandidateOption{
+				Key:   "claim_pass",
+				Label: "放棄鳴牌（過）",
+				Action: rules.PlayerAction{
+					Seat:  view.Seat,
+					Kind:  rules.ActionClaim,
+					Claim: rules.ClaimPass,
+				},
+			}
+			if includeHints {
+				opt.Hint = fmt.Sprintf("保持門清/現狀向聽%d", baseShanten)
+			}
+			opts = append(opts, opt)
+		case rules.ClaimUnknown:
+		}
+	}
+
+	if !hasClaimPass(opts) {
+		opts = append(opts, CandidateOption{
+			Key:   "claim_pass",
+			Label: "放棄鳴牌（過）",
+			Action: rules.PlayerAction{
+				Seat:  view.Seat,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimPass,
+			},
+		})
+	}
+
+	return DecisionRequest{
+		Kind:        DecisionClaim,
+		Seat:        view.Seat,
+		TriggerTile: prompt.TriggerTile,
+		State:       view,
+		Options:     opts,
+		PromptText:  formatBoardContext(view, fmt.Sprintf("他家打出/觸發 %s，請選擇是否鳴牌或胡牌", prompt.TriggerTile)),
+	}
+}
+
+func buildClaimChowOptions(
+	view BoardView,
+	prompt rules.ClaimPromptEvent,
+	baseShanten int,
+	includeHints bool,
+) []CandidateOption {
+	if len(prompt.ChowOptions) == 0 {
+		return []CandidateOption{{
+			Key:   "claim_chow",
+			Label: fmt.Sprintf("吃%s", prompt.TriggerTile),
+			Action: rules.PlayerAction{
+				Seat:  view.Seat,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimChow,
+			},
+		}}
+	}
+	opts := make([]CandidateOption, 0, len(prompt.ChowOptions))
+	for i, ch := range prompt.ChowOptions {
+		opt := CandidateOption{
+			Key:   fmt.Sprintf("claim_chow_%d", i),
+			Label: fmt.Sprintf("吃%s（%s%s%s）", prompt.TriggerTile, ch.Tiles[0], ch.Tiles[1], ch.Tiles[2]),
+			Action: rules.PlayerAction{
+				Seat:  view.Seat,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimChow,
+				Chow:  ch,
+			},
+		}
+		if includeHints {
+			after := removeChowFromConcealed(view.Concealed, ch, prompt.TriggerTile)
+			opt.Hint = fmt.Sprintf("吃牌後向聽%d→%d", baseShanten, bestDiscardShanten(after, len(view.OwnMelds)+1))
+		}
+		opts = append(opts, opt)
+	}
+	return opts
+}
+
+func hasClaimPass(opts []CandidateOption) bool {
+	for _, o := range opts {
+		if o.Action.Claim == rules.ClaimPass {
+			return true
+		}
+	}
+	return false
+}
+
+// BuildChowChoiceRequest builds a closed-set DecisionRequest for ChowChoicePromptEvent.
+func BuildChowChoiceRequest(view BoardView, prompt rules.ChowChoicePromptEvent, includeHints bool) DecisionRequest {
+	baseShanten := Shanten16(view.Concealed, len(view.OwnMelds))
+	opts := make([]CandidateOption, 0, len(prompt.Choices))
+	for i, ch := range prompt.Choices {
+		opt := CandidateOption{
+			Key:   fmt.Sprintf("chow_%d", i),
+			Label: fmt.Sprintf("選擇吃牌組合 %s%s%s", ch.Tiles[0], ch.Tiles[1], ch.Tiles[2]),
+			Action: rules.PlayerAction{
+				Seat:  view.Seat,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimChow,
+				Chow:  ch,
+			},
+		}
+		if includeHints {
+			after := removeChowFromConcealed(view.Concealed, ch, prompt.TriggerTile)
+			opt.Hint = fmt.Sprintf("吃牌後向聽%d→%d", baseShanten, bestDiscardShanten(after, len(view.OwnMelds)+1))
+		}
+		opts = append(opts, opt)
+	}
+	return DecisionRequest{
+		Kind:        DecisionChowChoice,
+		Seat:        view.Seat,
+		TriggerTile: prompt.TriggerTile,
+		State:       view,
+		Options:     opts,
+		PromptText:  formatBoardContext(view, fmt.Sprintf("請選擇吃 %s 的順子組合", prompt.TriggerTile)),
+	}
+}
+
+func formatBoardContext(view BoardView, task string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "台灣16張麻將｜%s風圈｜自風%s｜剩餘%d張｜連莊%d\n",
+		view.RoundWind, view.SeatWind, view.DrawableRemaining, view.DealerStreak)
+	b.WriteString("自己手牌：")
+	for i, t := range view.Concealed {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(t.String())
+	}
+	fmt.Fprintf(&b, "（副露%d組）\n", len(view.OwnMelds))
+	if hasOpponentRiichi(view) {
+		b.WriteString("警告：有他家已宣告立直\n")
+	}
+	if len(view.River) > 0 {
+		start := max(0, len(view.River)-8)
+		b.WriteString("近期捨牌：")
+		for i := start; i < len(view.River); i++ {
+			if i > start {
+				b.WriteByte(' ')
+			}
+			b.WriteString(view.River[i].Tile.String())
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("任務：")
+	b.WriteString(task)
+	return b.String()
+}
+
+func tileASCIIKey(t rules.Tile) string {
+	switch t.Suit() {
+	case rules.SuitWan:
+		return fmt.Sprintf("w%d", t.Rank())
+	case rules.SuitSuo:
+		return fmt.Sprintf("s%d", t.Rank())
+	case rules.SuitTong:
+		return fmt.Sprintf("t%d", t.Rank())
+	case rules.SuitWind, rules.SuitDragon:
+		return honorASCIIKey(t)
+	case rules.SuitFlower, rules.SuitUnknown:
+		return fmt.Sprintf("tile_%d", t)
+	default:
+		return fmt.Sprintf("tile_%d", t)
+	}
+}
+
+func honorASCIIKey(t rules.Tile) string {
+	switch t {
+	case rules.EastWind:
+		return "east"
+	case rules.SouthWind:
+		return "south"
+	case rules.WestWind:
+		return "west"
+	case rules.NorthWind:
+		return "north"
+	case rules.RedDragon:
+		return "red"
+	case rules.WhiteDragon:
+		return "white"
+	case rules.GreenDragon:
+		return "green"
+	default:
+		return fmt.Sprintf("honor_%d", t)
+	}
+}

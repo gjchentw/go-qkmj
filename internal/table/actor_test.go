@@ -327,9 +327,10 @@ func TestTable_HostGovernance_MuteNoteKickPasswordAndBlocklist(t *testing.T) {
 		t.Fatalf("SendChat: %v", err)
 	}
 	chatEv := waitForEvent[table.ChatEvent](t, hostSess.Events())
-	if chatEv.Username != "Bob" || chatEv.Message != "大家好" || chatEv.Seat != rules.Seat2 {
+	if chatEv.Username != "Bob" || chatEv.Message != "大家好" || chatEv.Seat != rules.Seat2 || chatEv.IsBot {
 		t.Fatalf("unexpected ChatEvent: %+v", chatEv)
 	}
+	var _ table.SummaryReader = tbl
 
 	// Host sets note.
 	if err := tbl.SetNote(ctx, "Alice", "歡樂三缺一"); err != nil {

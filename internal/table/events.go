@@ -42,6 +42,7 @@ func (SeatLeftEvent) tableEvent() {}
 type ChatEvent struct {
 	Seat     rules.Seat
 	Username string
+	IsBot    bool
 	Message  string
 	SentAt   time.Time
 }

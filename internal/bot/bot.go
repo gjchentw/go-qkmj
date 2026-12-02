@@ -1,0 +1,749 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gjchentw/go-qkmj/internal/rules"
+	"github.com/gjchentw/go-qkmj/internal/table"
+)
+
+const (
+	// DefaultBanterCooldown is the default minimum interval between banter messages from the same bot.
+	DefaultBanterCooldown = 25 * time.Second
+	// DefaultMaxBanterPerHand caps how many banter messages a single bot posts per hand.
+	DefaultMaxBanterPerHand = 2
+	// DefaultBanterProbability gates how often a non-bot-chat milestone triggers banter.
+	DefaultBanterProbability = 0.45
+	// DefaultMaxBotChatChain caps consecutive AI chat messages in one AI-A => AI-B => AI-A skit.
+	DefaultMaxBotChatChain = 3
+	// DefaultBotReplyProbability gates how often the designated partner replies in a ping-pong skit.
+	DefaultBotReplyProbability = 0.35
+	// DefaultBotReplyDelay adds a natural human-like pause before an AI replies to another AI.
+	DefaultBotReplyDelay = 1500 * time.Millisecond
+	// DefaultActionSubmitTimeout bounds each SubmitAction / SendChat call back into Table Actor.
+	DefaultActionSubmitTimeout = 3 * time.Second
+)
+
+type botConfig struct {
+	banter              BanterGenerator
+	banterCooldown      time.Duration
+	maxBanterPerHand    int
+	banterProbability   float64
+	maxBotChatChain     int
+	botReplyProbability float64
+	botReplyDelay       time.Duration
+	includeHints        bool
+	actionTimeout       time.Duration
+	clock               func() time.Time
+	rng                 rand.Source
+	logger              *slog.Logger
+}
+
+// Option configures a Bot instance with construction-time validation.
+type Option func(*botConfig) error
+
+// WithBanterGenerator enables asynchronous LLM table banter for the bot.
+func WithBanterGenerator(gen BanterGenerator) Option {
+	return func(c *botConfig) error {
+		c.banter = gen
+		return nil
+	}
+}
+
+// WithBanterCooldown configures the minimum interval between two banter messages from the same bot.
+func WithBanterCooldown(d time.Duration) Option {
+	return func(c *botConfig) error {
+		if d < 0 {
+			return fmt.Errorf("banter cooldown %v must not be negative: %w", d, ErrInvalidConfig)
+		}
+		c.banterCooldown = d
+		return nil
+	}
+}
+
+// WithMaxBanterPerHand configures the maximum number of banter messages a bot may send per hand.
+func WithMaxBanterPerHand(n int) Option {
+	return func(c *botConfig) error {
+		if n < 0 {
+			return fmt.Errorf("max banter per hand %d must not be negative: %w", n, ErrInvalidConfig)
+		}
+		c.maxBanterPerHand = n
+		return nil
+	}
+}
+
+// WithBanterProbability sets the trigger probability in [0, 1] for eligible banter milestones.
+func WithBanterProbability(p float64) Option {
+	return func(c *botConfig) error {
+		if p < 0 || p > 1 {
+			return fmt.Errorf("banter probability %v must be within [0, 1]: %w", p, ErrInvalidConfig)
+		}
+		c.banterProbability = p
+		return nil
+	}
+}
+
+// WithMaxBotChatChain sets the hard maximum consecutive AI chat messages in one ping-pong skit
+// (default 3 for AI-A => AI-B => AI-A; set 0 or 1 to disable AI-to-AI replies).
+func WithMaxBotChatChain(n int) Option {
+	return func(c *botConfig) error {
+		if n < 0 {
+			return fmt.Errorf("max bot chat chain %d must not be negative: %w", n, ErrInvalidConfig)
+		}
+		c.maxBotChatChain = n
+		return nil
+	}
+}
+
+// WithBotReplyProbability sets the probability in [0, 1] that the designated AI replies to another AI.
+func WithBotReplyProbability(p float64) Option {
+	return func(c *botConfig) error {
+		if p < 0 || p > 1 {
+			return fmt.Errorf("bot reply probability %v must be within [0, 1]: %w", p, ErrInvalidConfig)
+		}
+		c.botReplyProbability = p
+		return nil
+	}
+}
+
+// WithBotReplyDelay sets the natural pause waited before replying to another AI (0 in fast tests).
+func WithBotReplyDelay(d time.Duration) Option {
+	return func(c *botConfig) error {
+		if d < 0 {
+			return fmt.Errorf("bot reply delay %v must not be negative: %w", d, ErrInvalidConfig)
+		}
+		c.botReplyDelay = d
+		return nil
+	}
+}
+
+// WithBotIncludeHints overrides whether local 16-tile feature hints are populated in DecisionRequest.
+func WithBotIncludeHints(include bool) Option {
+	return func(c *botConfig) error {
+		c.includeHints = include
+		return nil
+	}
+}
+
+// WithActionTimeout sets the timeout applied when submitting actions or chat back to a Table Actor.
+func WithActionTimeout(d time.Duration) Option {
+	return func(c *botConfig) error {
+		if d <= 0 {
+			return fmt.Errorf("action timeout %v must be positive: %w", d, ErrInvalidConfig)
+		}
+		c.actionTimeout = d
+		return nil
+	}
+}
+
+// WithBotClock overrides the clock used for banter cooldown checks (primarily for deterministic tests).
+func WithBotClock(fn func() time.Time) Option {
+	return func(c *botConfig) error {
+		if fn == nil {
+			return fmt.Errorf("clock must not be nil: %w", ErrInvalidConfig)
+		}
+		c.clock = fn
+		return nil
+	}
+}
+
+// WithBanterRNG injects a deterministic rand.Source for banter trigger probability rolls.
+// Callers must pass a distinct non-shared rand.Source per Bot instance (rand.PCG is not concurrency-safe).
+func WithBanterRNG(src rand.Source) Option {
+	return func(c *botConfig) error {
+		if src == nil {
+			return fmt.Errorf("rng source must not be nil: %w", ErrInvalidConfig)
+		}
+		c.rng = src
+		return nil
+	}
+}
+
+// WithBotLogger injects a structured logger for operational diagnostics.
+func WithBotLogger(logger *slog.Logger) Option {
+	return func(c *botConfig) error {
+		if logger == nil {
+			return fmt.Errorf("logger must not be nil: %w", ErrInvalidConfig)
+		}
+		c.logger = logger
+		return nil
+	}
+}
+
+type banterJob struct {
+	handSeq        uint64
+	isBotReply     bool
+	bypassCooldown bool
+	expectedStreak int
+	ctx            BanterContext
+}
+
+// Bot implements table.BotHandle using at most two bounded goroutines:
+// a synchronous eventLoop for gameplay decisions and an isolated async banterLoop
+// fed via a capacity-1 replace-latest channel so LLM banter never blocks tile play.
+type Bot struct {
+	identity            table.PlayerIdentity
+	persona             Persona
+	policy              DecisionPolicy
+	banter              BanterGenerator
+	banterCooldown      time.Duration
+	maxBanterPerHand    int
+	banterProbability   float64
+	maxBotChatChain     int
+	botReplyProbability float64
+	botReplyDelay       time.Duration
+	includeHints        bool
+	actionTimeout       time.Duration
+	clock               func() time.Time
+	rng                 rand.Source
+	logger              *slog.Logger
+
+	muted         atomic.Bool
+	botChatStreak atomic.Int64
+	banterCh      chan banterJob
+
+	mu       sync.Mutex
+	started  bool
+	stopped  bool
+	cancelFn context.CancelFunc
+	wg       sync.WaitGroup
+}
+
+var _ table.BotHandle = (*Bot)(nil)
+
+// NewBot validates identity, policy, and options and returns an idle Bot ready to be started by a Table.
+func NewBot(identity table.PlayerIdentity, policy DecisionPolicy, opts ...Option) (*Bot, error) {
+	if err := identity.Validate(); err != nil {
+		return nil, fmt.Errorf("bot identity: %w: %w", err, ErrInvalidConfig)
+	}
+	if policy == nil {
+		return nil, fmt.Errorf("decision policy must not be nil: %w", ErrInvalidConfig)
+	}
+	identity.IsBot = true
+
+	cfg := botConfig{
+		banterCooldown:      DefaultBanterCooldown,
+		maxBanterPerHand:    DefaultMaxBanterPerHand,
+		banterProbability:   DefaultBanterProbability,
+		maxBotChatChain:     DefaultMaxBotChatChain,
+		botReplyProbability: DefaultBotReplyProbability,
+		botReplyDelay:       DefaultBotReplyDelay,
+		includeHints:        true,
+		actionTimeout:       DefaultActionSubmitTimeout,
+		clock:               time.Now,
+		rng:                 rand.NewPCG(uint64(time.Now().UnixNano()), 0x9e3779b97f4a7c15),
+		logger:              slog.Default(),
+	}
+	if gc, ok := policy.(*GoogleClient); ok {
+		cfg.includeHints = gc.IncludeHints()
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, fmt.Errorf("nil bot option: %w", ErrInvalidConfig)
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+
+	return &Bot{
+		identity:            identity,
+		persona:             PersonaFor(identity.Username),
+		policy:              policy,
+		banter:              cfg.banter,
+		banterCooldown:      cfg.banterCooldown,
+		maxBanterPerHand:    cfg.maxBanterPerHand,
+		banterProbability:   cfg.banterProbability,
+		maxBotChatChain:     cfg.maxBotChatChain,
+		botReplyProbability: cfg.botReplyProbability,
+		botReplyDelay:       cfg.botReplyDelay,
+		includeHints:        cfg.includeHints,
+		actionTimeout:       cfg.actionTimeout,
+		clock:               cfg.clock,
+		rng:                 cfg.rng,
+		logger:              cfg.logger,
+		banterCh:            make(chan banterJob, 1),
+	}, nil
+}
+
+// Identity returns the bot's immutable table.PlayerIdentity.
+func (b *Bot) Identity() table.PlayerIdentity {
+	return b.identity
+}
+
+// Start launches the bot's event loop and optional async banter worker.
+// Calling Start on an already-started or already-stopped Bot is a no-op.
+func (b *Bot) Start(player table.Player, submitter table.ActionSubmitter) {
+	if player == nil || submitter == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.started || b.stopped {
+		b.mu.Unlock()
+		return
+	}
+	defer b.mu.Unlock()
+	runCtx, cancel := context.WithCancel(context.Background())
+	b.started = true
+	b.cancelFn = cancel
+
+	// Register goroutines while holding mu so a concurrent Stop cannot observe
+	// cancelFn and return from wg.Wait before these goroutines are tracked.
+	chatSubmitter, canChat := submitter.(table.ChatSubmitter)
+	if b.banter != nil && canChat && b.maxBanterPerHand > 0 {
+		b.wg.Go(func() {
+			b.banterLoop(runCtx, chatSubmitter)
+		})
+	}
+	b.wg.Go(func() {
+		defer cancel()
+		b.eventLoop(runCtx, player, submitter)
+	})
+}
+
+// Stop cancels all bot goroutines and blocks until they have exited cleanly.
+// Stop is idempotent and safe to call multiple times or before Start.
+func (b *Bot) Stop() {
+	b.mu.Lock()
+	b.stopped = true
+	cancel := b.cancelFn
+	b.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	b.wg.Wait()
+}
+
+func (b *Bot) eventLoop(ctx context.Context, player table.Player, submitter table.ActionSubmitter) {
+	tracker := NewStateTracker(player.Seat(), b.identity.Username)
+	if sr, ok := submitter.(table.SummaryReader); ok {
+		sumCtx, cancel := context.WithTimeout(ctx, b.actionTimeout)
+		summary, err := sr.Summary(sumCtx)
+		cancel()
+		if err == nil {
+			tracker.ApplySummary(summary)
+			b.muted.Store(tracker.Muted())
+		}
+	}
+	events := player.Events()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			b.handleEvent(tracker, ev)
+
+			// When a draw or turn-start sets awaitDisc, non-blockingly drain any immediately
+			// buffered follow-up events (such as SelfDeclarePromptEvent emitted in the same rules step).
+			if tracker.awaitDisc && tracker.selfPrompt == nil {
+				b.drainImmediateEvents(events, tracker)
+			}
+
+			b.processPendingAction(ctx, tracker, submitter)
+		}
+	}
+}
+
+func (b *Bot) drainImmediateEvents(events <-chan table.Event, tracker *StateTracker) {
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			b.handleEvent(tracker, ev)
+		default:
+			return
+		}
+	}
+}
+
+func (b *Bot) handleEvent(tracker *StateTracker, ev table.Event) {
+	tracker.Apply(ev)
+	b.muted.Store(tracker.Muted())
+	b.botChatStreak.Store(int64(tracker.BotChatStreak()))
+
+	if b.banter == nil || tracker.Muted() {
+		return
+	}
+	if job, ok := b.buildBanterJob(tracker, ev); ok {
+		b.enqueueBanter(job)
+	}
+}
+
+func (b *Bot) processPendingAction(ctx context.Context, tracker *StateTracker, submitter table.ActionSubmitter) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		action, consumed, ok := b.nextAction(ctx, tracker)
+		if !ok {
+			return
+		}
+		if action.Kind == rules.ActionSelfDeclare && action.SelfDeclare == rules.SelfDeclareConcealedKong {
+			tracker.RecordSelfConcealedKong(action.Tile)
+		}
+
+		subCtx, cancel := context.WithTimeout(ctx, b.actionTimeout)
+		err := submitter.SubmitAction(subCtx, action)
+		cancel()
+
+		consumed()
+		if err != nil {
+			b.logger.DebugContext(ctx, "bot submit action rejected",
+				"bot", b.identity.Username,
+				"action_kind", action.Kind,
+				"err", err,
+			)
+			return
+		}
+
+		// After SelfDeclarePass, rules transitions directly to PhaseWaitDiscard without emitting a new event.
+		if action.Kind == rules.ActionSelfDeclare && action.SelfDeclare == rules.SelfDeclarePass {
+			tracker.awaitDisc = true
+			continue
+		}
+		return
+	}
+}
+
+func (b *Bot) nextAction(ctx context.Context, tracker *StateTracker) (rules.PlayerAction, func(), bool) {
+	switch {
+	case tracker.awaitReady:
+		return rules.PlayerAction{Seat: tracker.seat, Kind: rules.ActionReady},
+			func() { tracker.awaitReady = false }, true
+	case tracker.awaitDraw:
+		return rules.PlayerAction{Seat: tracker.seat, Kind: rules.ActionDraw},
+			func() { tracker.awaitDraw = false }, true
+	case tracker.selfPrompt != nil:
+		prompt := *tracker.selfPrompt
+		clearFn := func() { tracker.selfPrompt = nil }
+		if prompt.CanSelfWin {
+			return rules.PlayerAction{
+				Seat:        tracker.seat,
+				Kind:        rules.ActionSelfDeclare,
+				SelfDeclare: rules.SelfDeclareSelfWin,
+			}, clearFn, true
+		}
+		req := BuildSelfDeclareRequest(tracker.Snapshot(), prompt, b.includeHints)
+		act, err := b.decideWithFallback(ctx, req)
+		if err != nil {
+			clearFn()
+			return rules.PlayerAction{}, clearFn, false
+		}
+		return act, clearFn, true
+	case tracker.claimPrompt != nil:
+		prompt := *tracker.claimPrompt
+		clearFn := func() { tracker.claimPrompt = nil }
+		if slices.Contains(prompt.Options, rules.ClaimWin) {
+			return rules.PlayerAction{
+				Seat:  tracker.seat,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimWin,
+			}, clearFn, true
+		}
+		req := BuildClaimRequest(tracker.Snapshot(), prompt, b.includeHints)
+		act, err := b.decideWithFallback(ctx, req)
+		if err != nil {
+			clearFn()
+			return rules.PlayerAction{}, clearFn, false
+		}
+		return act, clearFn, true
+	case tracker.chowPrompt != nil:
+		prompt := *tracker.chowPrompt
+		clearFn := func() { tracker.chowPrompt = nil }
+		req := BuildChowChoiceRequest(tracker.Snapshot(), prompt, b.includeHints)
+		act, err := b.decideWithFallback(ctx, req)
+		if err != nil {
+			clearFn()
+			return rules.PlayerAction{}, clearFn, false
+		}
+		return act, clearFn, true
+	case tracker.awaitDisc:
+		clearFn := func() { tracker.awaitDisc = false }
+		req := BuildDiscardRequest(tracker.Snapshot(), b.includeHints)
+		act, err := b.decideWithFallback(ctx, req)
+		if err != nil {
+			clearFn()
+			return rules.PlayerAction{}, clearFn, false
+		}
+		return act, clearFn, true
+	default:
+		return rules.PlayerAction{}, nil, false
+	}
+}
+
+func (b *Bot) decideWithFallback(ctx context.Context, req DecisionRequest) (rules.PlayerAction, error) {
+	if len(req.Options) == 0 {
+		return rules.PlayerAction{}, ErrEmptyOptions
+	}
+	if len(req.Options) == 1 {
+		return req.Options[0].Action, nil
+	}
+	act, err := b.policy.Decide(ctx, req)
+	if err == nil && act.Validate() == nil {
+		return act, nil
+	}
+	return NewHeuristicPolicy().Decide(ctx, req)
+}
+
+func (b *Bot) buildBanterJob(tracker *StateTracker, ev table.Event) (banterJob, bool) {
+	view := tracker.Snapshot()
+	base := BanterContext{
+		BotUsername:       b.identity.Username,
+		Persona:           b.persona,
+		RoundWind:         view.RoundWind,
+		DealerStreak:      view.DealerStreak,
+		DrawableRemaining: view.DrawableRemaining,
+		SeatedBots:        tracker.SeatedBotUsernames(),
+	}
+
+	switch e := ev.(type) {
+	case table.ChatEvent:
+		return b.buildChatBanterJob(tracker, base, e)
+	case table.RulesEvent:
+		return b.buildRulesBanterJob(tracker, base, e.Event)
+	default:
+		return banterJob{}, false
+	}
+}
+
+func (b *Bot) buildChatBanterJob(tracker *StateTracker, base BanterContext, e table.ChatEvent) (banterJob, bool) {
+	role := tracker.RelativeRole(e.Seat)
+	if !e.IsBot {
+		if !tracker.IsDesignatedHumanChatResponder(e.Message) {
+			return banterJob{}, false
+		}
+		base.Trigger = BanterTriggerHumanChat
+		base.SenderRole = role
+		base.HumanMessage = e.Message
+		base.EventSummary = role + "在聊天室搭話"
+		return banterJob{
+			handSeq:        tracker.HandSeq(),
+			expectedStreak: 0,
+			ctx:            base,
+		}, true
+	}
+
+	bypassCooldown, ok := tracker.ShouldReplyToBotChat(e, b.maxBotChatChain)
+	if !ok {
+		return banterJob{}, false
+	}
+	base.Trigger = BanterTriggerBotChat
+	base.SenderRole = role
+	base.HumanMessage = tracker.LastHumanMessage()
+	base.SkitLines = tracker.SkitLines()
+	base.EventSummary = role + "剛在牌桌講了一句幹話"
+	return banterJob{
+		handSeq:        tracker.HandSeq(),
+		isBotReply:     true,
+		bypassCooldown: bypassCooldown,
+		expectedStreak: tracker.BotChatStreak(),
+		ctx:            base,
+	}, true
+}
+
+func (b *Bot) buildRulesBanterJob(tracker *StateTracker, base BanterContext, ev rules.Event) (banterJob, bool) {
+	selfSeat := tracker.seat
+	handSeq := tracker.HandSeq()
+	switch e := ev.(type) {
+	case rules.MatchStartedEvent:
+		base.Trigger = BanterTriggerMatchStart
+		base.RoundWind = e.RoundWind
+		base.DealerStreak = e.DealerStreak
+		base.EventSummary = "新牌局正式開打"
+		return banterJob{handSeq: handSeq, ctx: base}, true
+	case rules.RiichiDeclaredEvent:
+		if e.Seat == selfSeat {
+			base.Trigger = BanterTriggerSelfRiichi
+			base.EventSummary = "自己宣告聽牌立直"
+		} else {
+			base.Trigger = BanterTriggerOpponentRiichi
+			base.EventSummary = tracker.RelativeRole(e.Seat) + "宣告立直了"
+		}
+		return banterJob{handSeq: handSeq, ctx: base}, true
+	case rules.MeldDeclaredEvent:
+		if e.Seat == selfSeat {
+			return banterJob{}, false
+		}
+		base.Trigger = BanterTriggerMeldStolen
+		base.EventSummary = tracker.RelativeRole(e.Seat) + "宣告鳴牌搶了節奏"
+		return banterJob{handSeq: handSeq, ctx: base}, true
+	case rules.HandEndedEvent:
+		return buildHandEndedBanter(tracker, base, e, handSeq)
+	default:
+		return banterJob{}, false
+	}
+}
+
+func buildHandEndedBanter(tracker *StateTracker, base BanterContext, e rules.HandEndedEvent, handSeq uint64) (banterJob, bool) {
+	if e.Reason.IsDraw() {
+		base.Trigger = BanterTriggerHandDraw
+		base.EventSummary = "本局流局"
+		return banterJob{handSeq: handSeq, ctx: base}, true
+	}
+	if e.Reason != rules.HandEndWin || e.Score == nil {
+		return banterJob{}, false
+	}
+	base.TotalFan = e.Score.TotalFan
+	switch {
+	case e.Score.Winner == tracker.seat:
+		base.Trigger = BanterTriggerHandWon
+		base.EventSummary = fmt.Sprintf("自己胡牌（%d 台）", e.Score.TotalFan)
+	case e.Score.Payer == tracker.seat:
+		base.Trigger = BanterTriggerHandDealtIn
+		base.EventSummary = fmt.Sprintf("自己放槍了（%d 台）", e.Score.TotalFan)
+	default:
+		base.Trigger = BanterTriggerHandLost
+		base.EventSummary = fmt.Sprintf("%s胡牌（%d 台）", tracker.RelativeRole(e.Score.Winner), e.Score.TotalFan)
+	}
+	return banterJob{handSeq: handSeq, ctx: base}, true
+}
+
+func (b *Bot) enqueueBanter(job banterJob) {
+	select {
+	case b.banterCh <- job:
+	default:
+		select {
+		case <-b.banterCh:
+		default:
+		}
+		select {
+		case b.banterCh <- job:
+		default:
+		}
+	}
+}
+
+type banterRateState struct {
+	lastHandSeq   uint64
+	handSentCount int
+	lastSentAt    time.Time
+}
+
+func (b *Bot) banterLoop(ctx context.Context, chat table.ChatSubmitter) {
+	//nolint:gosec // Non-cryptographic RNG for table banter trigger rolls and mood angles; source is injectable for deterministic tests.
+	rng := rand.New(b.rng)
+	var state banterRateState
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job := <-b.banterCh:
+			b.processBanterJob(ctx, chat, rng, job, &state)
+		}
+	}
+}
+
+func (b *Bot) processBanterJob(
+	ctx context.Context,
+	chat table.ChatSubmitter,
+	rng *rand.Rand,
+	job banterJob,
+	state *banterRateState,
+) {
+	if !b.allowBanterJob(rng, job, state) {
+		return
+	}
+	if job.isBotReply && !b.waitBotReplyDelay(ctx) {
+		return
+	}
+	if b.isJobStale(job) {
+		return
+	}
+	if job.ctx.MoodHint == "" {
+		job.ctx.MoodHint = PickBanterMood(job.ctx.Trigger, rng.Uint64())
+	}
+
+	line, err := b.banter.GenerateBanter(ctx, job.ctx)
+	if err != nil {
+		b.logger.DebugContext(ctx, "bot banter generation skipped",
+			"bot", b.identity.Username,
+			"trigger", job.ctx.Trigger.String(),
+			"err", err,
+		)
+		return
+	}
+	line = SanitizeBanter(line)
+	if line == "" || b.isJobStale(job) {
+		return
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, b.actionTimeout)
+	sendErr := chat.SendChat(sendCtx, b.identity.Username, line)
+	cancel()
+	if sendErr != nil {
+		b.logger.DebugContext(ctx, "bot send chat skipped",
+			"bot", b.identity.Username,
+			"err", sendErr,
+		)
+		return
+	}
+	state.handSentCount++
+	state.lastSentAt = b.clock()
+}
+
+func (b *Bot) waitBotReplyDelay(ctx context.Context) bool {
+	if b.botReplyDelay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(b.botReplyDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (b *Bot) isJobStale(job banterJob) bool {
+	if b.muted.Load() {
+		return true
+	}
+	if job.isBotReply {
+		cur := b.botChatStreak.Load()
+		if cur != int64(job.expectedStreak) || cur >= int64(b.maxBotChatChain) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bot) allowBanterJob(rng *rand.Rand, job banterJob, state *banterRateState) bool {
+	if b.isJobStale(job) {
+		return false
+	}
+	if job.handSeq != state.lastHandSeq {
+		state.lastHandSeq = job.handSeq
+		state.handSentCount = 0
+	}
+	if state.handSentCount >= b.maxBanterPerHand {
+		return false
+	}
+	now := b.clock()
+	if !job.bypassCooldown && !state.lastSentAt.IsZero() && now.Sub(state.lastSentAt) < b.banterCooldown {
+		return false
+	}
+	prob := b.banterProbability
+	if job.isBotReply {
+		prob = b.botReplyProbability
+	}
+	if prob < 1.0 && rng.Float64() > prob {
+		return false
+	}
+	return true
+}

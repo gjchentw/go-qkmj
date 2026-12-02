@@ -38,6 +38,18 @@ type ActionSubmitter interface {
 	SubmitAction(ctx context.Context, action rules.PlayerAction) error
 }
 
+// ChatSubmitter is the narrow public chat interface optionally used by AI bots to post
+// public in-table banter subject to table mute governance.
+type ChatSubmitter interface {
+	SendChat(ctx context.Context, username, message string) error
+}
+
+// SummaryReader is the narrow read-only summary interface optionally used by AI bots
+// on startup to synchronize already-seated participants without replaying historical join events.
+type SummaryReader interface {
+	Summary(ctx context.Context) (Summary, error)
+}
+
 // BotHandle represents a single acquired AI bot participant lifecycle managed by a table.
 type BotHandle interface {
 	Identity() PlayerIdentity

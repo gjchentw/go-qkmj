@@ -19,16 +19,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gjchentw/go-qkmj/internal/bot"
 	"github.com/gjchentw/go-qkmj/internal/store"
+	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
 type appConfig struct {
-	storeDriver       string
-	storeDSN          string
-	rqliteConsistency string
-	nodeName          string
-	bootstrapAdmin    string
-	healthAddr        string
+	storeDriver         string
+	storeDSN            string
+	rqliteConsistency   string
+	nodeName            string
+	bootstrapAdmin      string
+	healthAddr          string
+	geminiAPIKey        string
+	geminiDecisionModel string
+	geminiChatModel     string
+	geminiBaseURL       string
 }
 
 func main() {
@@ -57,6 +63,10 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	defaultNodeName := strings.TrimSpace(getenv("QKMJ_NODE_NAME"))
 	defaultAdmin := strings.TrimSpace(getenv("QKMJ_BOOTSTRAP_ADMIN"))
 	defaultHealthAddr := cmp.Or(strings.TrimSpace(getenv("QKMJ_HEALTH_ADDR")), ":8081")
+	defaultGeminiKey := strings.TrimSpace(getenv("GEMINI_API_KEY"))
+	defaultDecisionModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_DECISION_MODEL")), bot.DefaultDecisionModel)
+	defaultChatModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_CHAT_MODEL")), bot.DefaultChatModel)
+	defaultBaseURL := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_BASE_URL")), bot.DefaultGoogleBaseURL)
 
 	var cfg appConfig
 	fs.StringVar(&cfg.storeDriver, "store-driver", defaultDriver, "storage backend driver: sqlite or rqlite")
@@ -65,6 +75,10 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	fs.StringVar(&cfg.nodeName, "node-name", defaultNodeName, "display node name (defaults to random Docker-style name)")
 	fs.StringVar(&cfg.bootstrapAdmin, "bootstrap-admin", defaultAdmin, "optional existing username to grant admin role on startup")
 	fs.StringVar(&cfg.healthAddr, "health-addr", defaultHealthAddr, "optional HTTP healthcheck listen address (empty to disable)")
+	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
+	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
+	fs.StringVar(&cfg.geminiChatModel, "gemini-chat-model", defaultChatModel, "Google GenerateContent model ID for table banter")
+	fs.StringVar(&cfg.geminiBaseURL, "gemini-base-url", defaultBaseURL, "Google AI API base URL")
 
 	if err := fs.Parse(args); err != nil {
 		return appConfig{}, fmt.Errorf("parse flags: %w", err)
@@ -78,6 +92,10 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	}
 	cfg.bootstrapAdmin = strings.TrimSpace(cfg.bootstrapAdmin)
 	cfg.healthAddr = strings.TrimSpace(cfg.healthAddr)
+	cfg.geminiAPIKey = strings.TrimSpace(cfg.geminiAPIKey)
+	cfg.geminiDecisionModel = strings.TrimSpace(cfg.geminiDecisionModel)
+	cfg.geminiChatModel = strings.TrimSpace(cfg.geminiChatModel)
+	cfg.geminiBaseURL = strings.TrimSpace(cfg.geminiBaseURL)
 	return cfg, nil
 }
 
@@ -112,13 +130,18 @@ func runWithReady(ctx context.Context, args []string, getenv func(string) string
 	if err != nil {
 		return fmt.Errorf("verify built-in bot accounts: %w", err)
 	}
+	aiEnabled, err := initAI(ctx, cfg, st, len(bots), logger)
+	if err != nil {
+		return err
+	}
 	logger.Info("qkmj store ready",
 		"node", cfg.nodeName,
 		"driver", cfg.storeDriver,
 		"bots", len(bots),
+		"ai_enabled", aiEnabled,
 	)
 
-	srv, boundAddr, serveErrCh, err := startHealthServer(ctx, cfg, logger)
+	srv, boundAddr, serveErrCh, err := startHealthServer(ctx, cfg, aiEnabled, logger)
 	if err != nil {
 		return err
 	}
@@ -140,6 +163,76 @@ func runWithReady(ctx context.Context, args []string, getenv func(string) string
 	case srvErr := <-serveErrCh:
 		return srvErr
 	}
+}
+
+func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (bool, error) {
+	botFactory, err := buildBotFactory(ctx, cfg, st, logger)
+	if errors.Is(err, bot.ErrAINotConfigured) {
+		logger.Info("qkmj ai disabled",
+			"node", cfg.nodeName,
+			"reason", bot.AINotConfiguredMessage,
+		)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if botFactory == nil {
+		return false, nil
+	}
+	logger.Info("qkmj ai ready",
+		"node", cfg.nodeName,
+		"bots", botCount,
+		"decision_model", cfg.geminiDecisionModel,
+		"chat_model", cfg.geminiChatModel,
+	)
+	return true, nil
+}
+
+func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
+	if cfg.geminiAPIKey == "" {
+		return nil, bot.ErrAINotConfigured
+	}
+	identities, err := loadBotIdentities(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("load bot identities: %w", err)
+	}
+	googleOpts := []bot.GoogleOption{
+		bot.WithBaseURL(cfg.geminiBaseURL),
+		bot.WithDecisionModel(cfg.geminiDecisionModel),
+		bot.WithChatModel(cfg.geminiChatModel),
+		bot.WithGoogleLogger(logger),
+	}
+	pool, _, err := bot.NewGooglePool(
+		cfg.geminiAPIKey,
+		identities,
+		googleOpts,
+		bot.WithAccountLoader(func(loadCtx context.Context) ([]table.PlayerIdentity, error) {
+			return loadBotIdentities(loadCtx, st)
+		}),
+		bot.WithPoolLogger(logger),
+		bot.WithPoolBotOptions(bot.WithBotLogger(logger)),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("init google ai bot pool: %w", err)
+	}
+	return pool, nil
+}
+
+func loadBotIdentities(ctx context.Context, st *store.Store) ([]table.PlayerIdentity, error) {
+	accounts, err := st.ListBotAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]table.PlayerIdentity, len(accounts))
+	for i, acc := range accounts {
+		out[i] = table.PlayerIdentity{
+			Username: acc.Username,
+			Balance:  int(acc.Balance),
+			IsBot:    true,
+		}
+	}
+	return out, nil
 }
 
 func openStore(ctx context.Context, cfg appConfig) (*store.Store, error) {
@@ -182,7 +275,7 @@ func splitEndpoints(raw string) []string {
 	return out
 }
 
-func startHealthServer(ctx context.Context, cfg appConfig, logger *slog.Logger) (srv *http.Server, boundAddr string, errCh <-chan error, err error) {
+func startHealthServer(ctx context.Context, cfg appConfig, aiEnabled bool, logger *slog.Logger) (srv *http.Server, boundAddr string, errCh <-chan error, err error) {
 	ch := make(chan error, 1)
 	if cfg.healthAddr == "" {
 		return nil, "", ch, nil
@@ -193,6 +286,11 @@ func startHealthServer(ctx context.Context, cfg appConfig, logger *slog.Logger) 
 		return nil, "", nil, fmt.Errorf("listen health addr %q: %w", cfg.healthAddr, err)
 	}
 
+	aiStatus := "disabled"
+	if aiEnabled {
+		aiStatus = "enabled"
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -200,6 +298,7 @@ func startHealthServer(ctx context.Context, cfg appConfig, logger *slog.Logger) 
 			"status": "ok",
 			"node":   cfg.nodeName,
 			"driver": cfg.storeDriver,
+			"ai":     aiStatus,
 		}); encErr != nil {
 			logger.Warn("write healthz response failed", "err", encErr)
 		}

@@ -1,0 +1,246 @@
+package bot
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/gjchentw/go-qkmj/internal/rules"
+	"github.com/gjchentw/go-qkmj/internal/table"
+)
+
+func TestStateTracker_HandLifecycleAndTileAccounting(t *testing.T) {
+	t.Parallel()
+
+	st := NewStateTracker(rules.Seat2, "QKMJ0")
+
+	// Track seats and mute state.
+	st.Apply(table.SeatJoinedEvent{
+		Seat:   rules.Seat1,
+		Player: table.PlayerIdentity{Username: "alice", Balance: 20000, IsBot: false},
+	})
+	st.Apply(table.SeatJoinedEvent{
+		Seat:   rules.Seat2,
+		Player: table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true},
+	})
+	st.Apply(table.SeatJoinedEvent{
+		Seat:   rules.Seat3,
+		Player: table.PlayerIdentity{Username: "QKMJ1", Balance: 20000, IsBot: true},
+	})
+	if !st.IsBotUsername("QKMJ1") {
+		t.Fatal("expected QKMJ1 to be recognized as bot")
+	}
+	if st.IsBotUsername("alice") {
+		t.Fatal("expected alice not to be recognized as bot")
+	}
+	if st.IsBotUsername("qkmj_unseated_prefix") {
+		t.Fatal("expected IsBotUsername not to guess by qkmj prefix")
+	}
+
+	lateBot := NewStateTracker(rules.Seat4, "QKMJ2")
+	lateBot.ApplySummary(table.Summary{
+		Muted: true,
+		Seats: []table.SeatSummary{
+			{Seat: rules.Seat1, Username: "alice", IsBot: false},
+			{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true},
+			{Seat: rules.Seat3, Username: "QKMJ1", IsBot: true},
+			{Seat: rules.Seat4, Username: "QKMJ2", IsBot: true},
+		},
+	})
+	if !lateBot.Muted() {
+		t.Fatal("expected ApplySummary to sync Muted=true")
+	}
+	if got := lateBot.SeatedBotUsernames(); !slices.Equal(got, []string{"QKMJ0", "QKMJ1", "QKMJ2"}) {
+		t.Fatalf("lateBot SeatedBotUsernames() = %v, want [QKMJ0 QKMJ1 QKMJ2]", got)
+	}
+
+	st.Apply(table.MutedChangedEvent{Muted: true, ByUsername: "alice"})
+	if !st.Muted() {
+		t.Fatal("expected muted to be true")
+	}
+	st.Apply(table.MutedChangedEvent{Muted: false, ByUsername: "alice"})
+	if st.Muted() {
+		t.Fatal("expected muted to be false")
+	}
+
+	// Start hand & deal 16 tiles to Seat2.
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{
+		RoundWind:    rules.WindEast,
+		Dealer:       rules.Seat1,
+		DealerStreak: 1,
+		SeatWinds: map[rules.Seat]rules.Wind{
+			rules.Seat1: rules.WindEast,
+			rules.Seat2: rules.WindSouth,
+			rules.Seat3: rules.WindWest,
+			rules.Seat4: rules.WindNorth,
+		},
+	}})
+	st.Apply(table.RulesEvent{Event: rules.HandDealtPublicEvent{
+		DrawableRemaining: 63,
+	}})
+
+	dealt := []rules.Tile{
+		rules.Wan1, rules.Wan2, rules.Wan3,
+		rules.Wan5, rules.Wan5,
+		rules.Suo2, rules.Suo3, rules.Suo4,
+		rules.Tong4, rules.Tong5, rules.Tong6,
+		rules.EastWind, rules.EastWind,
+		rules.RedDragon, rules.RedDragon, rules.RedDragon,
+	}
+	st.Apply(table.RulesEvent{Event: rules.HandDealtEvent{Seat: rules.Seat2, Tiles: dealt}})
+
+	view := st.Snapshot()
+	if view.RoundWind != rules.WindEast || view.SeatWind != rules.WindSouth || view.Dealer != rules.Seat1 || view.DealerStreak != 1 {
+		t.Fatalf("unexpected hand header: %+v", view)
+	}
+	if view.DrawableRemaining != 63 {
+		t.Fatalf("DrawableRemaining = %d, want 63", view.DrawableRemaining)
+	}
+	if len(view.Concealed) != 16 {
+		t.Fatalf("len(Concealed) = %d, want 16", len(view.Concealed))
+	}
+	if view.VisibleCounts[rules.RedDragon] != 3 {
+		t.Fatalf("VisibleCounts[RedDragon] = %d, want 3", view.VisibleCounts[rules.RedDragon])
+	}
+
+	// Draw flower (must NOT enter Concealed) then supplement non-flower tile.
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnPublicEvent{Seat: rules.Seat2, DrawableRemaining: 62}})
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.FlowerSpring}})
+	st.Apply(table.RulesEvent{Event: rules.FlowerExposedEvent{Seat: rules.Seat2, Flower: rules.FlowerSpring, DrawableRemaining: 62}})
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnPublicEvent{Seat: rules.Seat2, DrawableRemaining: 61, IsSupplement: true}})
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.WhiteDragon, IsSupplement: true}})
+
+	view = st.Snapshot()
+	if len(view.Concealed) != 17 {
+		t.Fatalf("after flower + supplement len(Concealed) = %d, want 17", len(view.Concealed))
+	}
+	if view.LastDrawn != rules.WhiteDragon {
+		t.Fatalf("LastDrawn = %v, want WhiteDragon", view.LastDrawn)
+	}
+	if len(view.OwnFlowers) != 1 || view.OwnFlowers[0] != rules.FlowerSpring {
+		t.Fatalf("OwnFlowers = %v, want [FlowerSpring]", view.OwnFlowers)
+	}
+
+	// Self discard WhiteDragon.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat2, Tile: rules.WhiteDragon}})
+	view = st.Snapshot()
+	if len(view.Concealed) != 16 {
+		t.Fatalf("after discard len(Concealed) = %d, want 16", len(view.Concealed))
+	}
+	if view.VisibleCounts[rules.WhiteDragon] != 1 {
+		t.Fatalf("VisibleCounts[WhiteDragon] = %d, want 1", view.VisibleCounts[rules.WhiteDragon])
+	}
+	if len(view.River) != 1 || view.River[0].Tile != rules.WhiteDragon {
+		t.Fatalf("River = %+v, want [Seat2 WhiteDragon]", view.River)
+	}
+}
+
+func TestStateTracker_MeldsConcealedKongAddedKongAndOpponentVisibility(t *testing.T) {
+	t.Parallel()
+
+	st := NewStateTracker(rules.Seat2, "QKMJ0")
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{
+		RoundWind: rules.WindEast,
+		Dealer:    rules.Seat1,
+		SeatWinds: map[rules.Seat]rules.Wind{
+			rules.Seat1: rules.WindEast,
+			rules.Seat2: rules.WindSouth,
+			rules.Seat3: rules.WindWest,
+			rules.Seat4: rules.WindNorth,
+		},
+	}})
+	st.Apply(table.RulesEvent{Event: rules.HandDealtEvent{
+		Seat: rules.Seat2,
+		Tiles: []rules.Tile{
+			rules.Wan1, rules.Wan1, rules.Wan1, rules.Wan1,
+			rules.Suo5, rules.Suo5,
+			rules.Tong1, rules.Tong2, rules.Tong3,
+			rules.Tong4, rules.Tong5, rules.Tong6,
+			rules.EastWind, rules.SouthWind, rules.WestWind, rules.NorthWind,
+		},
+	}})
+
+	// Opponent Seat1 discards Suo5, Seat2 claims Pong -> removes 2 Suo5 from Concealed, pops River.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat1, Tile: rules.Suo5}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat2,
+		Meld: rules.PublicMeld{
+			Kind:     rules.MeldPong,
+			Tiles:    []rules.Tile{rules.Suo5, rules.Suo5, rules.Suo5},
+			FromSeat: rules.Seat1,
+		},
+		RemovedFromRiver: true,
+	}})
+
+	view := st.Snapshot()
+	if len(view.River) != 0 {
+		t.Fatalf("expected claimed tile popped from river, got %+v", view.River)
+	}
+	if len(view.OwnMelds) != 1 || view.OwnMelds[0].Kind != rules.MeldPong {
+		t.Fatalf("OwnMelds = %+v, want 1 pong", view.OwnMelds)
+	}
+	if view.VisibleCounts[rules.Suo5] != 3 {
+		t.Fatalf("VisibleCounts[Suo5] = %d, want 3", view.VisibleCounts[rules.Suo5])
+	}
+	if slices.Contains(view.Concealed, rules.Suo5) {
+		t.Fatalf("expected Suo5 removed from concealed, got %v", view.Concealed)
+	}
+
+	// Seat2 draws 4th Suo5 and declares AddedKong -> upgrades Pong to AddedKong (still 1 meld).
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.Suo5}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat2,
+		Meld: rules.PublicMeld{
+			Kind:  rules.MeldAddedKong,
+			Tiles: []rules.Tile{rules.Suo5, rules.Suo5, rules.Suo5, rules.Suo5},
+		},
+	}})
+	view = st.Snapshot()
+	if len(view.OwnMelds) != 1 || view.OwnMelds[0].Kind != rules.MeldAddedKong {
+		t.Fatalf("expected Pong upgraded to AddedKong, got %+v", view.OwnMelds)
+	}
+	if view.VisibleCounts[rules.Suo5] != 4 {
+		t.Fatalf("VisibleCounts[Suo5] = %d, want 4", view.VisibleCounts[rules.Suo5])
+	}
+
+	// Seat2 declares ConcealedKong on Wan1: public MeldDeclaredEvent masks Tiles,
+	// so RecordSelfConcealedKong records the face before/alongside the masked event.
+	st.RecordSelfConcealedKong(rules.Wan1)
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat2,
+		Meld: rules.PublicMeld{Kind: rules.MeldConcealedKong},
+	}})
+	view = st.Snapshot()
+	if len(view.OwnMelds) != 2 || view.OwnMelds[1].Kind != rules.MeldConcealedKong {
+		t.Fatalf("expected 2nd meld ConcealedKong, got %+v", view.OwnMelds)
+	}
+	if slices.Contains(view.Concealed, rules.Wan1) {
+		t.Fatalf("expected all 4 Wan1 removed from concealed, got %v", view.Concealed)
+	}
+
+	// Opponent Seat3 discards Wan9, Opponent Seat4 claims Pong -> VisibleCounts[Wan9] = 3.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat3, Tile: rules.Wan9}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat4,
+		Meld: rules.PublicMeld{
+			Kind:     rules.MeldPong,
+			Tiles:    []rules.Tile{rules.Wan9, rules.Wan9, rules.Wan9},
+			FromSeat: rules.Seat3,
+		},
+		RemovedFromRiver: true,
+	}})
+	view = st.Snapshot()
+	if view.VisibleCounts[rules.Wan9] != 3 {
+		t.Fatalf("VisibleCounts[Wan9] = %d, want 3", view.VisibleCounts[rules.Wan9])
+	}
+
+	// Opponent Riichi & self PassedWin tracking.
+	st.Apply(table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat3}})
+	st.Apply(table.RulesEvent{Event: rules.PassedWinChangedEvent{Seat: rules.Seat2, Passed: true}})
+	view = st.Snapshot()
+	if !view.OpponentRiichi[rules.Seat3] {
+		t.Fatal("expected Seat3 opponent riichi to be recorded")
+	}
+	if !view.PassedWin {
+		t.Fatal("expected self PassedWin to be true")
+	}
+}

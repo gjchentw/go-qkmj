@@ -63,7 +63,11 @@ type Table struct {
 	botWG    sync.WaitGroup
 }
 
-var _ ActionSubmitter = (*Table)(nil)
+var (
+	_ ActionSubmitter = (*Table)(nil)
+	_ ChatSubmitter   = (*Table)(nil)
+	_ SummaryReader   = (*Table)(nil)
+)
 
 // NewTable validates configuration, seats the human host at Seat1 in StateOpen,
 // starts the dedicated Single-Owner Actor goroutine, and returns the Table and host PlayerSession.
@@ -328,6 +332,7 @@ func (t *Table) SendChat(ctx context.Context, username, message string) error {
 		t.broadcastEvent(ChatEvent{
 			Seat:     seat,
 			Username: t.seats[seat].identity.Username,
+			IsBot:    t.seats[seat].identity.IsBot,
 			Message:  message,
 			SentAt:   t.clock(),
 		})
