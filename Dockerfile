@@ -36,7 +36,7 @@ LABEL org.opencontainers.image.title="go-qkmj" \
 
 COPY --from=builder /out/qkmj /qkmj
 
-EXPOSE 8081
+EXPOSE 2222 8443 8081
 
 USER nonroot:nonroot
 

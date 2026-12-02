@@ -137,7 +137,7 @@ func TestArchitecture_LayeringAndFrameworkBoundaries(t *testing.T) {
 		t.Fatalf("WalkDir(%s): %v", internalRoot, err)
 	}
 
-	for _, required := range []string{"rules", "store", "table", "bot", "lobby"} {
+	for _, required := range []string{"rules", "store", "table", "bot", "lobby", "tui", "adapter/ssh", "adapter/web"} {
 		if seenPackages[required] == 0 {
 			t.Errorf("expected at least one non-test .go file in internal/%s, found 0", required)
 		}

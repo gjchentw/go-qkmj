@@ -16,11 +16,14 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	sshadapter "github.com/gjchentw/go-qkmj/internal/adapter/ssh"
+	webadapter "github.com/gjchentw/go-qkmj/internal/adapter/web"
 	"github.com/gjchentw/go-qkmj/internal/bot"
 	"github.com/gjchentw/go-qkmj/internal/lobby"
 	"github.com/gjchentw/go-qkmj/internal/store"
@@ -73,6 +76,13 @@ type appConfig struct {
 	rqliteConsistency   string
 	nodeName            string
 	bootstrapAdmin      string
+	sshAddr             string
+	sshHostKeyPath      string
+	webAddr             string
+	webTLSCert          string
+	webTLSKey           string
+	webTLSHosts         []string
+	webAllowedOrigins   []string
 	healthAddr          string
 	geminiAPIKey        string
 	geminiDecisionModel string
@@ -107,13 +117,24 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	defaultConsistency := cmp.Or(strings.TrimSpace(getenv("QKMJ_RQLITE_CONSISTENCY")), "weak")
 	defaultNodeName := strings.TrimSpace(getenv("QKMJ_NODE_NAME"))
 	defaultAdmin := strings.TrimSpace(getenv("QKMJ_BOOTSTRAP_ADMIN"))
+	defaultSSHAddr := cmp.Or(strings.TrimSpace(getenv("QKMJ_SSH_ADDR")), ":2222")
+	defaultSSHKeyPath := strings.TrimSpace(getenv("QKMJ_SSH_HOST_KEY_PATH"))
+	defaultWebAddr := cmp.Or(strings.TrimSpace(getenv("QKMJ_WEB_ADDR")), ":8443")
+	defaultWebTLSCert := strings.TrimSpace(getenv("QKMJ_WEB_TLS_CERT"))
+	defaultWebTLSKey := strings.TrimSpace(getenv("QKMJ_WEB_TLS_KEY"))
+	defaultWebTLSHosts := strings.TrimSpace(getenv("QKMJ_WEB_TLS_HOSTS"))
+	defaultWebAllowedOrigins := strings.TrimSpace(getenv("QKMJ_WEB_ALLOWED_ORIGINS"))
 	defaultHealthAddr := cmp.Or(strings.TrimSpace(getenv("QKMJ_HEALTH_ADDR")), ":8081")
 	defaultGeminiKey := strings.TrimSpace(getenv("GEMINI_API_KEY"))
 	defaultDecisionModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_DECISION_MODEL")), bot.DefaultDecisionModel)
 	defaultChatModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_CHAT_MODEL")), bot.DefaultChatModel)
 	defaultBaseURL := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_BASE_URL")), bot.DefaultGoogleBaseURL)
 
-	var cfg appConfig
+	var (
+		cfg            appConfig
+		rawWebTLSHosts string
+		rawWebOrigins  string
+	)
 	fs.BoolVar(&cfg.showVersion, "version", false, "print build version information and exit")
 	fs.BoolVar(&cfg.localTUI, "local-tui", false, "run interactive local terminal TUI against embedded Lobby and AI bots")
 	fs.StringVar(&cfg.storeDriver, "store-driver", defaultDriver, "storage backend driver: sqlite or rqlite")
@@ -121,6 +142,13 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	fs.StringVar(&cfg.rqliteConsistency, "rqlite-consistency", defaultConsistency, "rqlite read consistency: none, weak, or strong")
 	fs.StringVar(&cfg.nodeName, "node-name", defaultNodeName, "display node name (defaults to random Docker-style name)")
 	fs.StringVar(&cfg.bootstrapAdmin, "bootstrap-admin", defaultAdmin, "optional existing username to grant admin role on startup")
+	fs.StringVar(&cfg.sshAddr, "ssh-addr", defaultSSHAddr, "SSH gateway listen address (empty to disable)")
+	fs.StringVar(&cfg.sshHostKeyPath, "ssh-host-key-path", defaultSSHKeyPath, "optional local file path overriding store-persisted SSH host key")
+	fs.StringVar(&cfg.webAddr, "web-addr", defaultWebAddr, "mandatory-TLS Web HTTPS/WSS gateway listen address (empty to disable)")
+	fs.StringVar(&cfg.webTLSCert, "web-tls-cert", defaultWebTLSCert, "optional PEM certificate path for Web TLS gateway")
+	fs.StringVar(&cfg.webTLSKey, "web-tls-key", defaultWebTLSKey, "optional PEM private key path for Web TLS gateway")
+	fs.StringVar(&rawWebTLSHosts, "web-tls-hosts", defaultWebTLSHosts, "comma-separated extra SAN DNS/IP hosts for self-signed Web TLS cert")
+	fs.StringVar(&rawWebOrigins, "web-allowed-origins", defaultWebAllowedOrigins, "comma-separated extra allowed origins for WebSocket CSWSH check")
 	fs.StringVar(&cfg.healthAddr, "health-addr", defaultHealthAddr, "optional HTTP healthcheck listen address (empty to disable)")
 	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
@@ -138,6 +166,13 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 		cfg.nodeName = generateNodeName()
 	}
 	cfg.bootstrapAdmin = strings.TrimSpace(cfg.bootstrapAdmin)
+	cfg.sshAddr = strings.TrimSpace(cfg.sshAddr)
+	cfg.sshHostKeyPath = strings.TrimSpace(cfg.sshHostKeyPath)
+	cfg.webAddr = strings.TrimSpace(cfg.webAddr)
+	cfg.webTLSCert = strings.TrimSpace(cfg.webTLSCert)
+	cfg.webTLSKey = strings.TrimSpace(cfg.webTLSKey)
+	cfg.webTLSHosts = splitEndpoints(rawWebTLSHosts)
+	cfg.webAllowedOrigins = splitEndpoints(rawWebOrigins)
 	cfg.healthAddr = strings.TrimSpace(cfg.healthAddr)
 	cfg.geminiAPIKey = strings.TrimSpace(cfg.geminiAPIKey)
 	cfg.geminiDecisionModel = strings.TrimSpace(cfg.geminiDecisionModel)
@@ -146,10 +181,19 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	return cfg, nil
 }
 
+type readyEndpoints struct {
+	healthAddr string
+	sshAddr    string
+	sshFP      string
+	webAddr    string
+	webCertFP  string
+}
+
 type startupHooks struct {
-	readyAddr  chan<- string
-	readyLobby chan<- *lobby.Lobby
-	runTUI     func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error
+	readyAddr      chan<- string
+	readyEndpoints chan<- readyEndpoints
+	readyLobby     chan<- *lobby.Lobby
+	runTUI         func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer, logger *slog.Logger) error {
@@ -224,15 +268,18 @@ func runWithHooks(
 		"ai_enabled", rt.aiEnabled,
 	)
 
-	srv, boundAddr, serveErrCh, err := startHealthServer(runCtx, cfg, info.version, rt.aiEnabled, logger)
+	gws, err := startGateways(runCtx, cfg, rt, info.version, logger)
 	if err != nil {
 		return err
 	}
 	if hooks.readyAddr != nil {
-		hooks.readyAddr <- boundAddr
+		hooks.readyAddr <- gws.endpoints.healthAddr
+	}
+	if hooks.readyEndpoints != nil {
+		hooks.readyEndpoints <- gws.endpoints
 	}
 
-	return waitForShutdown(runCtx, srv, rt.lobby, serveErrCh, cfg.nodeName, logger)
+	return waitForShutdown(runCtx, gws, rt.lobby, cfg.nodeName, logger)
 }
 
 type runtimeHandles struct {
@@ -374,29 +421,192 @@ func startLobby(
 	return lobby.NewLobby(ctx, adapter, opts...)
 }
 
+const sshHostKeyName = "ssh_host_ed25519"
+
+type gatewayHandles struct {
+	sshGW       *sshadapter.Gateway
+	webGW       *webadapter.Gateway
+	healthSrv   *http.Server
+	healthErrCh <-chan error
+	endpoints   readyEndpoints
+}
+
+func resolveSSHHostKey(ctx context.Context, cfg appConfig, st *store.Store) ([]byte, error) {
+	if cfg.sshHostKeyPath != "" {
+		pemBytes, err := sshadapter.LoadOrCreateHostKeyFile(cfg.sshHostKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load ssh host key file: %w", err)
+		}
+		return pemBytes, nil
+	}
+	pemBytes, err := st.GetOrCreateServerKey(ctx, sshHostKeyName, sshadapter.GenerateEd25519PEM)
+	if err != nil {
+		return nil, fmt.Errorf("resolve store ssh host key: %w", err)
+	}
+	return pemBytes, nil
+}
+
+func startGateways(
+	ctx context.Context,
+	cfg appConfig,
+	rt runtimeHandles,
+	appVersion string,
+	logger *slog.Logger,
+) (gatewayHandles, error) {
+	var gws gatewayHandles
+	startedOK := false
+	defer func() {
+		if !startedOK {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if shutErr := shutdownGateways(cleanCtx, gws); shutErr != nil {
+				logger.Error("rollback gateways failed", "err", shutErr)
+			}
+		}
+	}()
+
+	if cfg.sshAddr != "" {
+		pemBytes, err := resolveSSHHostKey(ctx, cfg, rt.store)
+		if err != nil {
+			return gatewayHandles{}, err
+		}
+		sshGW, err := sshadapter.NewGateway(
+			rt.lobby,
+			sshadapter.WithAddr(cfg.sshAddr),
+			sshadapter.WithVersion(appVersion),
+			sshadapter.WithHostKeyPEM(pemBytes),
+			sshadapter.WithLogger(logger),
+		)
+		if err != nil {
+			return gatewayHandles{}, fmt.Errorf("init ssh gateway: %w", err)
+		}
+		if err := sshGW.Start(ctx); err != nil {
+			return gatewayHandles{}, fmt.Errorf("start ssh gateway: %w", err)
+		}
+		gws.sshGW = sshGW
+		gws.endpoints.sshAddr = sshGW.Addr()
+		gws.endpoints.sshFP = sshGW.Fingerprint()
+	}
+
+	if cfg.webAddr != "" {
+		aiStatus := "disabled"
+		if rt.aiEnabled {
+			aiStatus = "enabled"
+		}
+		webOpts := []webadapter.Option{
+			webadapter.WithAddr(cfg.webAddr),
+			webadapter.WithVersion(appVersion),
+			webadapter.WithTLSCertFiles(cfg.webTLSCert, cfg.webTLSKey),
+			webadapter.WithTLSHosts(cfg.webTLSHosts...),
+			webadapter.WithAllowedOrigins(cfg.webAllowedOrigins...),
+			webadapter.WithHealthProvider(func() webadapter.HealthStatus {
+				return webadapter.HealthStatus{
+					Status:  "ok",
+					Version: appVersion,
+					Node:    cfg.nodeName,
+					Driver:  cfg.storeDriver,
+					AI:      aiStatus,
+				}
+			}),
+			webadapter.WithLogger(logger),
+		}
+		webGW, err := webadapter.NewGateway(rt.lobby, webOpts...)
+		if err != nil {
+			return gatewayHandles{}, fmt.Errorf("init web gateway: %w", err)
+		}
+		if err := webGW.Start(ctx); err != nil {
+			return gatewayHandles{}, fmt.Errorf("start web gateway: %w", err)
+		}
+		gws.webGW = webGW
+		gws.endpoints.webAddr = webGW.Addr()
+		gws.endpoints.webCertFP = webGW.CertFingerprint()
+	}
+
+	srv, boundAddr, healthErrCh, err := startHealthServer(ctx, cfg, appVersion, rt.aiEnabled, logger)
+	if err != nil {
+		return gatewayHandles{}, err
+	}
+	gws.healthSrv = srv
+	gws.healthErrCh = healthErrCh
+	gws.endpoints.healthAddr = boundAddr
+
+	startedOK = true
+	return gws, nil
+}
+
+func shutdownGateways(ctx context.Context, gws gatewayHandles) error {
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	record := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		errs = append(errs, err)
+		mu.Unlock()
+	}
+
+	if gws.sshGW != nil {
+		wg.Go(func() {
+			if err := gws.sshGW.Shutdown(ctx); err != nil {
+				record(fmt.Errorf("shutdown ssh gateway: %w", err))
+			}
+		})
+	}
+	if gws.webGW != nil {
+		wg.Go(func() {
+			if err := gws.webGW.Shutdown(ctx); err != nil {
+				record(fmt.Errorf("shutdown web gateway: %w", err))
+			}
+		})
+	}
+	if gws.healthSrv != nil {
+		wg.Go(func() {
+			if err := gws.healthSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				record(fmt.Errorf("shutdown health server: %w", err))
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
 func waitForShutdown(
 	ctx context.Context,
-	srv *http.Server,
+	gws gatewayHandles,
 	lb *lobby.Lobby,
-	serveErrCh <-chan error,
 	nodeName string,
 	logger *slog.Logger,
 ) error {
+	var sshErrCh, webErrCh <-chan error
+	if gws.sshGW != nil {
+		sshErrCh = gws.sshGW.Errs()
+	}
+	if gws.webGW != nil {
+		webErrCh = gws.webGW.Errs()
+	}
+
 	var runErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutting down qkmj", "node", nodeName)
-		if srv != nil {
-			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if shutErr := srv.Shutdown(shutdownCtx); shutErr != nil {
-				runErr = fmt.Errorf("shutdown health server: %w", shutErr)
-			}
-		}
-	case srvErr := <-serveErrCh:
+	case srvErr := <-sshErrCh:
+		runErr = srvErr
+	case srvErr := <-webErrCh:
+		runErr = srvErr
+	case srvErr := <-gws.healthErrCh:
 		runErr = srvErr
 	}
-	// Strict shutdown order: HTTP health server -> Lobby Actor -> deferred Store.Close().
+
+	// Strict shutdown order: Gateways (SSH + Web + Health) -> Lobby Actor -> deferred Store.Close().
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
+	defer cancel()
+	if shutErr := shutdownGateways(shutdownCtx, gws); shutErr != nil {
+		runErr = errors.Join(runErr, shutErr)
+	}
 	if lb != nil {
 		lb.Close()
 	}

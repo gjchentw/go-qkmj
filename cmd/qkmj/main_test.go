@@ -136,6 +136,8 @@ func TestRun_SQLiteBootstrapAndGracefulShutdown(t *testing.T) {
 			"--store-driver=sqlite",
 			"--store-dsn=" + dbPath,
 			"--node-name=test-node",
+			"--ssh-addr=127.0.0.1:0",
+			"--web-addr=127.0.0.1:0",
 			"--health-addr=127.0.0.1:0",
 		}, func(k string) string {
 			if k == "GEMINI_API_KEY" {
@@ -362,6 +364,8 @@ func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 				"--store-driver=sqlite",
 				"--store-dsn=" + dbPath,
 				"--bootstrap-admin=adminuser",
+				"--ssh-addr=",
+				"--web-addr=",
 				"--health-addr=",
 			}, emptyEnv, logger, readyCh)
 		}()
@@ -576,6 +580,8 @@ func TestRunWithBuildInfo_CustomVersionInHealthzAndStartupLog(t *testing.T) {
 			"--store-driver=sqlite",
 			"--store-dsn=" + dbPath,
 			"--node-name=ver-node",
+			"--ssh-addr=127.0.0.1:0",
+			"--web-addr=127.0.0.1:0",
 			"--health-addr=127.0.0.1:0",
 		}, func(string) string { return "" }, io.Discard, logger, custom, readyCh)
 	}()

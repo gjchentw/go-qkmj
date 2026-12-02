@@ -31,8 +31,14 @@ services:
       QKMJ_STORE_DSN: http://rqlite-1:4001
       QKMJ_RQLITE_CONSISTENCY: weak
       QKMJ_NODE_NAME: ${QKMJ_NODE_NAME:-qkmj-node-1}
+      QKMJ_SSH_ADDR: ":2222"
+      QKMJ_WEB_ADDR: ":8443"
+      QKMJ_WEB_TLS_HOSTS: ${QKMJ_WEB_TLS_HOSTS:-}
+      QKMJ_WEB_ALLOWED_ORIGINS: ${QKMJ_WEB_ALLOWED_ORIGINS:-}
       QKMJ_HEALTH_ADDR: ":8081"
     ports:
+      - "2222:2222"
+      - "8443:8443"
       - "8081:8081"
     restart: unless-stopped
 
@@ -95,8 +101,14 @@ services:
       QKMJ_STORE_DSN: http://rqlite-2:4001,http://rqlite-1:4001,http://rqlite-3:4001
       QKMJ_RQLITE_CONSISTENCY: weak
       QKMJ_NODE_NAME: qkmj-node-2
+      QKMJ_SSH_ADDR: ":2222"
+      QKMJ_WEB_ADDR: ":8443"
+      QKMJ_WEB_TLS_HOSTS: ${QKMJ_WEB_TLS_HOSTS:-}
+      QKMJ_WEB_ALLOWED_ORIGINS: ${QKMJ_WEB_ALLOWED_ORIGINS:-}
       QKMJ_HEALTH_ADDR: ":8081"
     ports:
+      - "2223:2222"
+      - "8444:8443"
       - "8082:8081"
     restart: unless-stopped
 
@@ -113,8 +125,14 @@ services:
       QKMJ_STORE_DSN: http://rqlite-3:4001,http://rqlite-1:4001,http://rqlite-2:4001
       QKMJ_RQLITE_CONSISTENCY: weak
       QKMJ_NODE_NAME: qkmj-node-3
+      QKMJ_SSH_ADDR: ":2222"
+      QKMJ_WEB_ADDR: ":8443"
+      QKMJ_WEB_TLS_HOSTS: ${QKMJ_WEB_TLS_HOSTS:-}
+      QKMJ_WEB_ALLOWED_ORIGINS: ${QKMJ_WEB_ALLOWED_ORIGINS:-}
       QKMJ_HEALTH_ADDR: ":8081"
     ports:
+      - "2224:2222"
+      - "8445:8443"
       - "8083:8081"
     restart: unless-stopped
 

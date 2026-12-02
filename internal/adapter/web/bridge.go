@@ -1,0 +1,369 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/gjchentw/go-kittyd/pkg/kittyd"
+
+	"github.com/gjchentw/go-qkmj/internal/tui"
+)
+
+const (
+	defaultOutputQueueSize     = 128
+	defaultBackpressureTimeout = 5 * time.Second
+	minTerminalDim             = 1
+	maxTerminalDim             = 500
+)
+
+// ErrSlowConsumer indicates a WebSocket client stopped draining terminal output within the
+// configured backpressure budget and had its session terminated.
+var ErrSlowConsumer = errors.New("web terminal consumer backpressure timeout")
+
+var _ kittyd.Terminal = (*TeaTerminal)(nil)
+
+type bridgeModelFactory func() (tea.Model, error)
+
+type bridgeConfig struct {
+	version             string
+	logger              *slog.Logger
+	outputQueueSize     int
+	backpressureTimeout time.Duration
+	modelFactory        bridgeModelFactory
+}
+
+// BridgeOption configures a bounded in-process TeaTerminal bridge.
+type BridgeOption func(*bridgeConfig) error
+
+// WithBridgeVersion sets the server version shown on the TUI welcome banner.
+func WithBridgeVersion(v string) BridgeOption {
+	return func(c *bridgeConfig) error {
+		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithBridgeLogger sets the structured logger for terminal bridge diagnostics.
+func WithBridgeLogger(logger *slog.Logger) BridgeOption {
+	return func(c *bridgeConfig) error {
+		if logger == nil {
+			return fmt.Errorf("bridge logger must not be nil: %w", ErrInvalidConfig)
+		}
+		c.logger = logger
+		return nil
+	}
+}
+
+// WithOutputQueueSize sets the bounded output chunk channel capacity.
+func WithOutputQueueSize(n int) BridgeOption {
+	return func(c *bridgeConfig) error {
+		if n <= 0 {
+			return fmt.Errorf("output queue size %d must be positive: %w", n, ErrInvalidConfig)
+		}
+		c.outputQueueSize = n
+		return nil
+	}
+}
+
+// WithBackpressureTimeout sets how long a full output queue waits before evicting a slow client.
+func WithBackpressureTimeout(d time.Duration) BridgeOption {
+	return func(c *bridgeConfig) error {
+		if d <= 0 {
+			return fmt.Errorf("backpressure timeout %v must be positive: %w", d, ErrInvalidConfig)
+		}
+		c.backpressureTimeout = d
+		return nil
+	}
+}
+
+func withBridgeModelFactory(fn bridgeModelFactory) BridgeOption {
+	return func(c *bridgeConfig) error {
+		c.modelFactory = fn
+		return nil
+	}
+}
+
+type boundedWriter struct {
+	outCh      chan<- []byte
+	stopCh     <-chan struct{}
+	timeout    time.Duration
+	onOverflow func()
+}
+
+func (w *boundedWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	select {
+	case <-w.stopCh:
+		return 0, io.ErrClosedPipe
+	default:
+	}
+
+	chunk := bytes.Clone(p)
+	select {
+	case w.outCh <- chunk:
+		return len(p), nil
+	case <-w.stopCh:
+		return 0, io.ErrClosedPipe
+	default:
+	}
+
+	timer := time.NewTimer(w.timeout)
+	defer timer.Stop()
+	select {
+	case w.outCh <- chunk:
+		return len(p), nil
+	case <-w.stopCh:
+		return 0, io.ErrClosedPipe
+	case <-timer.C:
+		w.onOverflow()
+		return 0, ErrSlowConsumer
+	}
+}
+
+// TeaTerminal implements kittyd.Terminal by driving an in-process bubbletea/v2 Program over
+// bounded channels and an io.Pipe without spawning any OS subprocess.
+type TeaTerminal struct {
+	logger       *slog.Logger
+	prog         *tea.Program
+	inR          *io.PipeReader
+	inW          *io.PipeWriter
+	outCh        chan []byte
+	readMu       sync.Mutex
+	pending      []byte
+	sizeMu       sync.Mutex
+	rows         int
+	cols         int
+	resizeNotify chan struct{}
+	cancel       context.CancelFunc
+	stopCh       chan struct{}
+	doneCh       chan struct{}
+	closeOnce    sync.Once
+}
+
+// NewTeaTerminal constructs and starts an in-process bubbletea/v2 session implementing kittyd.Terminal.
+func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...BridgeOption) (*TeaTerminal, error) {
+	if client == nil {
+		return nil, fmt.Errorf("lobby client must not be nil: %w", ErrInvalidConfig)
+	}
+	cfg := bridgeConfig{
+		version:             "dev",
+		logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		outputQueueSize:     defaultOutputQueueSize,
+		backpressureTimeout: defaultBackpressureTimeout,
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, fmt.Errorf("nil bridge option: %w", ErrInvalidConfig)
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+
+	var (
+		model tea.Model
+		err   error
+	)
+	if cfg.modelFactory != nil {
+		model, err = cfg.modelFactory()
+	} else {
+		model, err = tui.NewModel(
+			client,
+			tui.WithVersion(cfg.version),
+			tui.WithInitialSize(tui.ScreenCols, tui.ScreenRows),
+			tui.WithLogger(cfg.logger),
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create tui model for web session: %w", err)
+	}
+
+	sessCtx, cancel := context.WithCancel(parentCtx)
+	inR, inW := io.Pipe()
+	outCh := make(chan []byte, cfg.outputQueueSize)
+
+	t := &TeaTerminal{
+		logger:       cfg.logger,
+		inR:          inR,
+		inW:          inW,
+		outCh:        outCh,
+		rows:         tui.ScreenRows,
+		cols:         tui.ScreenCols,
+		resizeNotify: make(chan struct{}, 1),
+		cancel:       cancel,
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
+	}
+
+	outW := &boundedWriter{
+		outCh:   outCh,
+		stopCh:  t.stopCh,
+		timeout: cfg.backpressureTimeout,
+		onOverflow: func() {
+			t.logger.Warn("evicting slow web terminal consumer due to output backpressure",
+				"timeout", cfg.backpressureTimeout,
+			)
+			t.triggerClose()
+		},
+	}
+
+	t.prog = tea.NewProgram(
+		model,
+		tea.WithInput(inR),
+		tea.WithOutput(outW),
+		tea.WithContext(sessCtx),
+		tea.WithColorProfile(colorprofile.TrueColor),
+		tea.WithWindowSize(tui.ScreenCols, tui.ScreenRows),
+		tea.WithoutSignalHandler(),
+	)
+
+	go t.run(sessCtx)
+	return t, nil
+}
+
+func (t *TeaTerminal) run(sessCtx context.Context) {
+	resizeDone := make(chan struct{})
+	go func() {
+		defer close(resizeDone)
+		t.resizeLoop()
+	}()
+
+	defer func() {
+		if rec := recover(); rec != nil {
+			t.logger.Error("recovered panic in web terminal session",
+				"panic", rec,
+				"stack", string(debug.Stack()),
+			)
+		}
+		t.triggerClose()
+		<-resizeDone
+		close(t.doneCh)
+	}()
+
+	// Watch parent context cancellation so external Shutdown always closes stopCh and pipes.
+	stopWatch := context.AfterFunc(sessCtx, t.triggerClose)
+	defer stopWatch()
+
+	if _, err := t.prog.Run(); err != nil &&
+		!errors.Is(err, tea.ErrProgramKilled) &&
+		!errors.Is(err, context.Canceled) {
+		t.logger.Debug("web terminal bubbletea program exited with error", "err", err)
+	}
+}
+
+func (t *TeaTerminal) resizeLoop() {
+	for {
+		select {
+		case <-t.stopCh:
+			return
+		case <-t.resizeNotify:
+			t.sizeMu.Lock()
+			rows, cols := t.rows, t.cols
+			t.sizeMu.Unlock()
+
+			select {
+			case <-t.stopCh:
+				return
+			default:
+				t.prog.Send(tea.WindowSizeMsg{Width: cols, Height: rows})
+			}
+		}
+	}
+}
+
+// Read streams terminal ANSI output bytes to go-kittyd's WebSocket writer loop.
+func (t *TeaTerminal) Read(p []byte) (int, error) {
+	t.readMu.Lock()
+	defer t.readMu.Unlock()
+
+	select {
+	case <-t.stopCh:
+		return 0, io.EOF
+	default:
+	}
+
+	if len(t.pending) > 0 {
+		n := copy(p, t.pending)
+		t.pending = t.pending[n:]
+		return n, nil
+	}
+
+	select {
+	case <-t.stopCh:
+		return 0, io.EOF
+	case <-t.doneCh:
+		return 0, io.EOF
+	case chunk := <-t.outCh:
+		n := copy(p, chunk)
+		if n < len(chunk) {
+			t.pending = chunk[n:]
+		}
+		return n, nil
+	}
+}
+
+// Write forwards raw keyboard bytes from WebSocket into the in-process bubbletea/v2 input pipe.
+func (t *TeaTerminal) Write(p []byte) (int, error) {
+	select {
+	case <-t.stopCh:
+		return 0, io.ErrClosedPipe
+	default:
+	}
+	return t.inW.Write(p)
+}
+
+// Resize validates terminal dimensions and coalesces the latest WindowSizeMsg into bubbletea/v2.
+func (t *TeaTerminal) Resize(rows, cols int) error {
+	if rows < minTerminalDim || rows > maxTerminalDim || cols < minTerminalDim || cols > maxTerminalDim {
+		return fmt.Errorf("terminal size %dx%d out of range [%d..%d]: %w",
+			cols, rows, minTerminalDim, maxTerminalDim, ErrInvalidConfig)
+	}
+	select {
+	case <-t.stopCh:
+		return nil
+	default:
+	}
+
+	t.sizeMu.Lock()
+	t.rows = rows
+	t.cols = cols
+	t.sizeMu.Unlock()
+
+	select {
+	case t.resizeNotify <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// Close initiates coordinated bidirectional teardown of the session.
+func (t *TeaTerminal) Close() error {
+	t.triggerClose()
+	return nil
+}
+
+// Done returns a channel that is closed once all internal session goroutines have exited.
+func (t *TeaTerminal) Done() <-chan struct{} {
+	return t.doneCh
+}
+
+func (t *TeaTerminal) triggerClose() {
+	t.closeOnce.Do(func() {
+		close(t.stopCh)
+		t.cancel()
+		_ = t.inW.Close()
+		_ = t.inR.Close()
+	})
+}

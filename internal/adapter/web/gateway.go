@@ -1,0 +1,454 @@
+package web
+
+import (
+	"cmp"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/ginmills/ginmill"
+	"github.com/gjchentw/go-kittyd/frontend"
+	"github.com/gjchentw/go-kittyd/pkg/kittyd"
+	"github.com/gorilla/websocket"
+
+	"github.com/gjchentw/go-qkmj/internal/tui"
+)
+
+const (
+	defaultWebAddr          = ":8443"
+	defaultWebMaxSessions   = 256
+	defaultReadHeaderTimout = 5 * time.Second
+	defaultHTTPIdleTimeout  = 2 * time.Minute
+)
+
+// ErrMaxSessionsReached indicates the Web gateway concurrent session limit has been reached.
+var ErrMaxSessionsReached = errors.New("web gateway max concurrent sessions reached")
+
+var ginReleaseModeOnce sync.Once
+
+// HealthStatus is the strongly-typed JSON payload returned by GET /healthz.
+type HealthStatus struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+	Node    string `json:"node"`
+	Driver  string `json:"driver,omitempty"`
+	AI      string `json:"ai,omitempty"`
+}
+
+// HealthProvider returns the current node health status payload.
+type HealthProvider func() HealthStatus
+
+type gatewayConfig struct {
+	addr                string
+	version             string
+	tlsCertPath         string
+	tlsKeyPath          string
+	tlsHosts            []string
+	allowedOrigins      []string
+	maxSessions         int
+	backpressureTimeout time.Duration
+	healthProvider      HealthProvider
+	logger              *slog.Logger
+}
+
+// Option configures a Web Gateway with construction-time validation.
+type Option func(*gatewayConfig) error
+
+// WithAddr sets the TCP listen address (default ":8443").
+func WithAddr(addr string) Option {
+	return func(c *gatewayConfig) error {
+		c.addr = strings.TrimSpace(addr)
+		return nil
+	}
+}
+
+// WithVersion sets the server version displayed in the TUI welcome banner and /healthz.
+func WithVersion(v string) Option {
+	return func(c *gatewayConfig) error {
+		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithTLSCertFiles configures explicit PEM certificate and key files instead of auto self-signed TLS.
+func WithTLSCertFiles(certPath, keyPath string) Option {
+	return func(c *gatewayConfig) error {
+		c.tlsCertPath = strings.TrimSpace(certPath)
+		c.tlsKeyPath = strings.TrimSpace(keyPath)
+		return nil
+	}
+}
+
+// WithTLSHosts appends additional DNS names or IP addresses to the auto-generated self-signed SANs.
+func WithTLSHosts(hosts ...string) Option {
+	return func(c *gatewayConfig) error {
+		c.tlsHosts = append(c.tlsHosts, hosts...)
+		return nil
+	}
+}
+
+// WithAllowedOrigins configures additional explicit origins allowed to upgrade WebSocket connections
+// beyond Same-Origin (useful behind cross-domain L7 reverse proxies).
+func WithAllowedOrigins(origins ...string) Option {
+	return func(c *gatewayConfig) error {
+		c.allowedOrigins = append(c.allowedOrigins, origins...)
+		return nil
+	}
+}
+
+// WithMaxSessions limits the number of concurrent interactive WebSocket terminal sessions.
+func WithMaxSessions(n int) Option {
+	return func(c *gatewayConfig) error {
+		if n <= 0 {
+			return fmt.Errorf("max sessions %d must be positive: %w", n, ErrInvalidConfig)
+		}
+		c.maxSessions = n
+		return nil
+	}
+}
+
+// WithSessionBackpressureTimeout sets the per-session bounded output queue eviction timeout.
+func WithSessionBackpressureTimeout(d time.Duration) Option {
+	return func(c *gatewayConfig) error {
+		if d <= 0 {
+			return fmt.Errorf("backpressure timeout %v must be positive: %w", d, ErrInvalidConfig)
+		}
+		c.backpressureTimeout = d
+		return nil
+	}
+}
+
+// WithHealthProvider overrides the JSON payload served on GET /healthz.
+func WithHealthProvider(fn HealthProvider) Option {
+	return func(c *gatewayConfig) error {
+		if fn == nil {
+			return fmt.Errorf("health provider must not be nil: %w", ErrInvalidConfig)
+		}
+		c.healthProvider = fn
+		return nil
+	}
+}
+
+// WithLogger injects a structured logger.
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *gatewayConfig) error {
+		if logger == nil {
+			return fmt.Errorf("logger must not be nil: %w", ErrInvalidConfig)
+		}
+		c.logger = logger
+		return nil
+	}
+}
+
+// Gateway is a mandatory-TLS HTTPS/WSS terminal adapter powered by gin, ginmill, and go-kittyd.
+type Gateway struct {
+	client       tui.LobbyClient
+	cfg          gatewayConfig
+	tlsRes       TLSResult
+	httpSrv      *http.Server
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+	mu           sync.Mutex
+	listener     net.Listener
+	boundAddr    string
+	serveErrCh   chan error
+	activeCount  atomic.Int64
+	sessionsWG   sync.WaitGroup
+	started      bool
+	shutdownOnce sync.Once
+}
+
+// NewGateway validates options, prepares mandatory TLS credentials, and constructs a Web Gateway.
+func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
+	if client == nil {
+		return nil, fmt.Errorf("lobby client must not be nil: %w", ErrInvalidConfig)
+	}
+	cfg := gatewayConfig{
+		addr:                defaultWebAddr,
+		version:             "dev",
+		maxSessions:         defaultWebMaxSessions,
+		backpressureTimeout: defaultBackpressureTimeout,
+		logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, fmt.Errorf("nil web gateway option: %w", ErrInvalidConfig)
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	cfg.addr = cmp.Or(cfg.addr, defaultWebAddr)
+	if cfg.healthProvider == nil {
+		cfg.healthProvider = func() HealthStatus {
+			return HealthStatus{
+				Status:  "ok",
+				Version: cfg.version,
+				Node:    client.NodeName(),
+			}
+		}
+	}
+
+	tlsRes, err := LoadOrGenerateTLSConfig(cfg.tlsCertPath, cfg.tlsKeyPath, cfg.tlsHosts)
+	if err != nil {
+		return nil, err
+	}
+
+	distFS := frontend.GetFileSystem()
+	indexHTML, err := loadEmbeddedIndexHTML(distFS)
+	if err != nil {
+		return nil, err
+	}
+
+	g := &Gateway{
+		client:     client,
+		cfg:        cfg,
+		tlsRes:     tlsRes,
+		stopCh:     make(chan struct{}),
+		serveErrCh: make(chan error, 1),
+	}
+
+	k := guardedKittyd{
+		IKittyd: kittyd.New(kittyd.Config{
+			SessionFactory: g.newSession,
+			Dist:           distFS,
+			Logger:         slogKittydLogger{logger: cfg.logger},
+			CheckOrigin:    buildOriginChecker(cfg.allowedOrigins),
+		}),
+		gw: g,
+	}
+
+	ginReleaseModeOnce.Do(func() {
+		gin.SetMode(gin.ReleaseMode)
+	})
+	engine := gin.New()
+	engine.Use(gin.RecoveryWithWriter(io.Discard))
+
+	rootHandler := func(c *gin.Context) {
+		if websocket.IsWebSocketUpgrade(c.Request) {
+			k.WS(c)
+			return
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", indexHTML)
+	}
+	healthHandler := func(c *gin.Context) {
+		c.JSON(http.StatusOK, cfg.healthProvider())
+	}
+
+	gm := &ginmill.Server{Engine: engine}
+	gm.With(kittyd.Features(k))
+	gm.With(ginmill.NewFeatures(gin.RoutesInfo{
+		{Method: http.MethodGet, Path: "/", HandlerFunc: rootHandler},
+		{Method: http.MethodGet, Path: "/healthz", HandlerFunc: healthHandler},
+	}))
+
+	g.httpSrv = &http.Server{
+		Handler:           engine,
+		TLSConfig:         tlsRes.Config,
+		ReadHeaderTimeout: defaultReadHeaderTimout,
+		IdleTimeout:       defaultHTTPIdleTimeout,
+	}
+	return g, nil
+}
+
+// SelfSigned reports whether the gateway is serving an auto-generated self-signed TLS certificate.
+func (g *Gateway) SelfSigned() bool { return g.tlsRes.SelfSigned }
+
+// CertFingerprint returns the SHA-256 fingerprint of the active leaf TLS certificate.
+func (g *Gateway) CertFingerprint() string { return g.tlsRes.Fingerprint }
+
+// Addr returns the bound TCP address after Start succeeds (or configured addr beforehand).
+func (g *Gateway) Addr() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.boundAddr != "" {
+		return g.boundAddr
+	}
+	return g.cfg.addr
+}
+
+// Errs returns a channel reporting unexpected terminal Serve failures.
+func (g *Gateway) Errs() <-chan error { return g.serveErrCh }
+
+// Start binds the TCP listener, wraps it with mandatory TLS, and starts serving HTTPS/WSS.
+func (g *Gateway) Start(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.started {
+		return nil
+	}
+	var lc net.ListenConfig
+	rawLn, err := lc.Listen(ctx, "tcp", g.cfg.addr)
+	if err != nil {
+		return fmt.Errorf("listen web tls addr %q: %w", g.cfg.addr, err)
+	}
+	tlsLn := tls.NewListener(rawLn, g.tlsRes.Config)
+	g.listener = tlsLn
+	g.boundAddr = rawLn.Addr().String()
+	g.started = true
+
+	g.cfg.logger.Info("web tls gateway listening",
+		"addr", g.boundAddr,
+		"self_signed", g.tlsRes.SelfSigned,
+		"cert_fingerprint", g.tlsRes.Fingerprint,
+		"max_sessions", g.cfg.maxSessions,
+	)
+
+	go func() {
+		if serveErr := g.httpSrv.Serve(tlsLn); serveErr != nil &&
+			!errors.Is(serveErr, http.ErrServerClosed) &&
+			!errors.Is(serveErr, net.ErrClosed) {
+			g.serveErrCh <- fmt.Errorf("web gateway serve: %w", serveErr)
+		}
+	}()
+	return nil
+}
+
+// Shutdown signals all active WebSocket TUI sessions to exit, shuts down the HTTPS server,
+// and waits for all session goroutines to drain within ctx.
+func (g *Gateway) Shutdown(ctx context.Context) error {
+	var shutErr error
+	g.shutdownOnce.Do(func() {
+		// Signal all active TeaTerminals first so WebSocket read/write pumps unblock cleanly.
+		g.stopOnce.Do(func() { close(g.stopCh) })
+
+		if err := g.httpSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			shutErr = fmt.Errorf("shutdown web tls server: %w", err)
+			_ = g.httpSrv.Close()
+		}
+
+		done := make(chan struct{})
+		go func() {
+			g.sessionsWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			if shutErr == nil {
+				shutErr = ctx.Err()
+			}
+		}
+	})
+	return shutErr
+}
+
+func (g *Gateway) newSession() (kittyd.Terminal, error) {
+	select {
+	case <-g.stopCh:
+		return nil, http.ErrServerClosed
+	default:
+	}
+
+	cur := g.activeCount.Add(1)
+	if cur > int64(g.cfg.maxSessions) {
+		g.activeCount.Add(-1)
+		return nil, ErrMaxSessionsReached
+	}
+
+	term, err := NewTeaTerminal(
+		context.Background(),
+		g.client,
+		WithBridgeVersion(g.cfg.version),
+		WithBridgeLogger(g.cfg.logger),
+		WithBackpressureTimeout(g.cfg.backpressureTimeout),
+	)
+	if err != nil {
+		g.activeCount.Add(-1)
+		return nil, err
+	}
+
+	g.sessionsWG.Add(1)
+	go func() {
+		defer func() {
+			g.activeCount.Add(-1)
+			g.sessionsWG.Done()
+		}()
+		select {
+		case <-g.stopCh:
+			_ = term.Close()
+			<-term.Done()
+		case <-term.Done():
+		}
+	}()
+	return term, nil
+}
+
+func loadEmbeddedIndexHTML(distFS http.FileSystem) ([]byte, error) {
+	f, err := distFS.Open("/index.html")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded kittyd index.html: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read embedded kittyd index.html: %w", err)
+	}
+	return data, nil
+}
+
+func buildOriginChecker(allowedOrigins []string) func(*http.Request) bool {
+	allowedSet := make(map[string]struct{}, len(allowedOrigins))
+	for _, raw := range allowedOrigins {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			allowedSet[strings.ToLower(parsed.Scheme+"://"+parsed.Host)] = struct{}{}
+			continue
+		}
+		allowedSet[strings.ToLower(trimmed)] = struct{}{}
+	}
+
+	return func(r *http.Request) bool {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin == "" {
+			return true
+		}
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return false
+		}
+		if strings.EqualFold(parsed.Scheme, "https") && strings.EqualFold(parsed.Host, r.Host) {
+			return true
+		}
+		normalized := strings.ToLower(parsed.Scheme + "://" + parsed.Host)
+		_, ok := allowedSet[normalized]
+		return ok
+	}
+}
+
+type guardedKittyd struct {
+	kittyd.IKittyd
+	gw *Gateway
+}
+
+func (gk guardedKittyd) WS(c *gin.Context) {
+	if gk.gw.activeCount.Load() >= int64(gk.gw.cfg.maxSessions) {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, struct {
+			Error string `json:"error"`
+		}{Error: "目前 Web 終端連線人數已滿，請稍後再試。"})
+		return
+	}
+	gk.IKittyd.WS(c)
+}
+
+type slogKittydLogger struct {
+	logger *slog.Logger
+}
+
+func (l slogKittydLogger) Printf(format string, v ...any) {
+	l.logger.Debug(fmt.Sprintf(format, v...))
+}

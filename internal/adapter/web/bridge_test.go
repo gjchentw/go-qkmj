@@ -1,0 +1,340 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/gjchentw/go-qkmj/internal/lobby"
+)
+
+type stubLobbyClient struct {
+	nodeName string
+}
+
+func (s *stubLobbyClient) NodeName() string { return s.nodeName }
+
+func (*stubLobbyClient) LookupAccount(context.Context, string) (lobby.AccountInfo, error) {
+	return lobby.AccountInfo{}, lobby.ErrAccountNotFound
+}
+
+func (*stubLobbyClient) Login(context.Context, string, string, bool) (*lobby.ClientSession, lobby.AuthOutcome, error) {
+	return nil, lobby.AuthOutcome{}, lobby.ErrInvalidCredentials
+}
+
+func (*stubLobbyClient) Register(context.Context, string, string) (*lobby.ClientSession, lobby.AccountInfo, error) {
+	return nil, lobby.AccountInfo{}, lobby.ErrInvalidCredentials
+}
+
+func (*stubLobbyClient) SessionPreferences(context.Context, string) (lobby.UserPreferences, error) {
+	return lobby.UserPreferences{}, nil
+}
+
+func (*stubLobbyClient) ChangePassword(context.Context, string, string, string) error { return nil }
+
+func (*stubLobbyClient) Disconnect(context.Context, string, lobby.DisconnectReason) error {
+	return nil
+}
+
+func (s *stubLobbyClient) Summary(context.Context) (lobby.Summary, error) {
+	return lobby.Summary{NodeName: s.nodeName}, nil
+}
+
+func (*stubLobbyClient) ExecuteLine(context.Context, string, string) error { return nil }
+
+func writeTestCertFiles(t *testing.T, dir string) (certPath, keyPath string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "custom.qkmj.local"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"custom.qkmj.local"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatalf("MarshalECPrivateKey: %v", err)
+	}
+	certPath = filepath.Join(dir, "server.crt")
+	keyPath = filepath.Join(dir, "server.key")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	return certPath, keyPath
+}
+
+func TestLoadOrGenerateTLSConfig(t *testing.T) {
+	t.Parallel()
+
+	// 1. Auto self-signed ECDSA P-256 certificate with default + extra SANs.
+	res, err := LoadOrGenerateTLSConfig("", "", []string{"play.qkmj.example", "10.0.0.5", "localhost"})
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLSConfig(self-signed): %v", err)
+	}
+	if !res.SelfSigned {
+		t.Fatal("SelfSigned = false, want true")
+	}
+	if !strings.HasPrefix(res.Fingerprint, "SHA256:") {
+		t.Fatalf("Fingerprint = %q, want SHA256: prefix", res.Fingerprint)
+	}
+	if res.Config.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %d, want TLS 1.2", res.Config.MinVersion)
+	}
+	if !slices.Equal(res.Config.NextProtos, []string{"http/1.1"}) {
+		t.Fatalf("NextProtos = %v, want [http/1.1]", res.Config.NextProtos)
+	}
+	leaf, err := x509.ParseCertificate(res.Config.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	if !slices.Contains(leaf.DNSNames, "localhost") || !slices.Contains(leaf.DNSNames, "play.qkmj.example") {
+		t.Fatalf("DNSNames = %v, want localhost & play.qkmj.example", leaf.DNSNames)
+	}
+	hasV4 := slices.ContainsFunc(leaf.IPAddresses, func(ip net.IP) bool { return ip.Equal(net.ParseIP("127.0.0.1")) })
+	hasExtra := slices.ContainsFunc(leaf.IPAddresses, func(ip net.IP) bool { return ip.Equal(net.ParseIP("10.0.0.5")) })
+	if !hasV4 || !hasExtra {
+		t.Fatalf("IPAddresses = %v, want 127.0.0.1 & 10.0.0.5", leaf.IPAddresses)
+	}
+
+	// 2. Explicit valid cert/key files.
+	certPath, keyPath := writeTestCertFiles(t, t.TempDir())
+	loaded, err := LoadOrGenerateTLSConfig(certPath, keyPath, nil)
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLSConfig(files): %v", err)
+	}
+	if loaded.SelfSigned {
+		t.Fatal("SelfSigned = true for explicit cert files, want false")
+	}
+	if !strings.HasPrefix(loaded.Fingerprint, "SHA256:") {
+		t.Fatalf("loaded Fingerprint = %q, want SHA256: prefix", loaded.Fingerprint)
+	}
+
+	// 3. Mismatched or invalid paths return ErrInvalidConfig.
+	for _, tc := range []struct {
+		name string
+		cert string
+		key  string
+	}{
+		{"cert only", certPath, ""},
+		{"key only", "", keyPath},
+		{"missing files", "/no/such/cert.pem", "/no/such/key.pem"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := LoadOrGenerateTLSConfig(tc.cert, tc.key, nil); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("LoadOrGenerateTLSConfig(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestTeaTerminal_RenderResizeInputAndCoordinatedClose(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "jade-dragon"}
+	term, err := NewTeaTerminal(
+		t.Context(),
+		lb,
+		WithBridgeVersion("v1.0.0-web"),
+		WithBridgeLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewTeaTerminal: %v", err)
+	}
+
+	// Resize immediately after creation (tests initial resize timing protection) and validate bounds.
+	if err := term.Resize(0, 80); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Resize(0,80) err = %v, want ErrInvalidConfig", err)
+	}
+	if err := term.Resize(24, 501); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Resize(24,501) err = %v, want ErrInvalidConfig", err)
+	}
+	if err := term.Resize(30, 100); err != nil {
+		t.Fatalf("Resize(30,100): %v", err)
+	}
+
+	gotCh := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := term.Read(tmp)
+			if n > 0 {
+				buf.Write(tmp[:n])
+				if strings.Contains(buf.String(), "jade-dragon") {
+					select {
+					case gotCh <- buf.String():
+					default:
+					}
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case out := <-gotCh:
+		if !strings.Contains(out, "jade-dragon") {
+			t.Fatalf("initial web TUI render missing node name: %q", out)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for initial web TUI render")
+	}
+
+	// Send input (Ctrl-C) and ensure coordinated shutdown finishes cleanly.
+	if _, err := term.Write([]byte{0x03}); err != nil {
+		t.Fatalf("term.Write(Ctrl-C): %v", err)
+	}
+	if err := term.Close(); err != nil {
+		t.Fatalf("term.Close: %v", err)
+	}
+	// Idempotent second close.
+	if err := term.Close(); err != nil {
+		t.Fatalf("term.Close(second): %v", err)
+	}
+
+	select {
+	case <-term.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for TeaTerminal goroutines to exit")
+	}
+}
+
+type floodModel struct {
+	mu    sync.Mutex
+	ticks int
+}
+
+type floodTickMsg struct{}
+
+func (m *floodModel) Init() tea.Cmd {
+	return func() tea.Msg { return floodTickMsg{} }
+}
+
+func (m *floodModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(floodTickMsg); ok {
+		m.mu.Lock()
+		m.ticks++
+		m.mu.Unlock()
+		return m, tea.Tick(time.Millisecond, func(time.Time) tea.Msg { return floodTickMsg{} })
+	}
+	return m, nil
+}
+
+func (m *floodModel) View() tea.View {
+	m.mu.Lock()
+	n := m.ticks
+	m.mu.Unlock()
+	line := strings.Repeat(string(rune('A'+(n%26))), 70)
+	v := tea.NewView(line + "\n" + line)
+	v.AltScreen = true
+	return v
+}
+
+func TestTeaTerminal_SlowConsumerBackpressureEvictsSession(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "slow-turtle"}
+	term, err := NewTeaTerminal(
+		t.Context(),
+		lb,
+		WithOutputQueueSize(2),
+		WithBackpressureTimeout(40*time.Millisecond),
+		withBridgeModelFactory(func() (tea.Model, error) {
+			return &floodModel{}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewTeaTerminal: %v", err)
+	}
+	defer func() { _ = term.Close() }()
+
+	// Deliberately never call term.Read -> boundedWriter must time out and terminate the session.
+	select {
+	case <-term.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow consumer was not evicted by bounded output backpressure")
+	}
+
+	buf := make([]byte, 64)
+	if _, err := term.Read(buf); !errors.Is(err, io.EOF) {
+		t.Fatalf("Read after eviction err = %v, want io.EOF", err)
+	}
+}
+
+type panicModel struct{}
+
+func (*panicModel) Init() tea.Cmd                       { return nil }
+func (*panicModel) Update(tea.Msg) (tea.Model, tea.Cmd) { return nil, nil }
+func (*panicModel) View() tea.View                      { panic("simulated web tui panic") }
+
+func TestTeaTerminal_PanicIsolationAndValidation(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "safe-crane"}
+	if _, err := NewTeaTerminal(t.Context(), nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("NewTeaTerminal(nil client) err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewTeaTerminal(t.Context(), lb, WithOutputQueueSize(0)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("WithOutputQueueSize(0) err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewTeaTerminal(t.Context(), lb, WithBackpressureTimeout(0)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("WithBackpressureTimeout(0) err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewTeaTerminal(t.Context(), lb, WithBridgeLogger(nil)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("WithBridgeLogger(nil) err = %v, want ErrInvalidConfig", err)
+	}
+
+	term, err := NewTeaTerminal(
+		t.Context(),
+		lb,
+		withBridgeModelFactory(func() (tea.Model, error) {
+			return &panicModel{}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewTeaTerminal(panic): %v", err)
+	}
+
+	select {
+	case <-term.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("panicking TeaTerminal did not recover and exit")
+	}
+}

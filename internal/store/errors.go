@@ -9,6 +9,7 @@ import (
 // Sentinel errors returned by Store operations.
 var (
 	ErrInvalidConfig       = errors.New("invalid store configuration")
+	ErrInvalidInput        = errors.New("invalid store input")
 	ErrInvalidUsername     = errors.New("invalid username")
 	ErrReservedUsername    = errors.New("username prefix is reserved")
 	ErrInvalidPassword     = errors.New("invalid password")

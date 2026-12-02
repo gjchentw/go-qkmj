@@ -46,11 +46,16 @@ func TestSQLiteExecutor_MigrationsSeedIdempotencyAndRollback(t *testing.T) {
 				t.Fatalf("PRAGMA journal_mode = %v, err=%v; want wal", jmRows, err)
 			}
 
-			// Verify exactly 1 migration applied and 10 bot accounts seeded.
-			migRows, err := exec.Query(ctx, stmt{query: "SELECT COUNT(*) FROM schema_migrations"})
-			if err != nil || toInt64(migRows[0][0]) != 1 {
+			// Verify every embedded migration is applied exactly once and 10 bot accounts are seeded.
+			migs, err := loadEmbeddedMigrations()
+			if err != nil {
 				_ = exec.Close()
-				t.Fatalf("schema_migrations count = %v, err=%v; want 1", migRows, err)
+				t.Fatalf("loadEmbeddedMigrations: %v", err)
+			}
+			migRows, err := exec.Query(ctx, stmt{query: "SELECT COUNT(*) FROM schema_migrations"})
+			if err != nil || toInt64(migRows[0][0]) != int64(len(migs)) {
+				_ = exec.Close()
+				t.Fatalf("schema_migrations count = %v, err=%v; want %d", migRows, err, len(migs))
 			}
 			botRows, err := exec.Query(ctx, stmt{
 				query: `SELECT a.username, a.balance, a.password_hash, r.role_name

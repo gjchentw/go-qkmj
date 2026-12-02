@@ -1,0 +1,370 @@
+package ssh
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	charmssh "charm.land/ssh"
+	"charm.land/wish/v2"
+	"charm.land/wish/v2/activeterm"
+	wishbubbletea "charm.land/wish/v2/bubbletea"
+
+	"github.com/gjchentw/go-qkmj/internal/tui"
+)
+
+const (
+	defaultSSHAddr     = ":2222"
+	defaultMaxSessions = 256
+	defaultIdleTimeout = 30 * time.Minute
+)
+
+type modelFactoryFunc func(sess charmssh.Session, width, height int) (tea.Model, error)
+
+type config struct {
+	addr         string
+	version      string
+	hostKeyPEM   []byte
+	maxSessions  int
+	idleTimeout  time.Duration
+	logger       *slog.Logger
+	modelFactory modelFactoryFunc
+}
+
+// Option configures an SSH Gateway with construction-time validation.
+type Option func(*config) error
+
+// WithAddr sets the TCP listen address (default ":2222").
+func WithAddr(addr string) Option {
+	return func(c *config) error {
+		c.addr = strings.TrimSpace(addr)
+		return nil
+	}
+}
+
+// WithVersion sets the server version string shown in the TUI welcome banner.
+func WithVersion(v string) Option {
+	return func(c *config) error {
+		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithHostKeyPEM injects a persisted OpenSSH private key PEM used as the SSH server host key.
+func WithHostKeyPEM(pemBytes []byte) Option {
+	return func(c *config) error {
+		if _, err := HostKeyFingerprint(pemBytes); err != nil {
+			return err
+		}
+		c.hostKeyPEM = append([]byte(nil), pemBytes...)
+		return nil
+	}
+}
+
+// WithMaxSessions limits the maximum number of concurrent interactive SSH PTY sessions.
+func WithMaxSessions(n int) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return fmt.Errorf("max sessions %d must be positive: %w", n, ErrInvalidConfig)
+		}
+		c.maxSessions = n
+		return nil
+	}
+}
+
+// WithIdleTimeout sets the SSH connection idle timeout (0 disables idle timeout).
+func WithIdleTimeout(d time.Duration) Option {
+	return func(c *config) error {
+		if d < 0 {
+			return fmt.Errorf("idle timeout %v must not be negative: %w", d, ErrInvalidConfig)
+		}
+		c.idleTimeout = d
+		return nil
+	}
+}
+
+// WithLogger injects a structured logger.
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *config) error {
+		if logger == nil {
+			return fmt.Errorf("logger must not be nil: %w", ErrInvalidConfig)
+		}
+		c.logger = logger
+		return nil
+	}
+}
+
+func withModelFactory(fn modelFactoryFunc) Option {
+	return func(c *config) error {
+		c.modelFactory = fn
+		return nil
+	}
+}
+
+// Gateway is a thin wish/v2 SSH terminal adapter that drives in-process internal/tui sessions.
+type Gateway struct {
+	client       tui.LobbyClient
+	cfg          config
+	fingerprint  string
+	server       *charmssh.Server
+	stopCh       chan struct{}
+	stopOnce     sync.Once
+	mu           sync.Mutex
+	listener     net.Listener
+	boundAddr    string
+	serveErrCh   chan error
+	activeCount  atomic.Int64
+	sessionsWG   sync.WaitGroup
+	started      bool
+	shutdownOnce sync.Once
+}
+
+// NewGateway validates options and constructs a ready-to-start wish/v2 SSH Gateway.
+func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
+	if client == nil {
+		return nil, fmt.Errorf("lobby client must not be nil: %w", ErrInvalidConfig)
+	}
+	cfg := config{
+		addr:        defaultSSHAddr,
+		version:     "dev",
+		maxSessions: defaultMaxSessions,
+		idleTimeout: defaultIdleTimeout,
+		logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, fmt.Errorf("nil ssh gateway option: %w", ErrInvalidConfig)
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	cfg.addr = cmp.Or(cfg.addr, defaultSSHAddr)
+
+	if len(cfg.hostKeyPEM) == 0 {
+		generated, err := GenerateEd25519PEM()
+		if err != nil {
+			return nil, err
+		}
+		cfg.hostKeyPEM = generated
+	}
+	fp, err := HostKeyFingerprint(cfg.hostKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+
+	g := &Gateway{
+		client:      client,
+		cfg:         cfg,
+		fingerprint: fp,
+		stopCh:      make(chan struct{}),
+		serveErrCh:  make(chan error, 1),
+	}
+
+	sshOpts := []charmssh.Option{
+		wish.WithAddress(cfg.addr),
+		wish.WithHostKeyPEM(cfg.hostKeyPEM),
+		wish.WithVersion("SSH-2.0-go-qkmj"),
+		wish.WithMiddleware(
+			wishbubbletea.Middleware(g.teaHandler),
+			activeterm.Middleware(),
+			g.sessionLimitMiddleware(),
+			g.panicRecoveryMiddleware(),
+		),
+	}
+	if cfg.idleTimeout > 0 {
+		sshOpts = append(sshOpts, wish.WithIdleTimeout(cfg.idleTimeout))
+	}
+
+	srv, err := wish.NewServer(sshOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("create wish ssh server: %w", err)
+	}
+	g.server = srv
+	return g, nil
+}
+
+// Fingerprint returns the canonical SHA256 fingerprint of the active SSH host key.
+func (g *Gateway) Fingerprint() string { return g.fingerprint }
+
+// Addr returns the bound TCP address after Start succeeds (or configured addr beforehand).
+func (g *Gateway) Addr() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.boundAddr != "" {
+		return g.boundAddr
+	}
+	return g.cfg.addr
+}
+
+// Errs returns a channel reporting unexpected terminal Serve failures.
+func (g *Gateway) Errs() <-chan error { return g.serveErrCh }
+
+// Start binds the TCP listener and begins serving SSH connections in the background.
+func (g *Gateway) Start(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.started {
+		return nil
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", g.cfg.addr)
+	if err != nil {
+		return fmt.Errorf("listen ssh addr %q: %w", g.cfg.addr, err)
+	}
+	g.listener = ln
+	g.boundAddr = ln.Addr().String()
+	g.started = true
+
+	g.cfg.logger.Info("ssh gateway listening",
+		"addr", g.boundAddr,
+		"fingerprint", g.fingerprint,
+		"max_sessions", g.cfg.maxSessions,
+	)
+
+	go func() {
+		if serveErr := g.server.Serve(ln); serveErr != nil &&
+			!errors.Is(serveErr, charmssh.ErrServerClosed) &&
+			!errors.Is(serveErr, net.ErrClosed) {
+			g.serveErrCh <- fmt.Errorf("ssh gateway serve: %w", serveErr)
+		}
+	}()
+	return nil
+}
+
+// Shutdown stops accepting new SSH connections, cancels active TUI sessions, drains handlers,
+// and closes any remaining idle SSH transport connections.
+func (g *Gateway) Shutdown(ctx context.Context) error {
+	var shutErr error
+	g.shutdownOnce.Do(func() {
+		g.mu.Lock()
+		ln := g.listener
+		g.mu.Unlock()
+		if ln != nil {
+			if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				shutErr = fmt.Errorf("close ssh listener: %w", err)
+			}
+		}
+
+		// Cancel all active Bubble Tea sessions so handlers flush cleanup and return cleanly.
+		g.stopOnce.Do(func() { close(g.stopCh) })
+
+		done := make(chan struct{})
+		go func() {
+			g.sessionsWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			if shutErr == nil {
+				shutErr = ctx.Err()
+			}
+		}
+
+		// Close any remaining idle multiplexed SSH transport connections after handlers exit.
+		if err := g.server.Close(); err != nil &&
+			!errors.Is(err, charmssh.ErrServerClosed) &&
+			!errors.Is(err, net.ErrClosed) &&
+			shutErr == nil {
+			shutErr = fmt.Errorf("close ssh server: %w", err)
+		}
+	})
+	return shutErr
+}
+
+func (g *Gateway) teaHandler(sess charmssh.Session) (tea.Model, []tea.ProgramOption) {
+	pty, _, active := sess.Pty()
+	width, height := tui.ScreenCols, tui.ScreenRows
+	if active && pty.Window.Width > 0 && pty.Window.Height > 0 {
+		width = pty.Window.Width
+		height = pty.Window.Height
+	}
+
+	var (
+		model tea.Model
+		err   error
+	)
+	if g.cfg.modelFactory != nil {
+		model, err = g.cfg.modelFactory(sess, width, height)
+	} else {
+		model, err = tui.NewModel(
+			g.client,
+			tui.WithVersion(g.cfg.version),
+			tui.WithInitialSize(width, height),
+			tui.WithLogger(g.cfg.logger),
+		)
+	}
+	if err != nil {
+		g.cfg.logger.Error("create tui model for ssh session failed", "remote", sess.RemoteAddr(), "err", err)
+		wish.Errorln(sess, "無法初始化遊戲終端機，請稍後再試。")
+		return nil, nil
+	}
+
+	// Cancel the Bubble Tea program if either the SSH client disconnects or Gateway.Shutdown runs.
+	progCtx, cancelProg := context.WithCancel(sess.Context())
+	go func() {
+		select {
+		case <-g.stopCh:
+			cancelProg()
+		case <-progCtx.Done():
+		}
+	}()
+
+	return model, []tea.ProgramOption{
+		tea.WithContext(progCtx),
+	}
+}
+
+func (g *Gateway) sessionLimitMiddleware() wish.Middleware {
+	return func(next charmssh.Handler) charmssh.Handler {
+		return func(sess charmssh.Session) {
+			cur := g.activeCount.Add(1)
+			if cur > int64(g.cfg.maxSessions) {
+				g.activeCount.Add(-1)
+				wish.Errorln(sess, "目前 SSH 連線人數已滿，請稍後再試。")
+				if err := sess.Exit(1); err != nil {
+					g.cfg.logger.Debug("ssh max-sessions exit failed", "remote", sess.RemoteAddr(), "err", err)
+				}
+				return
+			}
+			g.sessionsWG.Add(1)
+			defer func() {
+				g.activeCount.Add(-1)
+				g.sessionsWG.Done()
+			}()
+			next(sess)
+		}
+	}
+}
+
+func (g *Gateway) panicRecoveryMiddleware() wish.Middleware {
+	return func(next charmssh.Handler) charmssh.Handler {
+		return func(sess charmssh.Session) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					g.cfg.logger.Error("recovered panic in ssh session",
+						"remote", sess.RemoteAddr(),
+						"panic", rec,
+						"stack", string(debug.Stack()),
+					)
+					wish.Errorln(sess, "終端機發生非預期錯誤，連線已安全中斷。")
+					if err := sess.Exit(1); err != nil {
+						g.cfg.logger.Debug("ssh panic exit failed", "remote", sess.RemoteAddr(), "err", err)
+					}
+				}
+			}()
+			next(sess)
+		}
+	}
+}
