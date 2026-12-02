@@ -233,12 +233,13 @@ func renderPlayerList(c *Canvas, state TableRenderState) {
 func renderActionBar(c *Canvas, state TableRenderState) (cursorX, cursorY int) {
 	labels := [5]string{"無", "吃", "碰", "杠", "胡"}
 	act := state.ActionOptions
-	avail := [5]bool{act.Active, act.CanChow, act.CanPong, act.CanKong, act.CanWin}
+	active := act.Active && state.Overlay == OverlayNone
+	avail := [5]bool{active, active && act.CanChow, active && act.CanPong, active && act.CanKong, active && act.CanWin}
 
 	for i := range 5 {
 		col := 60 + 3*i
 		numStyle := CellStyle{}
-		if state.InputMode == InputModeAction && act.Selected == i {
+		if active && state.InputMode == InputModeAction && act.Selected == i {
 			numStyle = CellStyle{Reverse: true, Bold: true}
 		}
 		c.SetRune(13, col, rune('0'+i), numStyle)

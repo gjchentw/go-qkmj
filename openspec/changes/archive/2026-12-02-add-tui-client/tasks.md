@@ -19,6 +19,7 @@
 
 - [x] 4.1 以 TDD 在 `internal/tui/e2e_test.go` 建立真實 `Lobby` + `Table` + Heuristic AI 端對端對局測試（登入 → 開桌 → 召喚 3 AI → 完整打到流局／胡牌結算與按 Enter 進下一局），並在 `cmd/qkmj/main.go` 與 `cmd/qkmj/main_test.go` 實作 `--local-tui` 本機試玩模式（未設 `GEMINI_API_KEY` 自動掛載 Heuristic AI、退出依序關閉 `Lobby` → `Store`）；驗證 `go test -race -count=1 ./...` 通過
 - [x] 4.2 執行完整預封存品質閘門（`make check`、`make coverage-check` `>= 90.0%`、`GOWORK=off make check`、`GOWORK=off make coverage-check`、`openspec validate add-tui-client`）與 5-axes 審查（Correctness / Readability / Architecture / Security / Performance），修畢所有阻斷項目後回報
+- [x] 4.3 以 TDD 修正宣告視窗結束與局末疊加層之殘留反白（狀態機 `clearActionPrompts` 歸位 `InputModeAction`/`InputModeChow` 與 `savedGameMode` 至 `InputModePlay` 且不搶 `InputModeTalk`/`InputModePrompt`、`TileDrawnPublicEvent` 清除過期宣告提示；渲染層 `renderActionBar` 與 `renderSelfSeat` 守衛 `act.Active` 與 `Overlay == OverlayNone`），補齊單元測試並重跑雙模式 `make check`、`make coverage-check` 與實機截圖驗證
 
 ## Workflow follow-up
 

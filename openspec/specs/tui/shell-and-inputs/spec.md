@@ -1,10 +1,10 @@
-# Spec Delta
+# tui/shell-and-inputs Specification
 
 ## Purpose
 
 定義 `internal/tui` 基於 `bubbletea/v2` 之單一會話狀態機（連線／登入問答／大廳／等桌／打牌）、五種單一焦點輸入模式與鍵盤操作契約、95p3+ 擴充宣告按鍵流、字素感知中文輸入列與歷史紀錄、非凍結事件與提醒機制，以及 `cmd/qkmj --local-tui` 本機試玩整合。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 單一會話頂層狀態機與非凍結登入問答流程
 `internal/tui` SHALL 以 `bubbletea/v2` `Model` 實作單一會話狀態機，僅透過強型別 `lobby`／`table`／`rules` 介面互動（MUST NOT 匯入 `internal/store` 或 `internal/bot`），涵蓋 `WaitName`、`WaitPassword`、`WaitNewUser`、`WaitNewPassword`、`WaitConfirmPassword`、`WaitKillDup`、`Lobby`、`AtTable` 與 `Playing`。登入與 `/passwd` 問答皆於列 23 欄 11 進行，密碼以 `*` 遮蔽，連錯 3 次結束會話，且問答與「按 Enter 繼續」期間 MUST 持續非同步接收大廳／牌桌事件與計時更新、絕不凍結。
@@ -22,6 +22,13 @@
 #### Scenario: 對話模式中出現可碰提示絕不搶焦點
 - **WHEN** 玩家正在打牌畫面 `ModeTalk` 輸入「等等」，此時對家打出可碰之牌
 - **THEN** 輸入列仍保留「等等」且游標停於輸入列，右側動作列反白「無」與「碰」；玩家按 TAB 後立即進入 `ModeAction` 且原本選項完整保留
+
+### Requirement: 宣告視窗結束自動歸位與焦點清理
+當他家完成吃／碰／槓宣告、牌局胡牌／流局結算、牌局中止或他家進入摸牌導致現有宣告視窗關閉時，系統 MUST 清除所有宣告與子選擇狀態，並將殘留之 `ModeAction`/`ModeChow`（含 `TAB` 記憶模式）歸位回 `ModePlay`，同時絕不搶奪使用中的 `ModeTalk` 或 `ModePrompt` 焦點。
+
+#### Scenario: 他家搶先副露或胡牌時自動歸位且不殘留動作列焦點
+- **WHEN** 玩家正處於 `ModeAction`（或已於 `ModeTalk` 打字且記憶模式為 `ModeAction`）等待決定是否吃牌，此時他家優先碰牌或直接胡牌結算
+- **THEN** 系統立即清除宣告提示並將動作焦點與 `TAB` 記憶模式歸位至 `ModePlay`（若原為 `ModeTalk` 則持續保留輸入列焦點與文字），畫面動作列不殘留任何反白
 
 ### Requirement: 完整純鍵盤打牌、95p3+ 擴充宣告與雙重游標指示
 系統 SHALL 支援全部經典純鍵盤操作並以「反白高亮＋硬體游標」雙重標示目前選中項：

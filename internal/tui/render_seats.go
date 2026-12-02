@@ -123,7 +123,7 @@ func renderSelfSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 		hand = hand[:16]
 		n = 16
 	}
-	showHighlight := state.InputMode == InputModePlay && state.PlaySub == PlaySubWaitThrow
+	showHighlight := state.Overlay == OverlayNone && state.InputMode == InputModePlay && state.PlaySub == PlaySubWaitThrow
 	totalSelectable := n
 	if hasExtra {
 		totalSelectable++
@@ -136,32 +136,50 @@ func renderSelfSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 	cursorX, cursorY = 45, 15
 	for i, tile := range hand {
 		col := 12 + 2*(16-n+i)
-		letter := rune('A' + i)
 		lblStyle := CellStyle{}
 		if showHighlight && i == selIdx {
 			lblStyle = CellStyle{Reverse: true, Bold: true}
 			cursorX = col
 		}
-		c.SetRune(15, col, letter, lblStyle)
+		c.SetRune(15, col, rune('A'+i), lblStyle)
 		drawVerticalTile(c, 16, col, tile, state.Palette.TileStyle(tile))
 	}
 
-	switch {
-	case state.PlaySub == PlaySubWaitDraw:
-		c.SetRune(16, 45, '摸', CellStyle{Reverse: true, Bold: true})
-		c.SetRune(17, 45, '牌', CellStyle{Reverse: true, Bold: true})
-		cursorX = 45
-	case hasExtra:
-		letter := rune('A' + n)
-		lblStyle := CellStyle{}
-		if showHighlight && selIdx == n {
-			lblStyle = CellStyle{Reverse: true, Bold: true}
-			cursorX = 45
-		}
-		c.SetRune(15, 45, letter, lblStyle)
-		drawVerticalTile(c, 16, 45, extra, state.Palette.TileStyle(extra))
+	if extraCursorX, ok := renderSelfExtraSlot(c, state, n, selIdx, extra, hasExtra, showHighlight); ok {
+		cursorX = extraCursorX
 	}
 	return cursorX, cursorY
+}
+
+func renderSelfExtraSlot(
+	c *Canvas,
+	state TableRenderState,
+	handLen, selIdx int,
+	extra rules.Tile,
+	hasExtra, showHighlight bool,
+) (int, bool) {
+	if state.Overlay == OverlayNone && state.PlaySub == PlaySubWaitDraw {
+		c.SetRune(16, 45, '摸', CellStyle{Reverse: true, Bold: true})
+		c.SetRune(17, 45, '牌', CellStyle{Reverse: true, Bold: true})
+		return 45, true
+	}
+	if !hasExtra {
+		return 0, false
+	}
+	lblStyle := CellStyle{}
+	moved := false
+	if showHighlight && selIdx == handLen {
+		lblStyle = CellStyle{Reverse: true, Bold: true}
+		moved = true
+	}
+	const handLetters = "ABCDEFGHIJKLMNOPQ"
+	letter := rune('Q')
+	if handLen >= 0 && handLen < len(handLetters) {
+		letter = rune(handLetters[handLen])
+	}
+	c.SetRune(15, 45, letter, lblStyle)
+	drawVerticalTile(c, 16, 45, extra, state.Palette.TileStyle(extra))
+	return 45, moved
 }
 
 func renderSelfMeld(c *Canvas, k int, m rules.PublicMeld, gs GlyphSet, pal Palette) {

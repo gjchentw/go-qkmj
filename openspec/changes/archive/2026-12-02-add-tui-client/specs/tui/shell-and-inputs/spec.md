@@ -1,0 +1,55 @@
+# Spec Delta
+
+## Purpose
+
+定義 `internal/tui` 基於 `bubbletea/v2` 之單一會話狀態機（連線／登入問答／大廳／等桌／打牌）、五種單一焦點輸入模式與鍵盤操作契約、95p3+ 擴充宣告按鍵流、字素感知中文輸入列與歷史紀錄、非凍結事件與提醒機制，以及 `cmd/qkmj --local-tui` 本機試玩整合。
+
+## ADDED Requirements
+
+### Requirement: 單一會話頂層狀態機與非凍結登入問答流程
+`internal/tui` SHALL 以 `bubbletea/v2` `Model` 實作單一會話狀態機，僅透過強型別 `lobby`／`table`／`rules` 介面互動（MUST NOT 匯入 `internal/store` 或 `internal/bot`），涵蓋 `WaitName`、`WaitPassword`、`WaitNewUser`、`WaitNewPassword`、`WaitConfirmPassword`、`WaitKillDup`、`Lobby`、`AtTable` 與 `Playing`。登入與 `/passwd` 問答皆於列 23 欄 11 進行，密碼以 `*` 遮蔽，連錯 3 次結束會話，且問答與「按 Enter 繼續」期間 MUST 持續非同步接收大廳／牌桌事件與計時更新、絕不凍結。
+
+#### Scenario: 完整登入、重複登入踢除與 /passwd 遮蔽輸入
+- **WHEN** 玩家輸入已存在且在線上的帳號名稱與正確密碼，於 `WaitKillDup` 回答 `y`，登入後執行 `/passwd`
+- **THEN** 密碼輸入全程以 `*` 遮蔽，回答 `y` 後以 `forceKickDuplicate=true` 完成登入並載入個人偏好與大廳畫面；`/passwd` 依序完成舊密碼與新密碼驗證且不凍結大廳事件
+
+### Requirement: 五種單一焦點輸入模式、TAB 記憶與打字不搶焦點
+打牌畫面 SHALL 嚴格維持五種單一焦點輸入模式（同一時間僅一種接收按鍵）：`ModeTalk`（對話與指令）、`ModePlay`（摸牌與選牌出牌）、`ModeAction`（宣告動作選擇）、`ModeChow`（吃法／多槓／立直棄牌子選擇）、`ModePrompt`（問答與按 Enter 繼續）。
+- **TAB 切換**：僅於打牌畫面生效，在 `ModeTalk` 與目前遊戲模式（`ModePlay`/`ModeAction`/`ModeChow`）之間切換並記憶切換前的遊戲模式；大廳與等桌狀態僅有 `ModeTalk`，TAB 無作用。
+- **打字不搶焦點**：玩家處於 `ModeTalk` 時，若新局開始、輪到摸牌或收到可宣告提示，系統 MUST 維持在 `ModeTalk`（保留輸入列內容與游標），同時更新畫面反白提示、發出提醒並把記憶模式更新為對應遊戲模式，待玩家按 TAB 才切回操作。
+- **預設關閉滑鼠攔截**：`tea.View` 預設不啟用終端滑鼠事件攔截，確保使用者在各終端可正常選字複製。
+
+#### Scenario: 對話模式中出現可碰提示絕不搶焦點
+- **WHEN** 玩家正在打牌畫面 `ModeTalk` 輸入「等等」，此時對家打出可碰之牌
+- **THEN** 輸入列仍保留「等等」且游標停於輸入列，右側動作列反白「無」與「碰」；玩家按 TAB 後立即進入 `ModeAction` 且原本選項完整保留
+
+### Requirement: 宣告視窗結束自動歸位與焦點清理
+當他家完成吃／碰／槓宣告、牌局胡牌／流局結算、牌局中止或他家進入摸牌導致現有宣告視窗關閉時，系統 MUST 清除所有宣告與子選擇狀態，並將殘留之 `ModeAction`/`ModeChow`（含 `TAB` 記憶模式）歸位回 `ModePlay`，同時絕不搶奪使用中的 `ModeTalk` 或 `ModePrompt` 焦點。
+
+#### Scenario: 他家搶先副露或胡牌時自動歸位且不殘留動作列焦點
+- **WHEN** 玩家正處於 `ModeAction`（或已於 `ModeTalk` 打字且記憶模式為 `ModeAction`）等待決定是否吃牌，此時他家優先碰牌或直接胡牌結算
+- **THEN** 系統立即清除宣告提示並將動作焦點與 `TAB` 記憶模式歸位至 `ModePlay`（若原為 `ModeTalk` 則持續保留輸入列焦點與文字），畫面動作列不殘留任何反白
+
+### Requirement: 完整純鍵盤打牌、95p3+ 擴充宣告與雙重游標指示
+系統 SHALL 支援全部經典純鍵盤操作並以「反白高亮＋硬體游標」雙重標示目前選中項：
+- **摸牌與出牌（`ModePlay`）**：`WaitDraw` 按 `Enter`/`Space` 摸牌；`WaitThrow` 預設選中新牌 `(15, 45)`，以 `←`/`→`/`,`/`.` 循環移動、`Enter`/`Space` 出牌或按大小寫代號 `a`–`q`／`A`–`Q` 立即出牌。
+- **動作與子選擇（`ModeAction`／`ModeChow`）**：`0`–`4` 選無／吃／碰／杠／胡（自摸擴充以 `5` 聽、`6` 九），亦可用左右鍵＋`Enter`/`Space`；多組吃法、多組暗槓／加槓或多張立直棄牌於列 15–17 子框以數字或左右鍵（不循環）選取，單一組合則直接送出。
+- **局間 Enter 節奏**：胡牌依 `WaitKeyWin` → `Enter` → `WaitKeySettle` → `Enter` 送出 `ActionReadyNextHand`；流局按 `Enter` 送出；等待期間忽略非 Enter 鍵。
+
+#### Scenario: 代號大小寫出牌、多組吃法選擇與胡牌兩段 Enter 節奏
+- **WHEN** 玩家於出牌階段按 `Shift+C` 出牌，隨後在兩種吃法（`234`、`345`）時按 `3` 選吃，最後於胡牌畫面按 `Space` 再連按兩次 `Enter`
+- **THEN** `Shift+C` 立即送出第 3 張手牌的 `ActionDiscard`；按 `3` 立即送出 `345` 的 `ActionChooseChow`；胡牌畫面按 `Space` 無效，第一次 `Enter` 切至金額統計，第二次 `Enter` 送出 `ActionReadyNextHand`
+
+### Requirement: 字素感知輸入列編輯、輸入歷史、功能鍵與全域按鍵
+在 `ModeTalk` 中，輸入列 SHALL 以字素／rune 為單位編輯並依顯示寬度限制長度（大廳 63 欄、打牌 43 欄），支援游標處插入中英文、`←`/`→` 移動、`Backspace`/`Ctrl-H`、`Ctrl-D`、`Ctrl-A`、`Ctrl-E`、`Ctrl-U` 與 `Enter` 送出（以 `/` 開頭或一般文字皆透過 `Lobby.ExecuteLine` 交由後端處理），MUST NOT 切斷多位元組 UTF-8 中文字。系統 SHALL 保存至少 50 筆輸入歷史（`↑`/`Ctrl-P` 往前、`↓`/`Ctrl-N` 往後），並支援個人偏好之 `F1`–`F4` 功能鍵快捷執行指令。任意狀態下皆 SHALL 支援 `Ctrl-L` 完整重繪與 `Ctrl-C` 乾淨呼叫 `Lobby.Disconnect` 後退出。
+
+#### Scenario: 中文輸入編輯不切半字與輸入歷史瀏覽
+- **WHEN** 玩家於輸入列輸入「碰碰胡」後按 `Backspace` 送出「碰碰」，再輸入 `/free` 送出，接著按 `↑`
+- **THEN** 「碰碰胡」刪除後成為完整「碰碰」（無亂碼），按 `↑` 後輸入列載入 `/free` 且游標位於行尾
+
+### Requirement: cmd/qkmj --local-tui 本機試玩入口
+`cmd/qkmj` SHALL 支援 `--local-tui` 命令列旗標：啟動本機 SQLite 儲存層、`Lobby` Actor 與 AI 池（已設定 `GEMINI_API_KEY` 時使用 Google AI，未設定時自動掛載使用內建 `bot.NewHeuristicPolicy()` 之 `bot.Pool`，讓本機開桌後可直接 `/ai` 召喚 3 位 AI 完整開打），於標準終端執行 `internal/tui` 程式，並於退出時依序完成 `Lobby.Close()` 與 `Store.Close()` 優雅關機。
+
+#### Scenario: 未設 GEMINI_API_KEY 時以 --local-tui 啟動仍可呼叫 /ai 開打
+- **WHEN** 開發者未設定 `GEMINI_API_KEY`，以 `--local-tui --store-dsn=:memory:` 建構本機 TUI 執行環境並開桌呼叫 `/ai`
+- **THEN** 系統掛載內建 Heuristic AI `bot.Pool`，`/ai` 成功召喚 `QKMJ0`–`QKMJ9` 入座，且不洩漏任何 goroutine

@@ -834,6 +834,7 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 		}
 	case rules.TileDrawnPublicEvent:
 		m.lastDiscard = nil
+		m.clearActionPrompts()
 	case rules.DiscardedEvent:
 		m.lastDiscard = &LastDiscardDisplay{Seat: e.Seat, Tile: e.Tile}
 		if e.Seat == m.viewerSeat {
@@ -882,6 +883,12 @@ func (m *Model) clearActionPrompts() {
 	m.pendingSelf = nil
 	m.pendingClaim = nil
 	m.subChoice = nil
+	if m.inputMode == InputModeAction || m.inputMode == InputModeChow {
+		m.inputMode = InputModePlay
+	}
+	if m.savedGameMode == InputModeAction || m.savedGameMode == InputModeChow {
+		m.savedGameMode = InputModePlay
+	}
 }
 
 func (m *Model) activateSelfDeclarePrompt(e rules.SelfDeclarePromptEvent) {

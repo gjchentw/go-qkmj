@@ -97,6 +97,9 @@ internal/tui/
 3. **最近出牌提示（有最新公開出牌且尚未被下一位摸牌或自己宣告清除）**：
    - 顯示 `<玩|下|對|上>家打（<橫式牌面>）`。
 4. **空白**：無上述任一狀態時留白。
+5. **雙層防禦不變量（避免殘留反白與死焦點）**：
+   - **狀態機層**：`clearActionPrompts()` 於清除 `actionOpts`/`pendingSelf`/`pendingClaim`/`subChoice` 時，若目前焦點或 `TAB` 記憶模式停在 `InputModeAction`/`InputModeChow`，立即歸位為 `InputModePlay`（絕不改動使用中的 `InputModeTalk` 或 `InputModePrompt`）；於 `MeldDeclaredEvent`、`HandSettledEvent`、`MatchAbortedEvent` 與 `TileDrawnPublicEvent` 皆統一走此歸位路徑。
+   - **渲染層**：`renderActionBar` 與 `renderSelfSeat` 皆額外以 `state.Overlay == OverlayNone`（以及 `act.Active`）作為渲染守衛，使局末胡牌／金額統計／流局疊加層永遠不出現動作列數字或手牌選取殘留反白。
 
 ### 3. 非同步事件串流與生命週期（零阻塞、零洩漏）
 

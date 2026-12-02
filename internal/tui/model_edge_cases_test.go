@@ -691,3 +691,100 @@ func TestModel_TableEventsPromptsSubChoicesAndAllSeatMelds(t *testing.T) {
 	}
 	m.Update(tableEventMsg{tableID: "", closed: true})
 }
+
+func TestModel_ActionWindowCloseResetsFocusWithoutStealingTalk(t *testing.T) {
+	t.Parallel()
+
+	claim := rules.ClaimPromptEvent{
+		Seat:    rules.Seat1,
+		Options: []rules.ClaimKind{rules.ClaimChow, rules.ClaimPong},
+		ChowOptions: []rules.ChowOption{
+			{Tiles: [3]rules.Tile{rules.Wan2, rules.Wan3, rules.Wan4}},
+			{Tiles: [3]rules.Tile{rules.Wan3, rules.Wan4, rules.Wan5}},
+		},
+	}
+
+	closingEvents := []struct {
+		name string
+		ev   rules.Event
+	}{
+		{"opponent meld", rules.MeldDeclaredEvent{Seat: rules.Seat2, Meld: rules.PublicMeld{Kind: rules.MeldPong}}},
+		{"hand settled", rules.HandSettledEvent{Reason: rules.HandEndExhausted}},
+		{"match aborted", rules.MatchAbortedEvent{}},
+		{"opponent public draw", rules.TileDrawnPublicEvent{Seat: rules.Seat2}},
+	}
+
+	for _, tc := range closingEvents {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := NewModel(newStubLobbyClient())
+			if err != nil {
+				t.Fatalf("NewModel: %v", err)
+			}
+			m.phase = PhasePlaying
+			m.viewerSeat = rules.Seat1
+			m.tableID = "t1"
+			m.inputMode = InputModePlay
+
+			// Activate claim prompt -> enters InputModeAction.
+			m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: claim}})
+			if m.InputMode() != InputModeAction || !m.actionOpts.Active {
+				t.Fatalf("expected InputModeAction active, got mode=%v active=%v", m.InputMode(), m.actionOpts.Active)
+			}
+
+			// Window closes due to another player's action/settlement/draw.
+			m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: tc.ev}})
+			if m.InputMode() != InputModePlay {
+				t.Fatalf("%s: InputMode = %v, want InputModePlay", tc.name, m.InputMode())
+			}
+			if m.savedGameMode != InputModePlay {
+				t.Fatalf("%s: savedGameMode = %v, want InputModePlay", tc.name, m.savedGameMode)
+			}
+			if m.actionOpts.Active {
+				t.Fatalf("%s: actionOpts.Active should be false", tc.name)
+			}
+			canvas, _, _ := m.RenderCanvas()
+			for i := range 5 {
+				if canvas.CellAt(13, 60+3*i).Style.Reverse {
+					t.Fatalf("%s: lingering reverse highlight on action bar digit %d", tc.name, i)
+				}
+			}
+		})
+	}
+
+	// While typing in ModeTalk, closing the claim window MUST NOT steal ModeTalk focus,
+	// yet MUST reset savedGameMode so TAB returns to InputModePlay (not dead InputModeAction).
+	m, err := NewModel(newStubLobbyClient())
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	m.phase = PhasePlaying
+	m.viewerSeat = rules.Seat1
+	m.tableID = "t1"
+	m.inputMode = InputModeTalk
+	m.talkEditor.SetValue("等等")
+
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: claim}})
+	if m.InputMode() != InputModeTalk || m.savedGameMode != InputModeAction {
+		t.Fatalf("expected ModeTalk preserved with savedGameMode=Action, got (%v, %v)", m.InputMode(), m.savedGameMode)
+	}
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.MeldDeclaredEvent{Seat: rules.Seat2, Meld: rules.PublicMeld{Kind: rules.MeldPong}}}})
+	if m.InputMode() != InputModeTalk || m.talkEditor.Value() != "等等" {
+		t.Fatalf("ModeTalk stolen or draft lost: mode=%v draft=%q", m.InputMode(), m.talkEditor.Value())
+	}
+	if m.savedGameMode != InputModePlay {
+		t.Fatalf("savedGameMode = %v, want InputModePlay after opponent meld", m.savedGameMode)
+	}
+	m.Update(keyCode(tea.KeyTab))
+	if m.InputMode() != InputModePlay {
+		t.Fatalf("TAB after opponent meld should enter InputModePlay, got %v", m.InputMode())
+	}
+
+	// While in /passwd (InputModePrompt), closing the claim window MUST NOT steal ModePrompt.
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: claim}})
+	m.startPasswdPrompt()
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.HandSettledEvent{Reason: rules.HandEndExhausted}}})
+	if m.InputMode() != InputModePrompt || m.savedGameMode != InputModePlay {
+		t.Fatalf("ModePrompt stolen or savedGameMode stale: mode=%v saved=%v", m.InputMode(), m.savedGameMode)
+	}
+}

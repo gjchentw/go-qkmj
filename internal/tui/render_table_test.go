@@ -283,3 +283,59 @@ func TestRenderTableCanvas_WinSettleDrawOverlays(t *testing.T) {
 		t.Fatalf("draw overlay row 8 = %q", drawCanvas.PlainRow(8, FrameCols))
 	}
 }
+
+func TestRenderTableCanvas_NoLingeringHighlightsWhenInactiveOrSettled(t *testing.T) {
+	t.Parallel()
+
+	// Case 1: Inactive action bar must never highlight digit '0' even if InputMode is InputModeAction.
+	state := sampleTableRenderState()
+	state.InputMode = InputModeAction
+	state.ActionOptions = ActionBarState{Active: false, Selected: 0}
+	state.Overlay = OverlayNone
+	canvas, _, _ := RenderTableCanvas(state)
+	for i := range 5 {
+		col := 60 + 3*i
+		if canvas.CellAt(13, col).Style.Reverse {
+			t.Fatalf("inactive action bar digit %d unexpectedly reverse-highlighted", i)
+		}
+		if canvas.CellAt(14, col).Style.Reverse {
+			t.Fatalf("inactive action bar label %d unexpectedly reverse-highlighted", i)
+		}
+	}
+
+	// Case 2: Settlement overlays suppress action bar, self-hand selection, and WaitDraw badge highlights.
+	for _, overlay := range []OverlayKind{OverlayWin, OverlaySettle, OverlayDraw} {
+		ovState := sampleTableRenderState()
+		ovState.Overlay = overlay
+		ovState.InputMode = InputModeAction
+		ovState.ActionOptions = ActionBarState{Active: true, CanPong: true, CanWin: true, Selected: 0}
+		ovState.PlaySub = PlaySubWaitThrow
+		ovState.SelectedTileIdx = 16
+		ovCanvas, _, _ := RenderTableCanvas(ovState)
+		for i := range 5 {
+			col := 60 + 3*i
+			if ovCanvas.CellAt(13, col).Style.Reverse || ovCanvas.CellAt(14, col).Style.Reverse {
+				t.Fatalf("overlay %v unexpectedly reverse-highlighted action bar col %d", overlay, col)
+			}
+		}
+
+		playState := sampleTableRenderState()
+		playState.Overlay = overlay
+		playState.InputMode = InputModePlay
+		playState.PlaySub = PlaySubWaitThrow
+		playState.SelectedTileIdx = 16
+		playCanvas, _, _ := RenderTableCanvas(playState)
+		if playCanvas.CellAt(15, 45).Style.Reverse {
+			t.Fatalf("overlay %v unexpectedly reverse-highlighted self-hand letter Q", overlay)
+		}
+
+		drawState := sampleTableRenderState()
+		drawState.Overlay = overlay
+		drawState.InputMode = InputModePlay
+		drawState.PlaySub = PlaySubWaitDraw
+		drawCanvas, _, _ := RenderTableCanvas(drawState)
+		if drawCanvas.CellAt(16, 45).Rune == '摸' || drawCanvas.CellAt(16, 45).Style.Reverse {
+			t.Fatalf("overlay %v unexpectedly rendered 摸牌 badge", overlay)
+		}
+	}
+}
