@@ -9,11 +9,18 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+)
+
+var (
+	scriptAssetRe        = regexp.MustCompile(`<script[^>]+src="(/dist/assets/[^"]+\.js)"`)
+	requestModeDefRe     = regexp.MustCompile(`\brequestMode\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*\)\{`)
+	esbuildDroppedDeclRe = regexp.MustCompile(`void 0\|\|\([A-Za-z_$][\w$]*=\{\}\)`)
 )
 
 func insecureHTTPSClient() *http.Client {
@@ -319,5 +326,92 @@ func TestBuildOriginChecker_EdgeCases(t *testing.T) {
 				t.Fatalf("check(host=%q, origin=%q) = %v, want %v", tc.host, tc.origin, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGateway_ServedFrontendBundleHasNoRequestModeBug(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	gw, err := NewGateway(
+		&stubLobbyClient{nodeName: "bundle-check"},
+		WithAddr("127.0.0.1:0"),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	if err := gw.Start(ctx); err != nil {
+		t.Fatalf("gw.Start: %v", err)
+	}
+
+	httpClient := insecureHTTPSClient()
+	t.Cleanup(func() {
+		httpClient.CloseIdleConnections()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := gw.Shutdown(shutdownCtx); err != nil {
+			t.Errorf("gw.Shutdown: %v", err)
+		}
+	})
+	baseURL := "https://" + gw.Addr()
+
+	reqRoot, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest(/): %v", err)
+	}
+	respRoot, err := httpClient.Do(reqRoot)
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	rootBody, err := io.ReadAll(respRoot.Body)
+	_ = respRoot.Body.Close()
+	if err != nil {
+		t.Fatalf("read / body: %v", err)
+	}
+	if respRoot.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", respRoot.StatusCode)
+	}
+
+	matches := scriptAssetRe.FindAllStringSubmatch(string(rootBody), -1)
+	if len(matches) == 0 {
+		t.Fatalf("GET / HTML missing /dist/assets/*.js script tag")
+	}
+
+	foundRequestMode := false
+	for _, m := range matches {
+		assetPath := m[1]
+		reqJS, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+assetPath, http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest(%s): %v", assetPath, err)
+		}
+		respJS, err := httpClient.Do(reqJS)
+		if err != nil {
+			t.Fatalf("GET %s: %v", assetPath, err)
+		}
+		jsBytes, err := io.ReadAll(respJS.Body)
+		_ = respJS.Body.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", assetPath, err)
+		}
+		if respJS.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", assetPath, respJS.StatusCode)
+		}
+
+		js := string(jsBytes)
+		if esbuildDroppedDeclRe.MatchString(js) {
+			t.Fatalf("served bundle %s contains dropped-declaration logical assignment bug (evanw/esbuild#4508)", assetPath)
+		}
+		if loc := requestModeDefRe.FindStringIndex(js); loc != nil {
+			foundRequestMode = true
+			snippet := js[loc[0]:min(len(js), loc[0]+400)]
+			if esbuildDroppedDeclRe.MatchString(snippet) {
+				t.Fatalf("requestMode in %s assigns to undeclared variable: %s", assetPath, snippet)
+			}
+		}
+	}
+
+	if !foundRequestMode {
+		t.Fatal("served frontend JS bundles missing xterm InputHandler.requestMode definition")
 	}
 }

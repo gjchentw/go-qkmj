@@ -132,6 +132,48 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	}
 }
 
+// onlcrWriter normalizes bare LF ('\n') bytes into CRLF ("\r\n") without doubling existing CRLF,
+// matching POSIX PTY ONLCR semantics (and charm.land/ssh.NewPtyWriter) required by bubbletea/v2
+// when tea.WithInput is an in-process pipe rather than an OS TTY.
+type onlcrWriter struct {
+	mu     sync.Mutex
+	w      io.Writer
+	prevCR bool
+}
+
+func newONLCRWriter(w io.Writer) *onlcrWriter {
+	return &onlcrWriter{w: w}
+}
+
+func (w *onlcrWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if !bytes.Contains(p, []byte{'\n'}) {
+		w.prevCR = p[len(p)-1] == '\r'
+		return w.w.Write(p)
+	}
+
+	buf := make([]byte, 0, len(p)+bytes.Count(p, []byte{'\n'}))
+	prevCR := w.prevCR
+	for _, b := range p {
+		if b == '\n' && !prevCR {
+			buf = append(buf, '\r')
+		}
+		buf = append(buf, b)
+		prevCR = b == '\r'
+	}
+	w.prevCR = prevCR
+
+	if _, err := w.w.Write(buf); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 // TeaTerminal implements kittyd.Terminal by driving an in-process bubbletea/v2 Program over
 // bounded channels and an io.Pipe without spawning any OS subprocess.
 type TeaTerminal struct {
@@ -222,7 +264,7 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 	t.prog = tea.NewProgram(
 		model,
 		tea.WithInput(inR),
-		tea.WithOutput(outW),
+		tea.WithOutput(newONLCRWriter(outW)),
 		tea.WithContext(sessCtx),
 		tea.WithColorProfile(colorprofile.TrueColor),
 		tea.WithWindowSize(tui.ScreenCols, tui.ScreenRows),

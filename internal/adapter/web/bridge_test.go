@@ -213,6 +213,12 @@ func TestTeaTerminal_RenderResizeInputAndCoordinatedClose(t *testing.T) {
 		if !strings.Contains(out, "jade-dragon") {
 			t.Fatalf("initial web TUI render missing node name: %q", out)
 		}
+		for i := range len(out) {
+			if out[i] == '\n' && (i == 0 || out[i-1] != '\r') {
+				t.Fatalf("TeaTerminal output contains bare LF at offset %d without ONLCR normalization: %q",
+					i, out[max(0, i-20):min(len(out), i+20)])
+			}
+		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("timed out waiting for initial web TUI render")
 	}
@@ -336,5 +342,72 @@ func TestTeaTerminal_PanicIsolationAndValidation(t *testing.T) {
 	case <-term.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("panicking TeaTerminal did not recover and exit")
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestONLCRWriter_NormalizesBareLFAndPreservesCRLF(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{
+			name:   "no newline passthrough",
+			chunks: []string{"hello world"},
+			want:   "hello world",
+		},
+		{
+			name:   "empty write is no-op",
+			chunks: []string{""},
+			want:   "",
+		},
+		{
+			name:   "bare LF normalized to CRLF",
+			chunks: []string{"\x1b[?7l\n\x1b[Kline2\n"},
+			want:   "\x1b[?7l\r\n\x1b[Kline2\r\n",
+		},
+		{
+			name:   "existing CRLF preserved without doubling",
+			chunks: []string{"\nfoo\r\nbar\nmore\rmore\r\r\r\nfoo\n\n"},
+			want:   "\r\nfoo\r\nbar\r\nmore\rmore\r\r\r\nfoo\r\n\r\n",
+		},
+		{
+			name:   "CR and LF split across chunks does not double CR",
+			chunks: []string{"hello\r", "\nworld\n", "\r", "\r\nend"},
+			want:   "hello\r\nworld\r\n\r\r\nend",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var dst bytes.Buffer
+			w := newONLCRWriter(&dst)
+			for _, chunk := range tc.chunks {
+				n, err := w.Write([]byte(chunk))
+				if err != nil {
+					t.Fatalf("Write(%q) unexpected err: %v", chunk, err)
+				}
+				if n != len(chunk) {
+					t.Fatalf("Write(%q) returned n=%d, want %d (io.Writer contract)", chunk, n, len(chunk))
+				}
+			}
+			if got := dst.String(); got != tc.want {
+				t.Fatalf("normalized output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Underlying writer errors propagate cleanly without claiming bytes written.
+	wantErr := errors.New("write failed")
+	fw := newONLCRWriter(failingWriter{err: wantErr})
+	if n, err := fw.Write([]byte("line\n")); !errors.Is(err, wantErr) || n != 0 {
+		t.Fatalf("Write on failing writer = (%d, %v), want (0, %v)", n, err, wantErr)
 	}
 }
