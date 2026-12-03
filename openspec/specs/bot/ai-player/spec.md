@@ -47,7 +47,7 @@ AI 機器人 SHALL 僅透過公開的 `table.Player` 事件串流、`table.Actio
 - **THEN** AI 立即經由快速路徑提交 `ActionDraw` 或 `ActionReady`，期間零次外部 HTTP 請求
 
 ### Requirement: 16 張本機特徵提示與對局期即時備援
-決策層 SHALL 以純 Go 計算台灣 16 張麻將之精確本機特徵（含向聽數、可見剩餘進張數與棄牌危險度），並預設於送往外部 Decision API 的選項說明中附上該高訊號提示（`IncludeHints` 預設開啟，且可透過建構選項關閉以供對照實驗）。對局進行中若外部 Decision API 發生速率限制（`429`）、逾時、網路錯誤、安全拒答、非法回應或信心值低於門檻，AI MUST 即時退回本機 16 張啟發式策略產出合法動作，確保牌局永不卡死。
+決策層 SHALL 以純 Go 計算台灣 16 張麻將之精確本機特徵（含向聽數、可見剩餘進張數與棄牌危險度），並預設於送往外部 Decision API 的選項說明中附上該高訊號提示（`IncludeHints` 預設開啟，可透過建構選項關閉以供對照實驗；鳴牌「過」選項統一以中性 `現狀向聽%d` 表示，不得包含誤導性「保持門清」字樣）。送往 Decision API 的 `Instructions` MUST 明定「向聽數最低 → 同向聽取有效進張較多 → 安全度僅破平手，且僅場上出現 `有他家已宣告立直` 警告時才允許為安全接受較高向聽」之優先順序，並依請求實際是否附帶中括號提示切換對應版本。對局進行中若外部 Decision API 遇 `429`、逾時、錯誤或低信心，AI MUST 即時退回本機 16 張啟發式策略產出合法動作，確保牌局永不卡死。
 
 #### Scenario: 預設啟用 IncludeHints 並在停用時省略提示
 - **WHEN** 決策引擎分別以預設設定（`IncludeHints: true`）與關閉設定（`IncludeHints: false`）組裝外部 Decision API 請求
@@ -57,8 +57,16 @@ AI 機器人 SHALL 僅透過公開的 `table.Player` 事件串流、`table.Actio
 - **WHEN** 對局進行中外部 Google Decisions API 回傳 HTTP `429`、逾時或無法解析之錯誤回應
 - **THEN** AI 立即改採本機 16 張啟發式策略選出合法動作並完成出牌，牌局順暢推進且不卡死或崩潰
 
+#### Scenario: 依是否附帶本機提示切換含明確優先順序之決策指示
+- **WHEN** `GoogleClient` 分別送出「啟用 `IncludeHints` 且選項含提示」與「停用 `IncludeHints`（或所有選項皆無提示）」的 Decision API 請求
+- **THEN** 有提示時使用含中括號提示指引、三段優先順序（向聽 → 有效進張 → 安全破平手）與 `有他家已宣告立直` 例外之英文指示；無提示時改用不提及中括號提示、但保留相同三段優先順序與立直例外之英文指示，且指示中引用之關鍵字面與本機提示輸出保持一致
+
+#### Scenario: 鳴牌過選項以中性現狀向聽提示且不含保持門清誤導文字
+- **WHEN** 系統以 `includeHints: true` 建立鳴牌決策請求（無論 `ClaimPromptEvent.Options` 是否顯式包含 `ClaimPass`，亦不論自身是否已有副露）
+- **THEN** `claim_pass` 候選選項的提示皆為 `現狀向聽<N>`，不包含「保持門清」字樣
+
 ### Requirement: 單一金鑰非同步牌桌幹話聊天
-AI 機器人 SHALL 共用同一把 `GEMINI_API_KEY` 呼叫 Google `generateContent`（預設模型 `gemini-4-hydrogen`，顯式設定 `thinkingConfig.thinkingLevel = "LOW"` 且保留足夠 `maxOutputTokens` 避免思考截斷），在獨立非同步背景流程中針對高情緒牌局事件與真人聊天生成正體中文台灣麻將短句幹話。聊天生成 MUST 絕不阻塞出牌決策，遇 `429`、逾時或錯誤時 MUST 靜默略過而不影響對局。
+AI 機器人 SHALL 共用同一把 `GEMINI_API_KEY` 呼叫 Google `generateContent`（預設模型 `gemini-4-hydrogen`，顯式設定 `thinkingConfig.thinkingLevel = "LOW"`、足夠 `maxOutputTokens` 與預設 `8s` 請求逾時），在獨立非同步背景流程中針對高情緒牌局事件與真人聊天生成正體中文台灣麻將短句幹話。聊天生成 MUST 絕不阻塞出牌決策，遇 `429`、逾時或錯誤時 MUST 靜默略過而不影響對局。
 
 #### Scenario: 聊天 API 延遲或失敗完全不阻塞出牌決策
 - **WHEN** 牌桌發生結算或真人搭話觸發幹話生成，同時聊天端點故意延遲數秒或回傳 HTTP `429`
@@ -67,6 +75,10 @@ AI 機器人 SHALL 共用同一把 `GEMINI_API_KEY` 呼叫 Google `generateConte
 #### Scenario: Hydrogen 4 請求強制帶入 LOW 思考層級與適當輸出上限
 - **WHEN** AI 呼叫預設 `gemini-4-hydrogen` 模型產生牌桌幹話
 - **THEN** 送出之 HTTP JSON 載荷於 `generationConfig.thinkingConfig.thinkingLevel` 顯式設定為 `"LOW"`（不傳送不支援之 `"MINIMAL"`），並於 `x-goog-api-key` 帶入與 Decision 共用之同一金鑰
+
+#### Scenario: 預設幹話 LLM 請求逾時為 8 秒且可由選項覆寫
+- **WHEN** 呼叫端未覆寫 `WithChatTimeout` 直接建構 `GoogleClient`
+- **THEN** 預設聊天請求逾時為 `8s`（`DefaultChatTimeout == 8 * time.Second`），且呼叫端仍可透過 `WithChatTimeout` 覆寫為任意正數時間長度
 
 ### Requirement: 多元友善情緒語氣與不洩牌規範
 AI 牌桌聊天 MUST 採用貼近真實台灣社交場合的自然友善語氣（`QKMJ0`–`QKMJ9` 各自具備純原創之台灣職業背景、個性、說話方式、語氣範例與話量傾向 `Talkativeness`，不含任何真實公眾人物、品牌或節目名稱，且嚴禁污辱、人身攻擊、髒話、歧視或惡意挑釁）。主動牌局與 AI 互接之內部觸發機率（`0 < prob < 1`）SHALL 依 `Talkativeness` 比例調節並鉗制於 `[0, 1]`，真人搭話與邊界機率（`0.0`／`1.0`）不受折減。提示詞 MUST 絕不包含自身暗手牌與聽牌明細，輸出 MUST 經單行化、字數上限裁切與不當詞過濾後才可送出。
@@ -106,8 +118,12 @@ AI 牌桌聊天提示詞 MUST NOT 包含真人玩家的原始帳號名稱（User
 - **THEN** 每次送往聊天模型之提示詞最多僅包含最新 1 則經 8 字靜默截斷之真人訊息，不會累積先前真人歷史訊息；且每名 AI 僅使用自身獨立之系統提示詞人設
 
 ### Requirement: 節點啟動組態與純 Go 分層邊界
-`cmd/qkmj` SHALL 支援透過環境變數與命令列旗標讀取 `GEMINI_API_KEY` 及選配之決策模型、聊天模型與 API Base URL；金鑰值 MUST NOT 輸出至日誌或健康檢查端點。`internal/bot` MUST 僅匯入 Go 標準函式庫、`internal/rules` 與 `internal/table`，MUST NOT 匯入 `internal/store` 或任何第三方 AI SDK／傳輸／TUI 框架，且 MUST NOT 使用 `init()` 或可變套件全域狀態。
+`cmd/qkmj` SHALL 支援透過環境變數與命令列旗標讀取 `GEMINI_API_KEY`、選配之決策模型、聊天模型、API Base URL 與 LLM 逾時（`QKMJ_GEMINI_CHAT_TIMEOUT`／`--gemini-chat-timeout` 預設 `8s`；`QKMJ_GEMINI_DECISION_TIMEOUT`／`--gemini-decision-timeout` 預設 `2s`），並於啟動期拒絕非正數或格式錯誤的逾時設定；金鑰值 MUST NOT 輸出至日誌或健康檢查端點。`internal/bot` MUST 僅匯入 Go 標準函式庫、`internal/rules` 與 `internal/table`，MUST NOT 匯入 `internal/store` 或任何第三方框架，且 MUST NOT 使用 `init()` 或可變全域狀態。
 
 #### Scenario: 啟動組態正確分辨已配置與未配置金鑰且不洩露機密
 - **WHEN** `cmd/qkmj` 分別於「未設 `GEMINI_API_KEY`」與「已設 `GEMINI_API_KEY`」兩種環境下啟動
-- **THEN** 未設金鑰時日誌清楚回報 AI 停用且正常提供服務；已設金鑰時日誌顯示已啟用之模型名稱但絕不印出金鑰明文
+- **THEN** 未設金鑰時日誌清楚回報 AI 停用且正常提供服務；已設金鑰時日誌顯示已啟用之模型名稱與生效逾時設定但絕不印出金鑰明文
+
+#### Scenario: 透過環境變數與命令列旗標設定 AI 逾時並拒絕無效值
+- **WHEN** 運維透過 `QKMJ_GEMINI_CHAT_TIMEOUT`／`--gemini-chat-timeout` 與 `QKMJ_GEMINI_DECISION_TIMEOUT`／`--gemini-decision-timeout` 覆寫合法正數時間長度，或傳入無效／非正數值（如 `0s`、`-1s`、`abc`）
+- **THEN** 合法正數值依「命令列旗標優先於環境變數、環境變數優先於預設值」規則生效並透傳至 `GoogleClient`；無效或非正數值於 `parseConfig` 階段立即回傳錯誤中止啟動

@@ -65,6 +65,105 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 	if cfg3.geminiAPIKey != "" {
 		t.Fatalf("expected empty default geminiAPIKey, got %q", cfg3.geminiAPIKey)
 	}
+	if cfg3.geminiChatTimeout != 8*time.Second || cfg3.geminiDecisionTimeout != 2*time.Second {
+		t.Fatalf("default AI timeouts = (chat:%v, decision:%v), want (8s, 2s)", cfg3.geminiChatTimeout, cfg3.geminiDecisionTimeout)
+	}
+}
+
+func TestParseConfig_GeminiTimeoutsAndInitAILogging(t *testing.T) {
+	t.Parallel()
+
+	t.Run("env overrides defaults and flags override env", func(t *testing.T) {
+		t.Parallel()
+		envMap := map[string]string{
+			"QKMJ_GEMINI_CHAT_TIMEOUT":     "12s",
+			"QKMJ_GEMINI_DECISION_TIMEOUT": "3500ms",
+		}
+		envFn := func(k string) string { return envMap[k] }
+
+		cfgEnv, err := parseConfig(nil, envFn)
+		if err != nil {
+			t.Fatalf("parseConfig(env): %v", err)
+		}
+		if cfgEnv.geminiChatTimeout != 12*time.Second || cfgEnv.geminiDecisionTimeout != 3500*time.Millisecond {
+			t.Fatalf("env AI timeouts = (chat:%v, decision:%v), want (12s, 3.5s)", cfgEnv.geminiChatTimeout, cfgEnv.geminiDecisionTimeout)
+		}
+
+		cfgFlag, err := parseConfig([]string{"--gemini-chat-timeout=15s", "--gemini-decision-timeout=4s"}, envFn)
+		if err != nil {
+			t.Fatalf("parseConfig(flags): %v", err)
+		}
+		if cfgFlag.geminiChatTimeout != 15*time.Second || cfgFlag.geminiDecisionTimeout != 4*time.Second {
+			t.Fatalf("flag AI timeouts = (chat:%v, decision:%v), want (15s, 4s)", cfgFlag.geminiChatTimeout, cfgFlag.geminiDecisionTimeout)
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		args []string
+		env  map[string]string
+	}{
+		{name: "invalid chat timeout env", env: map[string]string{"QKMJ_GEMINI_CHAT_TIMEOUT": "bad"}},
+		{name: "zero chat timeout env", env: map[string]string{"QKMJ_GEMINI_CHAT_TIMEOUT": "0s"}},
+		{name: "negative chat timeout env", env: map[string]string{"QKMJ_GEMINI_CHAT_TIMEOUT": "-2s"}},
+		{name: "invalid decision timeout env", env: map[string]string{"QKMJ_GEMINI_DECISION_TIMEOUT": "nope"}},
+		{name: "zero decision timeout env", env: map[string]string{"QKMJ_GEMINI_DECISION_TIMEOUT": "0s"}},
+		{name: "negative decision timeout env", env: map[string]string{"QKMJ_GEMINI_DECISION_TIMEOUT": "-1s"}},
+		{name: "zero chat timeout flag", args: []string{"--gemini-chat-timeout=0s"}},
+		{name: "negative chat timeout flag", args: []string{"--gemini-chat-timeout=-500ms"}},
+		{name: "zero decision timeout flag", args: []string{"--gemini-decision-timeout=0s"}},
+		{name: "negative decision timeout flag", args: []string{"--gemini-decision-timeout=-100ms"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			envFn := func(k string) string { return tc.env[k] }
+			if _, err := parseConfig(tc.args, envFn); err == nil {
+				t.Fatalf("parseConfig(%v, %v) succeeded, want validation error", tc.args, tc.env)
+			}
+		})
+	}
+
+	t.Run("initAI passes timeouts to factory and logs effective timeouts without leaking key", func(t *testing.T) {
+		t.Parallel()
+		st, err := store.OpenSQLite(t.Context(), ":memory:")
+		if err != nil {
+			t.Fatalf("OpenSQLite: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		const secretKey = "super-secret-gemini-key-xyz"
+		cfg, err := parseConfig(
+			[]string{"--gemini-chat-timeout=11s", "--gemini-decision-timeout=3s"},
+			func(k string) string {
+				if k == "GEMINI_API_KEY" {
+					return secretKey
+				}
+				return ""
+			},
+		)
+		if err != nil {
+			t.Fatalf("parseConfig: %v", err)
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		factory, enabled, err := initAI(t.Context(), cfg, st, 10, logger)
+		if err != nil {
+			t.Fatalf("initAI: %v", err)
+		}
+		if !enabled || factory == nil {
+			t.Fatalf("initAI enabled=%v factory=%v, want true and non-nil", enabled, factory)
+		}
+
+		logged := logBuf.String()
+		if strings.Contains(logged, secretKey) {
+			t.Fatalf("initAI log leaked GEMINI_API_KEY: %s", logged)
+		}
+		if !strings.Contains(logged, "chat_timeout=11s") || !strings.Contains(logged, "decision_timeout=3s") {
+			t.Fatalf("initAI log missing effective timeouts: %s", logged)
+		}
+	})
 }
 
 func TestBuildBotFactory_DisabledWithoutKeyAndEnabledWithKey(t *testing.T) {

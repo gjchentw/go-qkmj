@@ -71,25 +71,27 @@ func writeVersion(stdout io.Writer, info buildInfo) error {
 }
 
 type appConfig struct {
-	storeDriver         string
-	storeDSN            string
-	rqliteConsistency   string
-	nodeName            string
-	bootstrapAdmin      string
-	sshAddr             string
-	sshHostKeyPath      string
-	webAddr             string
-	webTLSCert          string
-	webTLSKey           string
-	webTLSHosts         []string
-	webAllowedOrigins   []string
-	healthAddr          string
-	geminiAPIKey        string
-	geminiDecisionModel string
-	geminiChatModel     string
-	geminiBaseURL       string
-	showVersion         bool
-	localTUI            bool
+	storeDriver           string
+	storeDSN              string
+	rqliteConsistency     string
+	nodeName              string
+	bootstrapAdmin        string
+	sshAddr               string
+	sshHostKeyPath        string
+	webAddr               string
+	webTLSCert            string
+	webTLSKey             string
+	webTLSHosts           []string
+	webAllowedOrigins     []string
+	healthAddr            string
+	geminiAPIKey          string
+	geminiDecisionModel   string
+	geminiChatModel       string
+	geminiBaseURL         string
+	geminiDecisionTimeout time.Duration
+	geminiChatTimeout     time.Duration
+	showVersion           bool
+	localTUI              bool
 }
 
 func main() {
@@ -106,6 +108,21 @@ func mainExit() int {
 		return 1
 	}
 	return 0
+}
+
+func parseDurationEnv(name, raw string, fallback time.Duration) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s %q: %w", name, trimmed, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("%s %v must be positive", name, d)
+	}
+	return d, nil
 }
 
 func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
@@ -129,6 +146,14 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	defaultDecisionModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_DECISION_MODEL")), bot.DefaultDecisionModel)
 	defaultChatModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_CHAT_MODEL")), bot.DefaultChatModel)
 	defaultBaseURL := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_BASE_URL")), bot.DefaultGoogleBaseURL)
+	defaultDecisionTimeout, err := parseDurationEnv("QKMJ_GEMINI_DECISION_TIMEOUT", getenv("QKMJ_GEMINI_DECISION_TIMEOUT"), bot.DefaultDecisionTimeout)
+	if err != nil {
+		return appConfig{}, err
+	}
+	defaultChatTimeout, err := parseDurationEnv("QKMJ_GEMINI_CHAT_TIMEOUT", getenv("QKMJ_GEMINI_CHAT_TIMEOUT"), bot.DefaultChatTimeout)
+	if err != nil {
+		return appConfig{}, err
+	}
 
 	var (
 		cfg            appConfig
@@ -154,9 +179,17 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
 	fs.StringVar(&cfg.geminiChatModel, "gemini-chat-model", defaultChatModel, "Google GenerateContent model ID for table banter")
 	fs.StringVar(&cfg.geminiBaseURL, "gemini-base-url", defaultBaseURL, "Google AI API base URL")
+	fs.DurationVar(&cfg.geminiDecisionTimeout, "gemini-decision-timeout", defaultDecisionTimeout, "Google Decisions API per-request timeout")
+	fs.DurationVar(&cfg.geminiChatTimeout, "gemini-chat-timeout", defaultChatTimeout, "Google GenerateContent table banter per-request timeout")
 
 	if err := fs.Parse(args); err != nil {
 		return appConfig{}, fmt.Errorf("parse flags: %w", err)
+	}
+	if cfg.geminiDecisionTimeout <= 0 {
+		return appConfig{}, fmt.Errorf("gemini-decision-timeout %v must be positive", cfg.geminiDecisionTimeout)
+	}
+	if cfg.geminiChatTimeout <= 0 {
+		return appConfig{}, fmt.Errorf("gemini-chat-timeout %v must be positive", cfg.geminiChatTimeout)
 	}
 	cfg.storeDriver = strings.ToLower(strings.TrimSpace(cfg.storeDriver))
 	cfg.storeDSN = strings.TrimSpace(cfg.storeDSN)
@@ -633,6 +666,8 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 		"bots", botCount,
 		"decision_model", cfg.geminiDecisionModel,
 		"chat_model", cfg.geminiChatModel,
+		"decision_timeout", cfg.geminiDecisionTimeout,
+		"chat_timeout", cfg.geminiChatTimeout,
 	)
 	return botFactory, true, nil
 }
@@ -649,6 +684,8 @@ func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger
 		bot.WithBaseURL(cfg.geminiBaseURL),
 		bot.WithDecisionModel(cfg.geminiDecisionModel),
 		bot.WithChatModel(cfg.geminiChatModel),
+		bot.WithDecisionTimeout(cfg.geminiDecisionTimeout),
+		bot.WithChatTimeout(cfg.geminiChatTimeout),
 		bot.WithGoogleLogger(logger),
 	}
 	pool, _, err := bot.NewGooglePool(

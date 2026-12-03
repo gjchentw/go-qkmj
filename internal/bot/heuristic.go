@@ -542,33 +542,13 @@ func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHin
 		case rules.ClaimChow:
 			opts = append(opts, buildClaimChowOptions(view, prompt, baseShanten, includeHints)...)
 		case rules.ClaimPass:
-			opt := CandidateOption{
-				Key:   "claim_pass",
-				Label: "放棄鳴牌（過）",
-				Action: rules.PlayerAction{
-					Seat:  view.Seat,
-					Kind:  rules.ActionClaim,
-					Claim: rules.ClaimPass,
-				},
-			}
-			if includeHints {
-				opt.Hint = fmt.Sprintf("保持門清/現狀向聽%d", baseShanten)
-			}
-			opts = append(opts, opt)
+			opts = append(opts, newClaimPassOption(view.Seat, baseShanten, includeHints))
 		case rules.ClaimUnknown:
 		}
 	}
 
 	if !hasClaimPass(opts) {
-		opts = append(opts, CandidateOption{
-			Key:   "claim_pass",
-			Label: "放棄鳴牌（過）",
-			Action: rules.PlayerAction{
-				Seat:  view.Seat,
-				Kind:  rules.ActionClaim,
-				Claim: rules.ClaimPass,
-			},
-		})
+		opts = append(opts, newClaimPassOption(view.Seat, baseShanten, includeHints))
 	}
 
 	return DecisionRequest{
@@ -579,6 +559,22 @@ func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHin
 		Options:     opts,
 		PromptText:  formatBoardContext(view, fmt.Sprintf("他家打出/觸發 %s，請選擇是否鳴牌或胡牌", prompt.TriggerTile)),
 	}
+}
+
+func newClaimPassOption(seat rules.Seat, baseShanten int, includeHints bool) CandidateOption {
+	opt := CandidateOption{
+		Key:   "claim_pass",
+		Label: "放棄鳴牌（過）",
+		Action: rules.PlayerAction{
+			Seat:  seat,
+			Kind:  rules.ActionClaim,
+			Claim: rules.ClaimPass,
+		},
+	}
+	if includeHints {
+		opt.Hint = fmt.Sprintf("現狀向聽%d", baseShanten)
+	}
+	return opt
 }
 
 func buildClaimChowOptions(

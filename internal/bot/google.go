@@ -30,7 +30,7 @@ const (
 	// DefaultDecisionTimeout bounds each live external Decision API request.
 	DefaultDecisionTimeout = 2 * time.Second
 	// DefaultChatTimeout bounds each async table banter LLM request.
-	DefaultChatTimeout = 4 * time.Second
+	DefaultChatTimeout = 8 * time.Second
 
 	maxGoogleResponseBytes = 256 << 10
 )
@@ -318,9 +318,27 @@ func (c *GoogleClient) Decide(ctx context.Context, req DecisionRequest) (rules.P
 	return c.fallback.Decide(ctx, req)
 }
 
+const (
+	decisionInstructionsWithHints = "Choose the single strongest legal Taiwan 16-tile Mahjong action. " +
+		"Each option ends with a bracketed hint computed by the game engine; trust it. " +
+		"Priority: (1) the lowest shanten after the action (聽牌 beats 向聽1, 向聽1 beats 向聽2, and for claims prefer the option whose 向聽 number drops); " +
+		"(2) at equal shanten, the larger 有效進張; " +
+		"(3) safety only breaks ties. " +
+		"Exception: only when the input contains the warning 有他家已宣告立直 may you choose a safer option with a higher shanten. " +
+		"Never give up a lower shanten for safety when no opponent has declared riichi."
+
+	decisionInstructionsWithoutHints = "Choose the single strongest legal Taiwan 16-tile Mahjong action. " +
+		"Priority: (1) the lowest shanten after the action; " +
+		"(2) at equal shanten, the larger number of useful draws (ukeire); " +
+		"(3) safety only breaks ties. " +
+		"Exception: only when the input contains the warning 有他家已宣告立直 may you choose a safer option with a higher shanten. " +
+		"Never give up a lower shanten for safety when no opponent has declared riichi."
+)
+
 func (c *GoogleClient) decideRemote(ctx context.Context, req DecisionRequest) (rules.PlayerAction, error) {
 	criteria := make(map[string]string, len(req.Options))
 	byKey := make(map[string]rules.PlayerAction, len(req.Options))
+	hasHints := false
 	for _, opt := range req.Options {
 		if err := opt.Validate(); err != nil {
 			return rules.PlayerAction{}, err
@@ -328,9 +346,15 @@ func (c *GoogleClient) decideRemote(ctx context.Context, req DecisionRequest) (r
 		desc := opt.Label
 		if c.includeHints && opt.Hint != "" {
 			desc = fmt.Sprintf("%s [%s]", opt.Label, opt.Hint)
+			hasHints = true
 		}
 		criteria[opt.Key] = desc
 		byKey[opt.Key] = opt.Action
+	}
+
+	instructions := decisionInstructionsWithoutHints
+	if hasHints {
+		instructions = decisionInstructionsWithHints
 	}
 
 	payload := decisionsRequest{
@@ -339,7 +363,7 @@ func (c *GoogleClient) decideRemote(ctx context.Context, req DecisionRequest) (r
 		Questions: map[string]decisionQuestion{
 			"move": {
 				Type:         "choice",
-				Instructions: "Choose the single strongest legal Taiwan 16-tile Mahjong action considering shanten, ukeire, and safety.",
+				Instructions: instructions,
 				Criteria:     criteria,
 			},
 		},

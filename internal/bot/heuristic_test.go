@@ -2,6 +2,9 @@ package bot
 
 import (
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
@@ -329,4 +332,98 @@ func TestHeuristicPolicy_SelfDeclareAndClaims(t *testing.T) {
 			t.Fatalf("unknown kind Decide = (%+v, %v)", got, err)
 		}
 	})
+}
+
+func TestBuildClaimRequest_PassOptionHintNeutral(t *testing.T) {
+	t.Parallel()
+
+	concealedHand := []rules.Tile{
+		rules.Wan1, rules.Wan2, rules.Wan3,
+		rules.Wan4, rules.Wan5, rules.Wan6,
+		rules.Suo2, rules.Suo3,
+		rules.Tong1, rules.Tong2, rules.Tong3,
+		rules.Tong7, rules.Tong8,
+		rules.EastWind, rules.EastWind, rules.NorthWind,
+	}
+	openHand := []rules.Tile{
+		rules.Wan4, rules.Wan5, rules.Wan6,
+		rules.Suo2, rules.Suo3,
+		rules.Tong1, rules.Tong2, rules.Tong3,
+		rules.Tong7, rules.Tong8,
+		rules.EastWind, rules.EastWind, rules.NorthWind,
+	}
+	openMelds := []rules.PublicMeld{{
+		Kind:  rules.MeldPong,
+		Tiles: []rules.Tile{rules.Wan1, rules.Wan1, rules.Wan1},
+	}}
+
+	cases := []struct {
+		name         string
+		view         BoardView
+		options      []rules.ClaimKind
+		includeHints bool
+	}{
+		{
+			name:         "concealed explicit pass with hints",
+			view:         BoardView{Seat: rules.Seat2, Concealed: concealedHand},
+			options:      []rules.ClaimKind{rules.ClaimPong, rules.ClaimPass},
+			includeHints: true,
+		},
+		{
+			name:         "open meld explicit pass with hints",
+			view:         BoardView{Seat: rules.Seat2, Concealed: openHand, OwnMelds: openMelds},
+			options:      []rules.ClaimKind{rules.ClaimPong, rules.ClaimPass},
+			includeHints: true,
+		},
+		{
+			name:         "omitted pass fallback with hints",
+			view:         BoardView{Seat: rules.Seat2, Concealed: openHand, OwnMelds: openMelds},
+			options:      []rules.ClaimKind{rules.ClaimPong},
+			includeHints: true,
+		},
+		{
+			name:         "explicit pass without hints",
+			view:         BoardView{Seat: rules.Seat2, Concealed: concealedHand},
+			options:      []rules.ClaimKind{rules.ClaimPong, rules.ClaimPass},
+			includeHints: false,
+		},
+		{
+			name:         "omitted pass fallback without hints",
+			view:         BoardView{Seat: rules.Seat2, Concealed: concealedHand},
+			options:      []rules.ClaimKind{rules.ClaimPong},
+			includeHints: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := BuildClaimRequest(tc.view, rules.ClaimPromptEvent{
+				Seat:        tc.view.Seat,
+				TriggerTile: rules.EastWind,
+				Options:     tc.options,
+			}, tc.includeHints)
+
+			idx := slices.IndexFunc(req.Options, func(o CandidateOption) bool {
+				return o.Key == "claim_pass"
+			})
+			if idx < 0 {
+				t.Fatalf("missing claim_pass option in %+v", req.Options)
+			}
+			gotHint := req.Options[idx].Hint
+			if strings.Contains(gotHint, "保持門清") {
+				t.Fatalf("claim_pass hint must not contain 保持門清, got %q", gotHint)
+			}
+			if !tc.includeHints {
+				if gotHint != "" {
+					t.Fatalf("claim_pass hint = %q, want empty when includeHints=false", gotHint)
+				}
+				return
+			}
+			wantHint := fmt.Sprintf("現狀向聽%d", Shanten16(tc.view.Concealed, len(tc.view.OwnMelds)))
+			if gotHint != wantHint {
+				t.Fatalf("claim_pass hint = %q, want %q", gotHint, wantHint)
+			}
+		})
+	}
 }

@@ -71,6 +71,12 @@ func TestNewGoogleClient_Validation(t *testing.T) {
 			if !client.IncludeHints() {
 				t.Fatal("expected IncludeHints() default to be true")
 			}
+			if DefaultChatTimeout != 8*time.Second || client.chatTimeout != 8*time.Second {
+				t.Fatalf("default chat timeout = (%v, %v), want 8s", DefaultChatTimeout, client.chatTimeout)
+			}
+			if DefaultDecisionTimeout != 2*time.Second || client.decisionTimeout != 2*time.Second {
+				t.Fatalf("default decision timeout = (%v, %v), want 2s", DefaultDecisionTimeout, client.decisionTimeout)
+			}
 		})
 	}
 }
@@ -79,21 +85,23 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 	t.Parallel()
 
 	type capturedReq struct {
-		APIKey    string
-		Path      string
-		Model     string
-		Criteria  map[string]string
-		InputText string
+		APIKey       string
+		Path         string
+		Model        string
+		Instructions string
+		Criteria     map[string]string
+		InputText    string
 	}
-	capturedCh := make(chan capturedReq, 2)
+	capturedCh := make(chan capturedReq, 3)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Model     string `json:"model"`
 			Input     string `json:"input"`
 			Questions map[string]struct {
-				Type     string            `json:"type"`
-				Criteria map[string]string `json:"criteria"`
+				Type         string            `json:"type"`
+				Instructions string            `json:"instructions"`
+				Criteria     map[string]string `json:"criteria"`
 			} `json:"questions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -101,11 +109,12 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 			return
 		}
 		capturedCh <- capturedReq{
-			APIKey:    r.Header.Get("x-goog-api-key"),
-			Path:      r.URL.Path,
-			Model:     body.Model,
-			Criteria:  body.Questions["move"].Criteria,
-			InputText: body.Input,
+			APIKey:       r.Header.Get("x-goog-api-key"),
+			Path:         r.URL.Path,
+			Model:        body.Model,
+			Instructions: body.Questions["move"].Instructions,
+			Criteria:     body.Questions["move"].Criteria,
+			InputText:    body.Input,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if _, err := w.Write([]byte(`{
@@ -142,7 +151,7 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 		},
 	}
 
-	// Default IncludeHints=true sends local feature hints in criteria.
+	// Default IncludeHints=true sends local feature hints in criteria and uses with-hints instructions.
 	cWithHints, err := NewGoogleClient("secret-key-123",
 		WithBaseURL(srv.URL),
 		WithHTTPClient(srv.Client()),
@@ -164,8 +173,11 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 	if !strings.Contains(cap1.Criteria["discard_w1"], "有效進張8張") {
 		t.Fatalf("expected hint included in criteria, got %q", cap1.Criteria["discard_w1"])
 	}
+	if cap1.Instructions != decisionInstructionsWithHints {
+		t.Fatalf("with-hints instructions = %q, want %q", cap1.Instructions, decisionInstructionsWithHints)
+	}
 
-	// IncludeHints=false omits local feature hints.
+	// IncludeHints=false omits local feature hints and switches to without-hints instructions.
 	cNoHints, err := NewGoogleClient("secret-key-123",
 		WithBaseURL(srv.URL),
 		WithHTTPClient(srv.Client()),
@@ -180,6 +192,79 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 	cap2 := <-capturedCh
 	if strings.Contains(cap2.Criteria["discard_w1"], "有效進張") {
 		t.Fatalf("expected hint omitted when IncludeHints=false, got %q", cap2.Criteria["discard_w1"])
+	}
+	if cap2.Instructions != decisionInstructionsWithoutHints {
+		t.Fatalf("without-hints instructions = %q, want %q", cap2.Instructions, decisionInstructionsWithoutHints)
+	}
+
+	// IncludeHints=true with options carrying no hints also switches to without-hints instructions.
+	hintlessReq := DecisionRequest{
+		Kind:       DecisionDiscard,
+		Seat:       rules.Seat2,
+		PromptText: "台灣16張麻將無提示測試局況",
+		Options: []CandidateOption{
+			{
+				Key:    "discard_w1",
+				Label:  "打出一萬",
+				Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Wan1},
+			},
+			{
+				Key:    "discard_white",
+				Label:  "打出白板",
+				Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.WhiteDragon},
+			},
+		},
+	}
+	if _, err := cWithHints.Decide(t.Context(), hintlessReq); err != nil {
+		t.Fatalf("Decide(hintless options) err = %v", err)
+	}
+	cap3 := <-capturedCh
+	if cap3.Instructions != decisionInstructionsWithoutHints {
+		t.Fatalf("hintless-options instructions = %q, want %q", cap3.Instructions, decisionInstructionsWithoutHints)
+	}
+}
+
+func TestDecisionInstructions_LiteralContract(t *testing.T) {
+	t.Parallel()
+
+	tenpaiHint := DiscardFeature{ShantenAfter: 0, Ukeire: 8}.FormatHint()
+	shanten1Hint := DiscardFeature{ShantenAfter: 1, Ukeire: 4}.FormatHint()
+	riichiBoard := formatBoardContext(BoardView{
+		Seat:           rules.Seat1,
+		RoundWind:      rules.WindEast,
+		SeatWind:       rules.WindEast,
+		OpponentRiichi: map[rules.Seat]bool{rules.Seat2: true},
+	}, "請選擇出牌")
+
+	contracts := []struct {
+		literal string
+		source  string
+		inWith  bool
+		inNo    bool
+	}{
+		{literal: "聽牌", source: tenpaiHint, inWith: true, inNo: false},
+		{literal: "向聽", source: shanten1Hint, inWith: true, inNo: false},
+		{literal: "有效進張", source: tenpaiHint, inWith: true, inNo: false},
+		{literal: "有他家已宣告立直", source: riichiBoard, inWith: true, inNo: true},
+	}
+
+	for _, c := range contracts {
+		if !strings.Contains(c.source, c.literal) {
+			t.Fatalf("engine output %q no longer contains %q; sync decision instructions", c.source, c.literal)
+		}
+		if c.inWith && !strings.Contains(decisionInstructionsWithHints, c.literal) {
+			t.Fatalf("decisionInstructionsWithHints missing literal %q", c.literal)
+		}
+		if c.inNo && !strings.Contains(decisionInstructionsWithoutHints, c.literal) {
+			t.Fatalf("decisionInstructionsWithoutHints missing literal %q", c.literal)
+		}
+	}
+
+	if !strings.Contains(decisionInstructionsWithHints, "bracketed hint") {
+		t.Fatalf("decisionInstructionsWithHints must explain bracketed hints: %q", decisionInstructionsWithHints)
+	}
+	if strings.Contains(decisionInstructionsWithoutHints, "bracketed hint") {
+		t.Fatalf("decisionInstructionsWithoutHints must not mention bracketed hints: %q", decisionInstructionsWithoutHints)
 	}
 }
 
@@ -401,6 +486,7 @@ func TestGoogleClient_OptionsAccessorsAndEdgeCases(t *testing.T) {
 			WithChatModel("custom-chat"),
 			WithChatThinkingLevel("MINIMAL"),
 			WithChatMaxOutputTokens(512),
+			WithDecisionTimeout(3*time.Second),
 			WithChatTimeout(time.Second),
 			WithHTTPClient(srv.Client()),
 			WithFallbackPolicy(NewHeuristicPolicy()),
@@ -410,6 +496,9 @@ func TestGoogleClient_OptionsAccessorsAndEdgeCases(t *testing.T) {
 		}
 		if client.DecisionModel() != "custom-dec" || client.ChatModel() != "custom-chat" {
 			t.Fatalf("models = (%q, %q)", client.DecisionModel(), client.ChatModel())
+		}
+		if client.decisionTimeout != 3*time.Second || client.chatTimeout != time.Second {
+			t.Fatalf("timeouts = (%v, %v), want (3s, 1s)", client.decisionTimeout, client.chatTimeout)
 		}
 
 		if _, err := client.Decide(t.Context(), DecisionRequest{Kind: DecisionDiscard}); !errors.Is(err, ErrEmptyOptions) {
