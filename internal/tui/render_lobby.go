@@ -23,10 +23,10 @@ func RenderLobbyCanvas(state LobbyRenderState) (canvas *Canvas, cx, cy int) {
 	c := NewCanvas(state.GlyphMode)
 	gs := GlyphSetFor(state.GlyphMode)
 
-	// Vertical outer frame bars at cols 0 and 76 across rows 0..23.
+	// Vertical outer frame bars at cols 0 and 76..77 across rows 0..23.
 	for row := range ScreenRows {
 		c.WriteString(row, 0, gs.V, CellStyle{})
-		c.WriteString(row, 76, gs.V, CellStyle{})
+		c.WriteString(row, 76, gs.VR, CellStyle{})
 	}
 
 	// Row 22 horizontal divider with embedded NodeName badge.

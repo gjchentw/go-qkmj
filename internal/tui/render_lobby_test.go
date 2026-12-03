@@ -185,9 +185,17 @@ func TestRenderLobbyCanvas_FrameNodeBadgeMessagesAndPromptCursor(t *testing.T) {
 			t.Fatalf("lobby row %d width = %d, want %d", r, w, FrameCols)
 		}
 	}
-	// Row 22 embeds NodeName badge cleanly.
+	// Row 22 embeds NodeName badge cleanly and closes seamlessly with ─┤ at cols 76..77.
 	if row22 := canvas.PlainRow(22, FrameCols); !strings.Contains(row22, "calm-otter") {
 		t.Fatalf("row 22 missing NodeName badge: %q", row22)
+	}
+	if canvas.CellAt(0, 0).Rune != '│' || canvas.CellAt(0, 1).Rune != ' ' ||
+		canvas.CellAt(0, 76).Rune != ' ' || canvas.CellAt(0, 77).Rune != '│' {
+		t.Fatalf("lobby Narrow outer walls asymmetric: col0=%q col1=%q col76=%q col77=%q",
+			canvas.CellAt(0, 0).Rune, canvas.CellAt(0, 1).Rune, canvas.CellAt(0, 76).Rune, canvas.CellAt(0, 77).Rune)
+	}
+	if canvas.CellAt(22, 76).Rune != '─' || canvas.CellAt(22, 77).Rune != '┤' {
+		t.Fatalf("lobby row 22 right tee = %q%q, want ─┤", canvas.CellAt(22, 76).Rune, canvas.CellAt(22, 77).Rune)
 	}
 	// Row 23 has 【對話】 at col 2 and prompt at col 11; cursor at (23, 11 + 16 + 4 = 31).
 	if canvas.CellAt(23, 2).Rune != '【' || canvas.CellAt(23, 11).Rune != '請' {

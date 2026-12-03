@@ -173,6 +173,80 @@ func TestRenderTableCanvas_ExactMatrixCoordinatesAndAllGlyphModes(t *testing.T) 
 	}
 }
 
+func TestRenderTableCanvas_NarrowSymmetryAcrossBoxes(t *testing.T) {
+	t.Parallel()
+
+	state := sampleTableRenderState()
+	state.GlyphMode = GlyphModeNarrow
+	state.LiveThinking = map[rules.Seat]time.Duration{
+		rules.Seat1: 12*time.Minute + 34*time.Second, // left (East)
+		rules.Seat2: 42 * time.Second,                // self (South)
+		rules.Seat3: 12*time.Minute + 34*time.Second, // right (West)
+		rules.Seat4: 5 * time.Second,                 // top (North)
+	}
+
+	canvas, _, _ := RenderTableCanvas(state)
+
+	// 1. Outer frame right wall sits at col 77 (gutter at col 76), tees close with ─┤.
+	for _, r := range []int{0, 2, 4, 13, 19, 21, 23} {
+		if canvas.CellAt(r, 76).Rune != ' ' || canvas.CellAt(r, 77).Rune != '│' {
+			t.Fatalf("row %d outer right wall = %q%q, want ' │'", r, canvas.CellAt(r, 76).Rune, canvas.CellAt(r, 77).Rune)
+		}
+	}
+	for _, r := range []int{1, 3, 12, 18} {
+		if canvas.CellAt(r, 76).Rune != '─' || canvas.CellAt(r, 77).Rune != '┤' {
+			t.Fatalf("row %d outer right tee = %q%q, want '─┤'", r, canvas.CellAt(r, 76).Rune, canvas.CellAt(r, 77).Rune)
+		}
+	}
+
+	// 2. Center TableBox right corners & vertical wall sit at col 47 (mirroring col 10).
+	for _, r := range []int{4, 13} {
+		if canvas.CellAt(r, 10).Rune != '□' || canvas.CellAt(r, 11).Rune != ' ' ||
+			canvas.CellAt(r, 46).Rune != ' ' || canvas.CellAt(r, 47).Rune != '□' {
+			t.Fatalf("table box row %d corners asymmetric: left=%q%q right=%q%q",
+				r, canvas.CellAt(r, 10).Rune, canvas.CellAt(r, 11).Rune, canvas.CellAt(r, 46).Rune, canvas.CellAt(r, 47).Rune)
+		}
+	}
+	for r := 5; r <= 12; r++ {
+		if canvas.CellAt(r, 10).Rune != '│' || canvas.CellAt(r, 11).Rune != ' ' ||
+			canvas.CellAt(r, 46).Rune != ' ' || canvas.CellAt(r, 47).Rune != '│' {
+			t.Fatalf("table box row %d walls asymmetric: left=%q%q right=%q%q",
+				r, canvas.CellAt(r, 10).Rune, canvas.CellAt(r, 11).Rune, canvas.CellAt(r, 46).Rune, canvas.CellAt(r, 47).Rune)
+		}
+	}
+
+	// 3. Right sub-box (cols 58..75) has symmetric 1-col inner & outer gutters.
+	if canvas.CellAt(15, 58).Rune != '┌' || canvas.CellAt(15, 59).Rune != '─' ||
+		canvas.CellAt(15, 74).Rune != '─' || canvas.CellAt(15, 75).Rune != '┐' ||
+		canvas.CellAt(16, 58).Rune != '│' || canvas.CellAt(16, 59).Rune != ' ' ||
+		canvas.CellAt(16, 74).Rune != ' ' || canvas.CellAt(16, 75).Rune != '│' ||
+		canvas.CellAt(17, 58).Rune != '└' || canvas.CellAt(17, 59).Rune != '─' ||
+		canvas.CellAt(17, 74).Rune != '─' || canvas.CellAt(17, 75).Rune != '┘' {
+		t.Fatalf("right sub-box asymmetric:\nr15=%q\nr16=%q\nr17=%q",
+			canvas.PlainRow(15, FrameCols), canvas.PlainRow(16, FrameCols), canvas.PlainRow(17, FrameCols))
+	}
+
+	// 4. Compass corners (┌─北─┐ / └─南─┘) and 20-col row 21 timer spacing (1+5+1+6+1+5+1).
+	if canvas.CellAt(20, 64).Rune != '┌' || canvas.CellAt(20, 65).Rune != '─' ||
+		canvas.CellAt(20, 66).Rune != '北' ||
+		canvas.CellAt(20, 68).Rune != '─' || canvas.CellAt(20, 69).Rune != '┐' {
+		t.Fatalf("compass row 20 asymmetric: %q", canvas.PlainRow(20, FrameCols))
+	}
+	if canvas.CellAt(22, 64).Rune != '└' || canvas.CellAt(22, 65).Rune != '─' ||
+		canvas.CellAt(22, 66).Rune != '南' ||
+		canvas.CellAt(22, 68).Rune != '─' || canvas.CellAt(22, 69).Rune != '┘' {
+		t.Fatalf("compass row 22 asymmetric: %q", canvas.PlainRow(22, FrameCols))
+	}
+	if canvas.CellAt(21, 56).Rune != '│' || canvas.CellAt(21, 57).Rune != ' ' ||
+		canvas.CellAt(21, 63).Rune != ' ' || canvas.CellAt(21, 70).Rune != ' ' ||
+		canvas.CellAt(21, 76).Rune != ' ' || canvas.CellAt(21, 77).Rune != '│' {
+		t.Fatalf("compass row 21 20-col spacing asymmetric: %q", canvas.PlainRow(21, FrameCols))
+	}
+	if !strings.Contains(canvas.PlainRow(21, FrameCols), "│ 12:34 東  西 12:34 │") {
+		t.Fatalf("compass row 21 exact mirror mismatch: %q", canvas.PlainRow(21, FrameCols))
+	}
+}
+
 func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T) {
 	t.Parallel()
 

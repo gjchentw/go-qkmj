@@ -100,7 +100,7 @@ func drawTableFrame(c *Canvas, gs GlyphSet) {
 	for row := range ScreenRows {
 		c.WriteString(row, 0, gs.V, CellStyle{})
 		c.WriteString(row, 56, gs.V, CellStyle{})
-		c.WriteString(row, 76, gs.V, CellStyle{})
+		c.WriteString(row, 76, gs.VR, CellStyle{})
 	}
 	// Row 18 main bottom divider.
 	c.WriteString(18, 0, gs.LT, CellStyle{})
@@ -138,11 +138,11 @@ func drawTableBox(c *Canvas, gs GlyphSet) {
 		c.WriteString(4, col, gs.H, CellStyle{})
 		c.WriteString(13, col, gs.H, CellStyle{})
 	}
-	c.WriteString(4, 46, gs.Corner, CellStyle{})
-	c.WriteString(13, 46, gs.Corner, CellStyle{})
+	c.WriteString(4, 46, gs.CornerR, CellStyle{})
+	c.WriteString(13, 46, gs.CornerR, CellStyle{})
 	for row := 5; row <= 12; row++ {
 		c.WriteString(row, 10, gs.V, CellStyle{})
-		c.WriteString(row, 46, gs.V, CellStyle{})
+		c.WriteString(row, 46, gs.VR, CellStyle{})
 	}
 }
 
@@ -271,7 +271,7 @@ func drawRightSubBoxFrame(c *Canvas, gs GlyphSet) {
 	c.WriteString(17, 74, gs.BR, CellStyle{})
 	c.WriteString(16, 58, gs.V, CellStyle{})
 	c.ClearRect(16, 60, 1, 14)
-	c.WriteString(16, 74, gs.V, CellStyle{})
+	c.WriteString(16, 74, gs.VR, CellStyle{})
 }
 
 func renderRightSubBox(c *Canvas, state TableRenderState, gs GlyphSet) int {

@@ -72,16 +72,18 @@ func FormatFullWidthNumber(n, minDigits int) string {
 type GlyphSet struct {
 	Mode      GlyphMode
 	H         string // horizontal bar (2 cols)
-	V         string // vertical bar (2 cols)
+	V         string // left/center vertical bar (2 cols; line on col in Narrow)
+	VR        string // right closing vertical bar (2 cols; line on col+1 in Narrow)
 	TL        string // top-left corner (2 cols)
-	TR        string // top-right corner (2 cols)
+	TR        string // top-right closing corner (2 cols)
 	BL        string // bottom-left corner (2 cols)
-	BR        string // bottom-right corner (2 cols)
+	BR        string // bottom-right closing corner (2 cols)
 	LT        string // left tee ├ (2 cols)
-	RT        string // right tee ┤ (2 cols)
+	RT        string // right closing tee ┤ (2 cols)
 	Cross     string // crossing ┼ (2 cols)
 	BT        string // bottom tee ┴ (2 cols)
-	Corner    string // table box corner □ (2 cols)
+	Corner    string // left table box corner □ (2 cols)
+	CornerR   string // right table box corner □ (2 cols)
 	BackVert  string // one row of vertical card back (2 cols; stacked 2 rows = 2x2)
 	BackHoriz string // horizontal card back (4 cols x 1 row)
 	Bullet    string // server notice bullet ◇ (2 cols)
@@ -96,6 +98,7 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			Mode:      GlyphModeWide,
 			H:         "─",
 			V:         "│",
+			VR:        "│",
 			TL:        "┌",
 			TR:        "┐",
 			BL:        "└",
@@ -105,6 +108,7 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			Cross:     "┼",
 			BT:        "┴",
 			Corner:    "□",
+			CornerR:   "□",
 			BackVert:  "▉",
 			BackHoriz: "▇▇",
 			Bullet:    "◇",
@@ -115,6 +119,7 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			Mode:      GlyphModeASCII,
 			H:         "--",
 			V:         "||",
+			VR:        "||",
 			TL:        "++",
 			TR:        "++",
 			BL:        "++",
@@ -124,6 +129,7 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			Cross:     "++",
 			BT:        "++",
 			Corner:    "[]",
+			CornerR:   "[]",
 			BackVert:  "##",
 			BackHoriz: "####",
 			Bullet:    "<>",
@@ -141,15 +147,17 @@ func narrowGlyphSet() GlyphSet {
 		Mode:      GlyphModeNarrow,
 		H:         "──",
 		V:         "│ ",
+		VR:        " │",
 		TL:        "┌─",
-		TR:        "┐ ",
+		TR:        "─┐",
 		BL:        "└─",
-		BR:        "┘ ",
+		BR:        "─┘",
 		LT:        "├─",
-		RT:        "┤ ",
+		RT:        "─┤",
 		Cross:     "┼─",
 		BT:        "┴─",
 		Corner:    "□ ",
+		CornerR:   " □",
 		BackVert:  "██",
 		BackHoriz: "████",
 		Bullet:    "◇ ",

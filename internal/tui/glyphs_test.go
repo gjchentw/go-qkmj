@@ -94,6 +94,7 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 		twoColTokens := map[string]string{
 			"H":        gs.H,
 			"V":        gs.V,
+			"VR":       gs.VR,
 			"TL":       gs.TL,
 			"TR":       gs.TR,
 			"BL":       gs.BL,
@@ -103,6 +104,7 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 			"Cross":    gs.Cross,
 			"BT":       gs.BT,
 			"Corner":   gs.Corner,
+			"CornerR":  gs.CornerR,
 			"BackVert": gs.BackVert,
 			"Bullet":   gs.Bullet,
 			"Star":     gs.Star,
@@ -129,6 +131,19 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	narrow := GlyphSetFor(GlyphModeNarrow)
+	if narrow.V != "│ " || narrow.VR != " │" || narrow.TR != "─┐" || narrow.BR != "─┘" || narrow.RT != "─┤" || narrow.Corner != "□ " || narrow.CornerR != " □" {
+		t.Fatalf("narrow right-aligned closing glyphs mismatch: %+v", narrow)
+	}
+	wide := GlyphSetFor(GlyphModeWide)
+	if wide.VR != wide.V || wide.CornerR != wide.Corner {
+		t.Fatalf("wide mode VR/CornerR must match V/Corner: %+v", wide)
+	}
+	ascii := GlyphSetFor(GlyphModeASCII)
+	if ascii.VR != ascii.V || ascii.CornerR != ascii.Corner {
+		t.Fatalf("ascii mode VR/CornerR must match V/Corner: %+v", ascii)
 	}
 }
 
