@@ -2,9 +2,13 @@ package table
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
@@ -69,6 +73,10 @@ func TestPlayerIdentity_And_OptionsValidation(t *testing.T) {
 
 	t.Run("valid default config", func(t *testing.T) {
 		t.Parallel()
+		customLogger := slog.New(slog.DiscardHandler)
+		customGen := func(tableID string, handSeq uint64) string {
+			return fmt.Sprintf("custom-%s-%d", tableID, handSeq)
+		}
 		cfg, err := applyOptions("tbl-1", validHost, rng,
 			WithNodeName("calm-otter"),
 			WithNote("新手歡迎"),
@@ -76,12 +84,20 @@ func TestPlayerIdentity_And_OptionsValidation(t *testing.T) {
 			WithPassword("secret"),
 			WithEventBuffer(16),
 			WithSettleTimeout(2*time.Second),
+			WithHandIDGenerator(customGen),
+			WithLogger(customLogger),
 		)
 		if err != nil {
 			t.Fatalf("applyOptions: %v", err)
 		}
 		if cfg.nodeName != "calm-otter" || cfg.note != "新手歡迎" || !cfg.muted || cfg.password != "secret" || cfg.eventBuffer != 16 || cfg.settleTimeout != 2*time.Second {
 			t.Fatalf("unexpected config: %+v", cfg)
+		}
+		if cfg.logger != customLogger {
+			t.Fatalf("logger not applied: got %v, want %v", cfg.logger, customLogger)
+		}
+		if got := cfg.handIDGen("tbl-1", 3); got != "custom-tbl-1-3" {
+			t.Fatalf("handIDGen = %q, want %q", got, "custom-tbl-1-3")
 		}
 	})
 
@@ -97,6 +113,8 @@ func TestPlayerIdentity_And_OptionsValidation(t *testing.T) {
 		{name: "host cannot be bot", id: "tbl-1", host: PlayerIdentity{Username: "QKMJ0", IsBot: true}, rng: rng},
 		{name: "nil option", id: "tbl-1", host: validHost, rng: rng, opts: []Option{nil}},
 		{name: "nil clock", id: "tbl-1", host: validHost, rng: rng, opts: []Option{WithClock(nil)}},
+		{name: "nil hand id generator", id: "tbl-1", host: validHost, rng: rng, opts: []Option{WithHandIDGenerator(nil)}},
+		{name: "nil logger", id: "tbl-1", host: validHost, rng: rng, opts: []Option{WithLogger(nil)}},
 		{name: "zero event buffer", id: "tbl-1", host: validHost, rng: rng, opts: []Option{WithEventBuffer(0)}},
 		{name: "negative settle timeout", id: "tbl-1", host: validHost, rng: rng, opts: []Option{WithSettleTimeout(-time.Second)}},
 	}
@@ -107,6 +125,65 @@ func TestPlayerIdentity_And_OptionsValidation(t *testing.T) {
 				t.Fatalf("err = %v, want ErrInvalidConfig", err)
 			}
 		})
+	}
+}
+
+func TestHandID_DefaultUUIDv7AndPerHandCaching(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := applyOptions("qkmj-node-1-tbl-2", PlayerIdentity{Username: "Alice", Balance: 20000}, rand.NewPCG(1, 2))
+	if err != nil {
+		t.Fatalf("applyOptions: %v", err)
+	}
+	if cfg.logger == nil {
+		t.Fatal("default logger must not be nil")
+	}
+	if cfg.handIDGen == nil {
+		t.Fatal("default handIDGen must not be nil")
+	}
+
+	id1 := cfg.handIDGen("qkmj-node-1-tbl-2", 1)
+	id2 := cfg.handIDGen("qkmj-node-1-tbl-2", 1)
+	if id1 == id2 {
+		t.Fatalf("two default HandIDs collided: %q", id1)
+	}
+	for _, id := range []string{id1, id2} {
+		suffix, ok := strings.CutPrefix(id, "qkmj-node-1-tbl-2-1-")
+		if !ok {
+			t.Fatalf("HandID %q missing expected prefix", id)
+		}
+		parsed, parseErr := uuid.Parse(suffix)
+		if parseErr != nil {
+			t.Fatalf("HandID %q suffix %q is not a valid UUID: %v", id, suffix, parseErr)
+		}
+		if ver := parsed[6] >> 4; ver != 7 {
+			t.Fatalf("HandID %q UUID version = %d, want 7", id, ver)
+		}
+	}
+
+	// Verify Table caches handID within a single hand (idempotent retries) and updates on advanceHand().
+	tbl := &Table{
+		id:        "tbl-cache",
+		handIDGen: defaultHandIDGenerator,
+	}
+	// Defensive generation when handID is empty.
+	defID := tbl.currentHandID()
+	if defID == "" || tbl.currentHandID() != defID {
+		t.Fatalf("defensive currentHandID not cached: first=%q second=%q", defID, tbl.currentHandID())
+	}
+	tbl.advanceHand()
+	hand1A := tbl.currentHandID()
+	hand1B := tbl.currentHandID()
+	if hand1A != hand1B {
+		t.Fatalf("currentHandID changed within same hand: %q != %q", hand1A, hand1B)
+	}
+	if !strings.HasPrefix(hand1A, "tbl-cache-1-") {
+		t.Fatalf("hand1 ID = %q, want prefix tbl-cache-1-", hand1A)
+	}
+	tbl.advanceHand()
+	hand2 := tbl.currentHandID()
+	if hand2 == hand1A || !strings.HasPrefix(hand2, "tbl-cache-2-") {
+		t.Fatalf("hand2 ID = %q (hand1=%q), want distinct prefix tbl-cache-2-", hand2, hand1A)
 	}
 }
 

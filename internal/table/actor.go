@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -43,6 +44,8 @@ type Table struct {
 	botFactory    BotFactory
 	blockChecker  BlockChecker
 	clock         func() time.Time
+	handIDGen     HandIDGenerator
+	logger        *slog.Logger
 
 	// Actor-owned mutable state (accessed exclusively by the single run goroutine).
 	state            State
@@ -53,6 +56,7 @@ type Table struct {
 	kickedUsers      map[string]struct{}
 	match            *rules.MatchEngine
 	handSeq          uint64
+	handID           string
 	turnStartedAt    time.Time
 	pendingSlowSeats []rules.Seat
 
@@ -110,6 +114,8 @@ func NewTable(
 		botFactory:    cfg.botFactory,
 		blockChecker:  cfg.blockChecker,
 		clock:         cfg.clock,
+		handIDGen:     cfg.handIDGen,
+		logger:        cfg.logger,
 		state:         StateOpen,
 		note:          cfg.note,
 		muted:         cfg.muted,
@@ -692,7 +698,7 @@ func (t *Table) startMatchLocked(actorCtx context.Context) error {
 		return fmt.Errorf("start match: %w", err)
 	}
 	t.state = StatePlaying
-	t.handSeq++
+	t.advanceHand()
 	t.turnStartedAt = t.clock()
 	t.processMatchEvents(actorCtx, events)
 	return nil

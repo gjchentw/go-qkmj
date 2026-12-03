@@ -766,7 +766,12 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 	case table.DissolvedEvent:
 		m.detachTable("牌桌已解散，已返回大廳")
 	case table.SettlementFailedEvent:
-		m.appendMessage("結算寫入失敗，本場已安全中止："+e.Err.Error(), true, false)
+		m.overlay = OverlayNone
+		m.waitEnterPrompt = ""
+		m.clearActionPrompts()
+		m.timerRunning = false
+		m.tableSummary.State = table.StateOpen
+		m.appendMessage("結算寫入失敗，本場已安全中止，請稍後再試", true, false)
 	case table.RulesEvent:
 		return true, m.applyRulesEvent(e.Event)
 	}

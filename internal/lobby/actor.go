@@ -56,6 +56,7 @@ type detachCleanup struct {
 // table registry lifecycle, slash commands, and RBAC moderation.
 type Lobby struct {
 	nodeName       string
+	bootID         string
 	maxOnline      int
 	eventBuffer    int
 	storeTimeout   time.Duration
@@ -105,6 +106,7 @@ func NewLobby(ctx context.Context, accounts AccountStore, opts ...Option) (*Lobb
 	actorCtx, cancel := context.WithCancel(ctx)
 	l := &Lobby{
 		nodeName:       cfg.nodeName,
+		bootID:         strings.ToLower(crand.Text()[:8]),
 		maxOnline:      cfg.maxOnline,
 		eventBuffer:    cfg.eventBuffer,
 		storeTimeout:   cfg.storeTimeout,

@@ -59,7 +59,7 @@ func (l *Lobby) handleServ(ctx context.Context, sessionID string, cmd ServComman
 		}
 
 		l.nextTableSeq++
-		tableID := fmt.Sprintf("%s-tbl-%d", l.nodeName, l.nextTableSeq)
+		tableID := fmt.Sprintf("%s-%s-tbl-%d", l.nodeName, l.bootID, l.nextTableSeq)
 		opts := l.buildTableOptions(slot.note, cmd.Password)
 		hostID := table.PlayerIdentity{
 			Username: slot.username,
@@ -131,13 +131,16 @@ func (l *Lobby) fetchAccountBalance(ctx context.Context, username string) (balan
 }
 
 func (l *Lobby) buildTableOptions(note, password string) []table.Option {
-	opts := make([]table.Option, 0, len(l.tableOpts)+6)
+	opts := make([]table.Option, 0, len(l.tableOpts)+8)
 	opts = append(opts,
 		table.WithNodeName(l.nodeName),
 		table.WithNote(note),
 		table.WithPassword(password),
 		table.WithClock(l.clock),
 	)
+	if l.logger != nil {
+		opts = append(opts, table.WithLogger(l.logger))
+	}
 	if l.handSettler != nil {
 		opts = append(opts, table.WithHandSettler(l.handSettler))
 	}

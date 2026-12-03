@@ -31,8 +31,24 @@ func handEndReasonName(r rules.HandEndReason) string {
 	}
 }
 
+func (t *Table) generateHandID() string {
+	gen := t.handIDGen
+	if gen == nil {
+		gen = defaultHandIDGenerator
+	}
+	return gen(t.id, t.handSeq)
+}
+
+func (t *Table) advanceHand() {
+	t.handSeq++
+	t.handID = t.generateHandID()
+}
+
 func (t *Table) currentHandID() string {
-	return fmt.Sprintf("%s-%d", t.id, t.handSeq)
+	if t.handID == "" {
+		t.handID = t.generateHandID()
+	}
+	return t.handID
 }
 
 func (t *Table) buildSettlementRequest(ev rules.HandSettledEvent) SettlementRequest {
@@ -79,18 +95,25 @@ func (t *Table) buildSettlementRequest(ev rules.HandSettledEvent) SettlementRequ
 	}
 }
 
+func (t *Table) log() *slog.Logger {
+	if t.logger != nil {
+		return t.logger
+	}
+	return slog.Default()
+}
+
 func (t *Table) processMatchEvents(actorCtx context.Context, events []rules.Event) {
 	for _, ev := range events {
 		switch typed := ev.(type) {
 		case rules.HandSettledEvent:
 			if err := t.persistSettlement(actorCtx, typed); err != nil {
-				t.handleSettlementFailure(t.currentHandID(), err)
+				t.handleSettlementFailure(actorCtx, t.currentHandID(), err)
 				return
 			}
 			t.applySettledBalances(typed)
 			t.routeSingleRulesEvent(ev)
 		case rules.MatchProgressedEvent:
-			t.handSeq++
+			t.advanceHand()
 			t.routeSingleRulesEvent(ev)
 		default:
 			t.routeSingleRulesEvent(ev)
@@ -121,7 +144,13 @@ func (t *Table) applySettledBalances(ev rules.HandSettledEvent) {
 	}
 }
 
-func (t *Table) handleSettlementFailure(handID string, err error) {
+func (t *Table) handleSettlementFailure(actorCtx context.Context, handID string, err error) {
+	t.log().ErrorContext(actorCtx, "hand settlement failed",
+		"table_id", t.id,
+		"hand_id", handID,
+		"node_name", t.nodeName,
+		"error", err,
+	)
 	t.state = StateOpen
 	if fresh, mErr := rules.NewMatchEngine(t.rng, t.matchOpts...); mErr == nil {
 		t.match = fresh
@@ -150,7 +179,7 @@ func (t *Table) maybeRecordAbandon(actorCtx context.Context, slot *seatSlot, rea
 	abandonCtx, cancel := context.WithTimeout(actorCtx, t.settleTimeout)
 	defer cancel()
 	if err := t.settler.RecordAbandonedHand(abandonCtx, slot.identity.Username); err != nil {
-		slog.ErrorContext(abandonCtx, "record abandoned hand failed",
+		t.log().ErrorContext(abandonCtx, "record abandoned hand failed",
 			"table_id", t.id,
 			"username", slot.identity.Username,
 			"error", err,

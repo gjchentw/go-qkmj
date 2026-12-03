@@ -33,7 +33,7 @@
 - **THEN** `AuthOutcome.Preferences` 與 `SessionPreferences` 皆回傳該玩家最新偏好，且上層 TUI 無須直接存取 `internal/store`
 
 ### Requirement: 節點級牌桌註冊表與解散自動回收
-`Lobby` SHALL 維護該節點所有開啟中與對局中之牌桌註冊表（以桌長帳號不分大小寫索引，同時配置唯一 `TableID`），將注入的 `HandSettler`、`BotFactory`、`BlockChecker` 與 `NodeName` 傳遞給新建之 `table.Table`。入座人數僅於 `Table.Join` 成功後反映；當任一牌桌因桌長離桌、斷線或關閉而解散（`<-tbl.Done()`）時，Lobby Actor MUST 自動自註冊表移除該桌、將仍掛載於該桌之連線切回閒置狀態並派發 `TableDetachedEvent`。
+`Lobby` SHALL 維護該節點所有開啟中與對局中之牌桌註冊表（以桌長帳號不分大小寫索引，並以節點名、進程啟動加密隨機世代碼與遞增序號配置跨重啟唯一之 `TableID`），將注入的 `HandSettler`、`BotFactory`、`BlockChecker` 與 `NodeName` 傳遞給新建之 `table.Table`。入座人數僅於 `Table.Join` 成功後反映；當任一牌桌因桌長離桌、斷線或關閉而解散（`<-tbl.Done()`）時，Lobby Actor MUST 自動自註冊表移除該桌、將仍掛載於該桌之連線切回閒置狀態並派發 `TableDetachedEvent`。
 
 #### Scenario: 桌長離桌或斷線後自動清理牌桌註冊表
 - **WHEN** 桌長 `Alice` 開桌且成員 `Bob` 加入後，`Alice` 執行 `/leave` 或意外斷線
@@ -42,6 +42,10 @@
 #### Scenario: 加入牌桌失敗不汙染會話位置與人數
 - **WHEN** 閒置玩家嘗試加入密碼錯誤、已滿、不存在或存在黑名單衝突的牌桌
 - **THEN** 該玩家維持閒置狀態，目標牌桌之已入座人數與座位分配維持不變
+
+#### Scenario: 相同節點名稱重啟後開桌配置不同啟動世代之唯一 TableID
+- **WHEN** 兩個先後建立之 `Lobby` 實例使用相同 `NodeName`（例如 `qkmj-node-1`）且各自開設第 1 張牌桌
+- **THEN** 兩張牌桌取得包含不同啟動世代碼之唯一 `TableID`，不會在日誌或下游結算中重用相同 `TableID`
 
 ### Requirement: 統一強型別事件流與慢消費者隔離
 每個 `ClientSession` SHALL 暴露唯讀且有界的 `Events() <-chan Event` 通道，僅傳遞封閉（sealed）強型別 `lobby.Event` 實作（絕不使用 `map[string]string` 作為事件載荷），並對該連線之指令回應與非同步通知維持 FIFO 順序。當某連線事件通道已滿且無法非阻塞投遞時，Lobby Actor MUST 觸發該慢消費者的強制斷線與離桌清理，確保不阻塞 Actor 主迴圈或其他在線玩家。

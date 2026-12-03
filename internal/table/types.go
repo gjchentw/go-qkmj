@@ -2,9 +2,11 @@ package table
 
 import (
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
@@ -182,6 +184,13 @@ type PlayerView struct {
 	Hand       *rules.HandSnapshot
 }
 
+// HandIDGenerator produces the unique settlement HandID for a given tableID and 1-based hand sequence.
+type HandIDGenerator func(tableID string, handSeq uint64) string
+
+func defaultHandIDGenerator(tableID string, handSeq uint64) string {
+	return fmt.Sprintf("%s-%d-%s", tableID, handSeq, uuid.NewV7())
+}
+
 type tableConfig struct {
 	tableID       string
 	nodeName      string
@@ -194,6 +203,8 @@ type tableConfig struct {
 	botFactory    BotFactory
 	blockChecker  BlockChecker
 	clock         func() time.Time
+	handIDGen     HandIDGenerator
+	logger        *slog.Logger
 	eventBuffer   int
 	settleTimeout time.Duration
 	matchOpts     []rules.MatchOption
@@ -269,6 +280,28 @@ func WithClock(fn func() time.Time) Option {
 	}
 }
 
+// WithHandIDGenerator overrides the per-hand unique HandID generator (default uses UUIDv7).
+func WithHandIDGenerator(fn HandIDGenerator) Option {
+	return func(c *tableConfig) error {
+		if fn == nil {
+			return fmt.Errorf("hand id generator must not be nil: %w", ErrInvalidConfig)
+		}
+		c.handIDGen = fn
+		return nil
+	}
+}
+
+// WithLogger overrides the structured logger used by the Table Actor (default is slog.Default()).
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *tableConfig) error {
+		if logger == nil {
+			return fmt.Errorf("logger must not be nil: %w", ErrInvalidConfig)
+		}
+		c.logger = logger
+		return nil
+	}
+}
+
 // WithEventBuffer sets the bounded per-player event queue capacity.
 func WithEventBuffer(size int) Option {
 	return func(c *tableConfig) error {
@@ -318,6 +351,8 @@ func applyOptions(id string, host PlayerIdentity, rng rand.Source, opts ...Optio
 		host:          PlayerIdentity{Username: strings.TrimSpace(host.Username), Balance: host.Balance, IsBot: false},
 		rng:           rng,
 		clock:         time.Now,
+		handIDGen:     defaultHandIDGenerator,
+		logger:        slog.Default(),
 		eventBuffer:   DefaultEventBuffer,
 		settleTimeout: DefaultSettleTimeout,
 	}

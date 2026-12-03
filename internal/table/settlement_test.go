@@ -3,20 +3,67 @@ package table_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
+var errDuplicateHandID = errors.New("duplicate hand settlement")
+
+type capturedLogRecord struct {
+	level   slog.Level
+	message string
+	attrs   map[string]any
+}
+
+type capturingLogHandler struct {
+	mu      sync.Mutex
+	records []capturedLogRecord
+}
+
+func (h *capturingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *capturingLogHandler) Handle(_ context.Context, r slog.Record) error {
+	attrs := make(map[string]any)
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.Any()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, capturedLogRecord{
+		level:   r.Level,
+		message: r.Message,
+		attrs:   attrs,
+	})
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *capturingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *capturingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *capturingLogHandler) snapshot() []capturedLogRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]capturedLogRecord(nil), h.records...)
+}
+
 type fakeHandSettler struct {
 	mu          sync.Mutex
 	settlements []table.SettlementRequest
+	seenHandIDs map[string]struct{}
+	rejectDup   bool
 	abandoned   []string
 	settleErr   error
+	abandonErr  error
 	onSettle    func(table.SettlementRequest)
 }
 
@@ -29,6 +76,15 @@ func (f *fakeHandSettler) SettleHand(_ context.Context, req table.SettlementRequ
 	if f.settleErr != nil {
 		return f.settleErr
 	}
+	if f.rejectDup {
+		if f.seenHandIDs == nil {
+			f.seenHandIDs = make(map[string]struct{})
+		}
+		if _, dup := f.seenHandIDs[req.HandID]; dup {
+			return fmt.Errorf("hand_id %q: %w", req.HandID, errDuplicateHandID)
+		}
+		f.seenHandIDs[req.HandID] = struct{}{}
+	}
 	f.settlements = append(f.settlements, req)
 	return nil
 }
@@ -36,6 +92,9 @@ func (f *fakeHandSettler) SettleHand(_ context.Context, req table.SettlementRequ
 func (f *fakeHandSettler) RecordAbandonedHand(_ context.Context, username string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.abandonErr != nil {
+		return f.abandonErr
+	}
 	f.abandoned = append(f.abandoned, username)
 	return nil
 }
@@ -174,6 +233,9 @@ func TestTable_ThinkTimeAndSynchronousWinSettlement(t *testing.T) {
 		table.WithClock(clock),
 		table.WithHandSettler(settler),
 		table.WithBotFactory(botFactory),
+		table.WithHandIDGenerator(func(tableID string, handSeq uint64) string {
+			return fmt.Sprintf("%s-%d", tableID, handSeq)
+		}),
 		table.WithMatchOptions(
 			rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
 				return buildTableTestWall(t, rules.Seat1, hands, extra, nil), nil
@@ -407,12 +469,15 @@ func TestTable_SettlementFailure_BroadcastsErrorAndAbortsToOpen(t *testing.T) {
 	hands, extra := immediateSelfWinHands()
 	dbErr := errors.New("rqlite write timeout")
 	settler := &fakeHandSettler{settleErr: dbErr}
+	logHandler := &capturingLogHandler{}
 
 	tbl, hostSess, err := table.NewTable(
 		ctx,
 		"tbl-fail-1",
 		table.PlayerIdentity{Username: "Alice", Balance: 20000},
 		nil,
+		table.WithNodeName("test-node"),
+		table.WithLogger(slog.New(logHandler)),
 		table.WithHandSettler(settler),
 		table.WithMatchOptions(
 			rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
@@ -448,8 +513,31 @@ func TestTable_SettlementFailure_BroadcastsErrorAndAbortsToOpen(t *testing.T) {
 	// Both host and Bob receive SettlementFailedEvent and table falls back to TableStateOpen.
 	sf1 := waitForEvent[table.SettlementFailedEvent](t, hostSess.Events())
 	sf2 := waitForEvent[table.SettlementFailedEvent](t, sessB.Events())
-	if sf1.HandID != "tbl-fail-1-1" || !errors.Is(sf1.Err, dbErr) || !errors.Is(sf2.Err, dbErr) {
+	suffix, ok := strings.CutPrefix(sf1.HandID, "tbl-fail-1-1-")
+	if !ok {
+		t.Fatalf("sf1.HandID = %q, want prefix tbl-fail-1-1-", sf1.HandID)
+	}
+	if parsed, parseErr := uuid.Parse(suffix); parseErr != nil || parsed[6]>>4 != 7 {
+		t.Fatalf("sf1.HandID = %q suffix %q is not UUIDv7: err=%v ver=%d", sf1.HandID, suffix, parseErr, parsed[6]>>4)
+	}
+	if sf2.HandID != sf1.HandID || !errors.Is(sf1.Err, dbErr) || !errors.Is(sf2.Err, dbErr) {
 		t.Fatalf("unexpected SettlementFailedEvent: host=%+v bob=%+v", sf1, sf2)
+	}
+
+	records := logHandler.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("structured log records = %d, want 1 (%+v)", len(records), records)
+	}
+	rec := records[0]
+	if rec.level != slog.LevelError || rec.message != "hand settlement failed" {
+		t.Fatalf("log record = {level:%v msg:%q}, want {ERROR, \"hand settlement failed\"}", rec.level, rec.message)
+	}
+	if rec.attrs["table_id"] != "tbl-fail-1" || rec.attrs["hand_id"] != sf1.HandID || rec.attrs["node_name"] != "test-node" {
+		t.Fatalf("unexpected structured attrs: %+v", rec.attrs)
+	}
+	loggedErr, ok := rec.attrs["error"].(error)
+	if !ok || !errors.Is(loggedErr, dbErr) {
+		t.Fatalf("logged error attr = %T(%v), want error wrapping %v", rec.attrs["error"], rec.attrs["error"], dbErr)
 	}
 
 	sum, err := tbl.Summary(ctx)
@@ -609,4 +697,148 @@ func TestTable_RecordAbandonedHand_Policy(t *testing.T) {
 			t.Fatalf("abandoned in WaitReady = %v, want empty", got)
 		}
 	})
+
+	t.Run("abandon write failure logs via injected logger", func(t *testing.T) {
+		t.Parallel()
+		abErr := errors.New("abandon write failed")
+		settler := &fakeHandSettler{abandonErr: abErr}
+		logHandler := &capturingLogHandler{}
+		tbl, _, err := table.NewTable(
+			ctx,
+			"tbl-ab-5",
+			table.PlayerIdentity{Username: "Alice", Balance: 20000},
+			rand.NewPCG(7, 8),
+			table.WithHandSettler(settler),
+			table.WithLogger(slog.New(logHandler)),
+		)
+		if err != nil {
+			t.Fatalf("NewTable: %v", err)
+		}
+		defer tbl.Close()
+		for _, n := range []string{"Bob", "Carol", "Dave"} {
+			if _, err := tbl.Join(ctx, table.PlayerIdentity{Username: n, Balance: 20000}, ""); err != nil {
+				t.Fatalf("Join %s: %v", n, err)
+			}
+		}
+		if err := tbl.Leave(ctx, "Bob"); err != nil {
+			t.Fatalf("Leave Bob: %v", err)
+		}
+		records := logHandler.snapshot()
+		if len(records) != 1 {
+			t.Fatalf("log records = %d, want 1 (%+v)", len(records), records)
+		}
+		if records[0].message != "record abandoned hand failed" || records[0].attrs["table_id"] != "tbl-ab-5" || records[0].attrs["username"] != "Bob" {
+			t.Fatalf("unexpected abandon log record: %+v", records[0])
+		}
+	})
+}
+
+func TestTable_DefaultHandID_GloballyUniqueAcrossRestarts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	hands, extra := immediateSelfWinHands()
+	settler := &fakeHandSettler{rejectDup: true}
+
+	startTable := func() (*table.Table, *table.PlayerSession) {
+		tbl, hostSess, err := table.NewTable(
+			ctx,
+			"qkmj-node-1-tbl-2",
+			table.PlayerIdentity{Username: "Alice", Balance: 20000},
+			nil,
+			table.WithNodeName("qkmj-node-1"),
+			table.WithHandSettler(settler),
+			table.WithMatchOptions(
+				rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+					return buildTableTestWall(t, rules.Seat1, hands, extra, nil), nil
+				}),
+				rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewTable: %v", err)
+		}
+		for _, name := range []string{"Bob", "Carol", "Dave"} {
+			if _, err := tbl.Join(ctx, table.PlayerIdentity{Username: name, Balance: 20000}, ""); err != nil {
+				t.Fatalf("Join %s: %v", name, err)
+			}
+		}
+		return tbl, hostSess
+	}
+
+	waitSettled := func(sess *table.PlayerSession) {
+		for {
+			re := waitForEvent[table.RulesEvent](t, sess.Events())
+			if _, ok := re.Event.(rules.HandSettledEvent); ok {
+				return
+			}
+		}
+	}
+
+	// Table 1 completes hand 1 and progresses to hand 2.
+	tbl1, host1 := startTable()
+	defer tbl1.Close()
+	if err := tbl1.SubmitAction(ctx, rules.PlayerAction{
+		Seat:        rules.Seat1,
+		Kind:        rules.ActionSelfDeclare,
+		SelfDeclare: rules.SelfDeclareSelfWin,
+	}); err != nil {
+		t.Fatalf("tbl1 hand 1 SelfWin: %v", err)
+	}
+	waitSettled(host1)
+
+	for _, seat := range rules.AllSeats {
+		if err := tbl1.SubmitAction(ctx, rules.PlayerAction{Seat: seat, Kind: rules.ActionReady}); err != nil {
+			t.Fatalf("tbl1 ready %v: %v", seat, err)
+		}
+	}
+	if err := tbl1.SubmitAction(ctx, rules.PlayerAction{
+		Seat:        rules.Seat1,
+		Kind:        rules.ActionSelfDeclare,
+		SelfDeclare: rules.SelfDeclareSelfWin,
+	}); err != nil {
+		t.Fatalf("tbl1 hand 2 SelfWin: %v", err)
+	}
+	waitSettled(host1)
+	tbl1.Close()
+
+	// Table 2 simulates a server restart reusing the exact same tableID and nodeName.
+	tbl2, host2 := startTable()
+	defer tbl2.Close()
+	if err := tbl2.SubmitAction(ctx, rules.PlayerAction{
+		Seat:        rules.Seat1,
+		Kind:        rules.ActionSelfDeclare,
+		SelfDeclare: rules.SelfDeclareSelfWin,
+	}); err != nil {
+		t.Fatalf("tbl2 hand 1 SelfWin: %v", err)
+	}
+	waitSettled(host2)
+
+	settler.mu.Lock()
+	reqs := append([]table.SettlementRequest(nil), settler.settlements...)
+	settler.mu.Unlock()
+	if len(reqs) != 3 {
+		t.Fatalf("settlements count = %d, want 3", len(reqs))
+	}
+
+	wantPrefixes := []string{
+		"qkmj-node-1-tbl-2-1-",
+		"qkmj-node-1-tbl-2-2-",
+		"qkmj-node-1-tbl-2-1-",
+	}
+	seen := make(map[string]struct{}, len(reqs))
+	for i, req := range reqs {
+		suffix, ok := strings.CutPrefix(req.HandID, wantPrefixes[i])
+		if !ok {
+			t.Fatalf("reqs[%d].HandID = %q, want prefix %q", i, req.HandID, wantPrefixes[i])
+		}
+		parsed, err := uuid.Parse(suffix)
+		if err != nil || parsed[6]>>4 != 7 {
+			t.Fatalf("reqs[%d].HandID = %q suffix %q is not UUIDv7: err=%v ver=%d", i, req.HandID, suffix, err, parsed[6]>>4)
+		}
+		if _, dup := seen[req.HandID]; dup {
+			t.Fatalf("duplicate HandID across settlements: %q", req.HandID)
+		}
+		seen[req.HandID] = struct{}{}
+	}
 }

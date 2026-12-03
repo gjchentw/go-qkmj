@@ -289,3 +289,80 @@ func TestLobby_BotCommandsAndHostLeaveDissolvesForMembers(t *testing.T) {
 	}
 	_ = expectEvent[TableAttachedEvent](t, bob.Events())
 }
+
+func TestLobby_TableID_BootScopedUniqueAcrossSameNodeName(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	openFirstTable := func(lb *Lobby, username string) string {
+		sess, _, err := lb.Login(ctx, username, "password123", false)
+		if err != nil {
+			t.Fatalf("login %s: %v", username, err)
+		}
+		if err := lb.ExecuteLine(ctx, sess.ID(), "/serv"); err != nil {
+			t.Fatalf("/serv %s: %v", username, err)
+		}
+		attached := expectEvent[TableAttachedEvent](t, sess.Events())
+		return attached.TableID
+	}
+
+	newNodeLobby := func() *Lobby {
+		st := newFakeAccountStore()
+		st.seedAccount("Alice", "password123", RolePlayer)
+		st.seedAccount("Bob", "password123", RolePlayer)
+		lb, err := NewLobby(
+			ctx,
+			st,
+			WithNodeName("qkmj-node-1"),
+			WithRNGFactory(func() rand.Source { return rand.NewPCG(1, 2) }),
+			WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		if err != nil {
+			t.Fatalf("NewLobby: %v", err)
+		}
+		return lb
+	}
+
+	lb1 := newNodeLobby()
+	defer lb1.Close()
+	lb2 := newNodeLobby()
+	defer lb2.Close()
+
+	id1a := openFirstTable(lb1, "Alice")
+	id1b := openFirstTable(lb1, "Bob")
+	id2a := openFirstTable(lb2, "Alice")
+
+	if id1a == id2a {
+		t.Fatalf("two lobbies with same NodeName produced identical TableID: %q", id1a)
+	}
+
+	extractBootID := func(tableID, wantSeq string) string {
+		rest, ok := strings.CutPrefix(tableID, "qkmj-node-1-")
+		if !ok {
+			t.Fatalf("TableID %q missing node prefix", tableID)
+		}
+		bootID, ok := strings.CutSuffix(rest, "-tbl-"+wantSeq)
+		if !ok {
+			t.Fatalf("TableID %q missing -tbl-%s suffix", tableID, wantSeq)
+		}
+		if len(bootID) != 8 {
+			t.Fatalf("TableID %q bootID %q length = %d, want 8", tableID, bootID, len(bootID))
+		}
+		for _, r := range bootID {
+			if (r < 'a' || r > 'z') && (r < '2' || r > '7') {
+				t.Fatalf("TableID %q bootID %q contains non-lowercase-base32 char %q", tableID, bootID, r)
+			}
+		}
+		return bootID
+	}
+
+	boot1a := extractBootID(id1a, "1")
+	boot1b := extractBootID(id1b, "2")
+	boot2a := extractBootID(id2a, "1")
+	if boot1a != boot1b {
+		t.Fatalf("same lobby changed bootID across tables: %q vs %q", boot1a, boot1b)
+	}
+	if boot1a == boot2a {
+		t.Fatalf("distinct lobbies collided on bootID: %q", boot1a)
+	}
+}

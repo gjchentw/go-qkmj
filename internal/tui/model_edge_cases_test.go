@@ -788,3 +788,110 @@ func TestModel_ActionWindowCloseResetsFocusWithoutStealingTalk(t *testing.T) {
 		t.Fatalf("ModePrompt stolen or savedGameMode stale: mode=%v saved=%v", m.InputMode(), m.savedGameMode)
 	}
 }
+
+type countingLogHandler struct {
+	count int
+}
+
+func (*countingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *countingLogHandler) Handle(context.Context, slog.Record) error {
+	h.count++
+	return nil
+}
+func (h *countingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *countingLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestModel_SettlementFailed_FriendlyMessageAndStateCleanup(t *testing.T) {
+	t.Parallel()
+
+	const wantFriendly = "結算寫入失敗，本場已安全中止，請稍後再試"
+	rawErr := errors.New("settle hand qkmj-node-1-tbl-2-1: duplicate hand settlement")
+	claim := rules.ClaimPromptEvent{
+		Seat:    rules.Seat1,
+		Options: []rules.ClaimKind{rules.ClaimPong},
+	}
+
+	t.Run("clears overlay, prompts, timer, state and hides internal error without duplicate logging", func(t *testing.T) {
+		t.Parallel()
+		lh := &countingLogHandler{}
+		m, err := NewModel(newStubLobbyClient(), WithLogger(slog.New(lh)))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.phase = PhasePlaying
+		m.viewerSeat = rules.Seat1
+		m.tableID = "t1"
+		m.tableSummary.State = table.StatePlaying
+		m.inputMode = InputModePlay
+		m.timerRunning = true
+		m.overlay = OverlayWin
+		m.waitEnterPrompt = "按 Enter 繼續"
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: claim}})
+		if m.InputMode() != InputModeAction || !m.actionOpts.Active {
+			t.Fatalf("expected active claim prompt, got mode=%v active=%v", m.InputMode(), m.actionOpts.Active)
+		}
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.SettlementFailedEvent{HandID: "h1", Err: rawErr}})
+
+		if len(m.messages) == 0 {
+			t.Fatal("expected friendly error message to be appended")
+		}
+		last := m.messages[len(m.messages)-1]
+		if last.Text != wantFriendly || !last.IsError {
+			t.Fatalf("last message = %+v, want {Text:%q IsError:true}", last, wantFriendly)
+		}
+		if strings.Contains(last.Text, "duplicate hand settlement") || strings.Contains(last.Text, "settle hand") {
+			t.Fatalf("message leaked internal error details: %q", last.Text)
+		}
+		if m.overlay != OverlayNone || m.waitEnterPrompt != "" {
+			t.Fatalf("overlay/waitEnterPrompt not cleared: overlay=%v prompt=%q", m.overlay, m.waitEnterPrompt)
+		}
+		if m.actionOpts.Active || m.InputMode() != InputModePlay || m.savedGameMode != InputModePlay {
+			t.Fatalf("action prompts not reset: active=%v mode=%v saved=%v", m.actionOpts.Active, m.InputMode(), m.savedGameMode)
+		}
+		if m.timerRunning {
+			t.Fatal("timerRunning must be false after SettlementFailedEvent")
+		}
+		if m.tableSummary.State != table.StateOpen {
+			t.Fatalf("tableSummary.State = %v, want StateOpen", m.tableSummary.State)
+		}
+		if lh.count != 0 {
+			t.Fatalf("TUI emitted %d log records on SettlementFailedEvent, want 0 (single handling rule)", lh.count)
+		}
+	})
+
+	t.Run("preserves ModeTalk focus and draft while resetting savedGameMode and handles nil Err safely", func(t *testing.T) {
+		t.Parallel()
+		m, err := NewModel(newStubLobbyClient())
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.phase = PhasePlaying
+		m.viewerSeat = rules.Seat1
+		m.tableID = "t1"
+		m.tableSummary.State = table.StatePlaying
+		m.inputMode = InputModeTalk
+		m.talkEditor.SetValue("打一半")
+		m.timerRunning = true
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: claim}})
+		if m.InputMode() != InputModeTalk || m.savedGameMode != InputModeAction {
+			t.Fatalf("expected ModeTalk with savedGameMode=Action, got (%v, %v)", m.InputMode(), m.savedGameMode)
+		}
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.SettlementFailedEvent{HandID: "h2", Err: nil}})
+
+		if m.InputMode() != InputModeTalk || m.talkEditor.Value() != "打一半" {
+			t.Fatalf("ModeTalk stolen or draft lost: mode=%v draft=%q", m.InputMode(), m.talkEditor.Value())
+		}
+		if m.savedGameMode != InputModePlay || m.actionOpts.Active || m.timerRunning || m.tableSummary.State != table.StateOpen {
+			t.Fatalf("state not cleanly reset: saved=%v active=%v timer=%v state=%v",
+				m.savedGameMode, m.actionOpts.Active, m.timerRunning, m.tableSummary.State)
+		}
+		last := m.messages[len(m.messages)-1]
+		if last.Text != wantFriendly {
+			t.Fatalf("last message = %q, want %q", last.Text, wantFriendly)
+		}
+	})
+}
