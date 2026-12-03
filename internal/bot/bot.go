@@ -545,7 +545,7 @@ func (b *Bot) buildChatBanterJob(tracker *StateTracker, base BanterContext, e ta
 	base.SenderRole = role
 	base.HumanMessage = tracker.LastHumanMessage()
 	base.SkitLines = tracker.SkitLines()
-	base.EventSummary = role + "剛在牌桌講了一句幹話"
+	base.EventSummary = role + "剛在牌桌聊了一句"
 	return banterJob{
 		handSeq:        tracker.HandSeq(),
 		isBotReply:     true,
@@ -738,12 +738,32 @@ func (b *Bot) allowBanterJob(rng *rand.Rand, job banterJob, state *banterRateSta
 	if !job.bypassCooldown && !state.lastSentAt.IsZero() && now.Sub(state.lastSentAt) < b.banterCooldown {
 		return false
 	}
-	prob := b.banterProbability
+	baseProb := b.banterProbability
 	if job.isBotReply {
-		prob = b.botReplyProbability
+		baseProb = b.botReplyProbability
+	}
+	prob := effectiveBanterProbability(baseProb, job.ctx.Trigger, b.persona.Talkativeness)
+	if prob <= 0 {
+		return false
 	}
 	if prob < 1.0 && rng.Float64() > prob {
 		return false
 	}
 	return true
+}
+
+func effectiveBanterProbability(baseProb float64, trigger BanterTriggerKind, talkativeness float64) float64 {
+	if baseProb <= 0 {
+		return 0
+	}
+	if baseProb >= 1 {
+		return 1
+	}
+	if trigger == BanterTriggerHumanChat {
+		return baseProb
+	}
+	if talkativeness <= 0 {
+		talkativeness = 1.0
+	}
+	return min(1.0, max(0.0, baseProb*talkativeness))
 }

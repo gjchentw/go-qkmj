@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -783,5 +784,168 @@ func TestBot_RulesBanterMilestonesAndDelayCancel(t *testing.T) {
 	}, &state)
 	if state.handSentCount != 0 {
 		t.Fatalf("handSentCount = %d after SendChat error, want 0", state.handSentCount)
+	}
+}
+
+func TestEffectiveBanterProbability(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		baseProb      float64
+		trigger       BanterTriggerKind
+		talkativeness float64
+		want          float64
+	}{
+		{
+			name:          "zero base probability stays zero even for chatty persona",
+			baseProb:      0.0,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: 1.3,
+			want:          0.0,
+		},
+		{
+			name:          "one base probability stays one even for quiet persona",
+			baseProb:      1.0,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: 0.7,
+			want:          1.0,
+		},
+		{
+			name:          "human chat is not reduced by quiet talkativeness",
+			baseProb:      0.45,
+			trigger:       BanterTriggerHumanChat,
+			talkativeness: 0.7,
+			want:          0.45,
+		},
+		{
+			name:          "human chat is not boosted by chatty talkativeness",
+			baseProb:      0.45,
+			trigger:       BanterTriggerHumanChat,
+			talkativeness: 1.3,
+			want:          0.45,
+		},
+		{
+			name:          "quiet persona reduces proactive milestone probability",
+			baseProb:      0.45,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: 0.7,
+			want:          0.315,
+		},
+		{
+			name:          "chatty persona increases proactive milestone probability",
+			baseProb:      0.45,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: 1.3,
+			want:          0.585,
+		},
+		{
+			name:          "bot reply scales with talkativeness",
+			baseProb:      0.35,
+			trigger:       BanterTriggerBotChat,
+			talkativeness: 1.2,
+			want:          0.42,
+		},
+		{
+			name:          "non-positive talkativeness defaults to 1.0",
+			baseProb:      0.45,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: 0,
+			want:          0.45,
+		},
+		{
+			name:          "negative talkativeness defaults to 1.0",
+			baseProb:      0.45,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: -0.5,
+			want:          0.45,
+		},
+		{
+			name:          "scaled probability clamps to 1.0 ceiling",
+			baseProb:      0.9,
+			trigger:       BanterTriggerHandWon,
+			talkativeness: 1.3,
+			want:          1.0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := effectiveBanterProbability(tt.baseProb, tt.trigger, tt.talkativeness)
+			if math.Abs(got-tt.want) > 1e-9 {
+				t.Fatalf("effectiveBanterProbability(%v, %v, %v) = %v, want %v",
+					tt.baseProb, tt.trigger, tt.talkativeness, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBot_TalkativenessModulatesProactiveRateOnly(t *testing.T) {
+	t.Parallel()
+
+	newProbeBot := func(t *testing.T, username string, prob float64) *Bot {
+		t.Helper()
+		b, err := NewBot(
+			table.PlayerIdentity{Username: username, IsBot: true},
+			NewHeuristicPolicy(),
+			WithBanterCooldown(0),
+			WithMaxBanterPerHand(1000),
+			WithBanterProbability(prob),
+			WithBotLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		if err != nil {
+			t.Fatalf("NewBot(%s): %v", username, err)
+		}
+		return b
+	}
+
+	countAllowed := func(b *Bot, trigger BanterTriggerKind, trials int) int {
+		rng := rand.New(rand.NewPCG(42, 99))
+		var state banterRateState
+		job := banterJob{
+			handSeq: 1,
+			ctx: BanterContext{
+				BotUsername: b.identity.Username,
+				Persona:     b.persona,
+				Trigger:     trigger,
+			},
+		}
+		allowed := 0
+		for range trials {
+			if b.allowBanterJob(rng, job, &state) {
+				allowed++
+			}
+		}
+		return allowed
+	}
+
+	quietBot := newProbeBot(t, "QKMJ7", DefaultBanterProbability)  // quiet persona (0.7)
+	chattyBot := newProbeBot(t, "QKMJ3", DefaultBanterProbability) // chatty persona (1.3)
+
+	const trials = 500
+	quietProactive := countAllowed(quietBot, BanterTriggerHandWon, trials)
+	chattyProactive := countAllowed(chattyBot, BanterTriggerHandWon, trials)
+	if quietProactive >= chattyProactive {
+		t.Fatalf("expected quiet bot (%d) < chatty bot (%d) on proactive trigger", quietProactive, chattyProactive)
+	}
+	if quietProactive == 0 || chattyProactive == trials {
+		t.Fatalf("unexpected degenerate counts: quiet=%d chatty=%d", quietProactive, chattyProactive)
+	}
+
+	quietHuman := countAllowed(quietBot, BanterTriggerHumanChat, trials)
+	chattyHuman := countAllowed(chattyBot, BanterTriggerHumanChat, trials)
+	if quietHuman != chattyHuman {
+		t.Fatalf("expected human chat rate unaffected by talkativeness: quiet=%d chatty=%d", quietHuman, chattyHuman)
+	}
+
+	disabledChatty := newProbeBot(t, "QKMJ3", 0.0)
+	if got := countAllowed(disabledChatty, BanterTriggerHandWon, 50); got != 0 {
+		t.Fatalf("baseProb 0.0 allowed %d/50 for chatty bot, want 0", got)
+	}
+
+	forcedQuiet := newProbeBot(t, "QKMJ7", 1.0)
+	if got := countAllowed(forcedQuiet, BanterTriggerHandWon, 50); got != 50 {
+		t.Fatalf("baseProb 1.0 allowed %d/50 for quiet bot, want 50", got)
 	}
 }

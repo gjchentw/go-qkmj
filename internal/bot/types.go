@@ -179,9 +179,13 @@ type BanterContext struct {
 
 // Persona describes the static, friendly Taiwanese Mahjong table personality of a built-in bot.
 type Persona struct {
-	Username string
-	Title    string
-	Style    string
+	Username      string
+	Title         string
+	Background    string
+	Personality   string
+	SpeechStyle   string
+	Examples      []string
+	Talkativeness float64
 }
 
 // DecisionPolicy chooses one legal rules.PlayerAction from a closed-set DecisionRequest.

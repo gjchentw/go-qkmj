@@ -12,15 +12,51 @@ import (
 func TestPersonaForUsername(t *testing.T) {
 	t.Parallel()
 
+	wantTitles := [10]string{
+		"資深科技架構師",
+		"機智研究所新生",
+		"超商值班熟手",
+		"急脾氣綜藝老大哥",
+		"傳承魯肉飯老店掌門人",
+		"佛系理財專欄前副總",
+		"妙語挖苦系資深作家",
+		"極簡美學平面設計師",
+		"爆汗有氧健身教練",
+		"行動Ｋ歌運將大哥",
+	}
+
 	seenTitles := make(map[string]bool)
+	var hasQuiet, hasBalanced, hasChatty bool
 	for i := range 10 {
 		name := fmt.Sprintf("QKMJ%d", i)
 		p := PersonaFor(name)
 		if p.Username != name {
 			t.Fatalf("PersonaFor(%q).Username = %q", name, p.Username)
 		}
-		if p.Title == "" || p.Style == "" {
-			t.Fatalf("PersonaFor(%q) missing title or style: %+v", name, p)
+		if p.Title != wantTitles[i] {
+			t.Fatalf("PersonaFor(%q).Title = %q, want %q", name, p.Title, wantTitles[i])
+		}
+		if p.Background == "" || p.Personality == "" || p.SpeechStyle == "" {
+			t.Fatalf("PersonaFor(%q) missing required persona fields: %+v", name, p)
+		}
+		if len(p.Examples) < 2 {
+			t.Fatalf("PersonaFor(%q) has %d example(s), want >= 2", name, len(p.Examples))
+		}
+		for idx, ex := range p.Examples {
+			if strings.TrimSpace(ex) == "" {
+				t.Fatalf("PersonaFor(%q).Examples[%d] is blank", name, idx)
+			}
+		}
+		if p.Talkativeness <= 0 {
+			t.Fatalf("PersonaFor(%q).Talkativeness = %v, want > 0", name, p.Talkativeness)
+		}
+		switch {
+		case p.Talkativeness < 1.0:
+			hasQuiet = true
+		case p.Talkativeness > 1.0:
+			hasChatty = true
+		default:
+			hasBalanced = true
 		}
 		if seenTitles[p.Title] {
 			t.Fatalf("duplicate persona title %q", p.Title)
@@ -28,12 +64,28 @@ func TestPersonaForUsername(t *testing.T) {
 		seenTitles[p.Title] = true
 	}
 
-	// Case-insensitive lookup and unknown fallback.
-	if p := PersonaFor("qkmj3"); p.Username != "QKMJ3" {
+	if !hasQuiet || !hasBalanced || !hasChatty {
+		t.Fatalf("expected quiet/balanced/chatty talkativeness tiers, got quiet=%v balanced=%v chatty=%v",
+			hasQuiet, hasBalanced, hasChatty)
+	}
+
+	// Mutating returned Examples slice must not corrupt built-in catalog.
+	first := PersonaFor("QKMJ0")
+	origExample := first.Examples[0]
+	first.Examples[0] = "MUTATED"
+	if again := PersonaFor("QKMJ0"); again.Examples[0] != origExample {
+		t.Fatalf("PersonaFor did not defensively clone Examples: got %q, want %q", again.Examples[0], origExample)
+	}
+
+	// Case-insensitive lookup and unknown/empty fallback.
+	if p := PersonaFor("qkmj3"); p.Username != "QKMJ3" || p.Talkativeness <= 1.0 {
 		t.Fatalf("case-insensitive PersonaFor(qkmj3) = %+v", p)
 	}
-	if p := PersonaFor("CustomBot"); p.Title == "" || p.Style == "" {
-		t.Fatalf("fallback persona for CustomBot invalid: %+v", p)
+	for _, fallbackName := range []string{"CustomBot", "   "} {
+		p := PersonaFor(fallbackName)
+		if p.Username == "" || p.Title == "" || p.Background == "" || p.Personality == "" || p.SpeechStyle == "" || len(p.Examples) < 2 || p.Talkativeness != 1.0 {
+			t.Fatalf("fallback persona for %q invalid: %+v", fallbackName, p)
+		}
 	}
 }
 
@@ -253,6 +305,68 @@ func TestBanterMoodDiversityAndPublicTension(t *testing.T) {
 	for _, want := range []string{"連莊", "尾盤", "大牌", "小得意慶祝今晚宵夜加菜"} {
 		if !strings.Contains(userPrompt, want) {
 			t.Fatalf("user prompt missing dramatic tension/mood %q:\n%s", want, userPrompt)
+		}
+	}
+}
+
+func TestBuildBanterPrompts_NaturalTaiwaneseVoiceAndNoMemeCliches(t *testing.T) {
+	t.Parallel()
+
+	forbiddenCliches := []string{
+		"立 Flag",
+		"立旗",
+		"吃瓜",
+		"開大絕",
+		"捧殺",
+		"演八點檔",
+		"情緒價值",
+		"幹話",
+		"中二",
+	}
+
+	// System prompt for every built-in persona must include Background, Personality,
+	// SpeechStyle, and Examples, and must not force internet-meme clichés.
+	for i := range 10 {
+		name := fmt.Sprintf("QKMJ%d", i)
+		p := PersonaFor(name)
+		sysPrompt, userPrompt := BuildBanterPrompts(BanterContext{
+			BotUsername:       name,
+			Persona:           p,
+			Trigger:           BanterTriggerHandWon,
+			RoundWind:         rules.WindEast,
+			DrawableRemaining: 48,
+			TotalFan:          3,
+		})
+
+		for _, want := range []string{p.Title, p.Background, p.Personality, p.SpeechStyle, p.Examples[0], p.Examples[1], "勿照抄"} {
+			if !strings.Contains(sysPrompt, want) {
+				t.Fatalf("system prompt for %s missing %q:\n%s", name, want, sysPrompt)
+			}
+		}
+		for _, cliche := range forbiddenCliches {
+			if strings.Contains(sysPrompt, cliche) {
+				t.Fatalf("system prompt for %s contains forbidden cliché %q:\n%s", name, cliche, sysPrompt)
+			}
+			if strings.Contains(userPrompt, cliche) {
+				t.Fatalf("user prompt for %s contains forbidden cliché %q:\n%s", name, cliche, userPrompt)
+			}
+		}
+	}
+
+	// All trigger descriptions and mood pool entries must use natural Taiwanese table conversation.
+	for kind := BanterTriggerUnknown; kind <= BanterTriggerBotChat; kind++ {
+		desc := banterTriggerDescription(kind)
+		for _, cliche := range forbiddenCliches {
+			if strings.Contains(desc, cliche) {
+				t.Fatalf("banterTriggerDescription(%v) contains forbidden cliché %q: %q", kind, cliche, desc)
+			}
+		}
+		for _, mood := range moodPoolForTrigger(kind) {
+			for _, cliche := range forbiddenCliches {
+				if strings.Contains(mood, cliche) {
+					t.Fatalf("moodPoolForTrigger(%v) contains forbidden cliché %q: %q", kind, cliche, mood)
+				}
+			}
 		}
 	}
 }
