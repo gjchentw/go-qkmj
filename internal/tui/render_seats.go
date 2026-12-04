@@ -391,7 +391,7 @@ func renderLeftMeld(c *Canvas, k int, m rules.PublicMeld, revealed bool, gs Glyp
 	if m.Kind.IsKong() {
 		c.SetRune(topRow+1, 6, '杠', CellStyle{Reverse: true, Bold: true})
 	} else {
-		c.WriteString(topRow+1, 6, gs.V, CellStyle{})
+		c.WriteString(topRow+1, 6, gs.VR, CellStyle{})
 	}
 	c.WriteString(topRow+2, 6, gs.BR, CellStyle{})
 

@@ -178,6 +178,20 @@ func TestRenderTableCanvas_NarrowSymmetryAcrossBoxes(t *testing.T) {
 
 	state := sampleTableRenderState()
 	state.GlyphMode = GlyphModeNarrow
+	leftSeat := state.Snapshot.Seats[rules.Seat1]
+	leftSeat.ConcealedCount = 13
+	leftSeat.Melds = []rules.PublicMeld{{
+		Kind:  rules.MeldPong,
+		Tiles: []rules.Tile{rules.GreenDragon, rules.GreenDragon, rules.GreenDragon},
+	}}
+	state.Snapshot.Seats[rules.Seat1] = leftSeat
+	rightSeat := state.Snapshot.Seats[rules.Seat3]
+	rightSeat.ConcealedCount = 13
+	rightSeat.Melds = []rules.PublicMeld{{
+		Kind:  rules.MeldPong,
+		Tiles: []rules.Tile{rules.EastWind, rules.EastWind, rules.EastWind},
+	}}
+	state.Snapshot.Seats[rules.Seat3] = rightSeat
 	state.LiveThinking = map[rules.Seat]time.Duration{
 		rules.Seat1: 12*time.Minute + 34*time.Second, // left (East)
 		rules.Seat2: 42 * time.Second,                // self (South)
@@ -244,6 +258,24 @@ func TestRenderTableCanvas_NarrowSymmetryAcrossBoxes(t *testing.T) {
 	}
 	if !strings.Contains(canvas.PlainRow(21, FrameCols), "│ 12:34 東  西 12:34 │") {
 		t.Fatalf("compass row 21 exact mirror mismatch: %q", canvas.PlainRow(21, FrameCols))
+	}
+
+	// 5. Left meld right-closing bracket (cols 6..7: ─┐ /  │ / ─┘) mirrors right meld left-opening bracket (cols 50..51: ┌─ / │  / └─).
+	if canvas.CellAt(0, 6).Rune != '─' || canvas.CellAt(0, 7).Rune != '┐' ||
+		canvas.CellAt(1, 6).Rune != ' ' || canvas.CellAt(1, 7).Rune != '│' ||
+		canvas.CellAt(2, 6).Rune != '─' || canvas.CellAt(2, 7).Rune != '┘' {
+		t.Fatalf("left meld bracket misaligned:\nr0=%q%q\nr1=%q%q\nr2=%q%q",
+			canvas.CellAt(0, 6).Rune, canvas.CellAt(0, 7).Rune,
+			canvas.CellAt(1, 6).Rune, canvas.CellAt(1, 7).Rune,
+			canvas.CellAt(2, 6).Rune, canvas.CellAt(2, 7).Rune)
+	}
+	if canvas.CellAt(15, 50).Rune != '┌' || canvas.CellAt(15, 51).Rune != '─' ||
+		canvas.CellAt(16, 50).Rune != '│' || canvas.CellAt(16, 51).Rune != ' ' ||
+		canvas.CellAt(17, 50).Rune != '└' || canvas.CellAt(17, 51).Rune != '─' {
+		t.Fatalf("right meld bracket misaligned:\nr15=%q%q\nr16=%q%q\nr17=%q%q",
+			canvas.CellAt(15, 50).Rune, canvas.CellAt(15, 51).Rune,
+			canvas.CellAt(16, 50).Rune, canvas.CellAt(16, 51).Rune,
+			canvas.CellAt(17, 50).Rune, canvas.CellAt(17, 51).Rune)
 	}
 }
 
