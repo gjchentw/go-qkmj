@@ -515,6 +515,7 @@ func (e *TurnEngine) executeDiscard(seat Seat, tile Tile, thinkElapsed time.Dura
 	e.concealed[seat] = slices.Delete(e.concealed[seat], idx, idx+1)
 	e.hasDiscarded[seat] = true
 	e.afterSupplement = false
+	e.lastDrawnTile = TileInvalid
 	e.thinkingTime[seat] += thinkElapsed
 	e.discards = append(e.discards, DiscardRecord{Seat: seat, Tile: tile})
 
@@ -692,6 +693,7 @@ func (e *TurnEngine) isFourWindsDraw() bool {
 func (e *TurnEngine) enterWaitDraw(seat Seat, isSupplement bool) []Event {
 	e.currentTurn = seat
 	e.pendingSupplement = isSupplement
+	e.lastDrawnTile = TileInvalid
 	e.phase = PhaseWaitDraw
 	return []Event{
 		TurnChangedEvent{Seat: seat, WaitingForDraw: true},
@@ -701,6 +703,7 @@ func (e *TurnEngine) enterWaitDraw(seat Seat, isSupplement bool) []Event {
 
 func (e *TurnEngine) enterWaitDiscard(seat Seat) []Event {
 	e.currentTurn = seat
+	e.lastDrawnTile = TileInvalid
 	e.phase = PhaseWaitDiscard
 	return []Event{
 		TurnChangedEvent{Seat: seat, WaitingForDraw: false},

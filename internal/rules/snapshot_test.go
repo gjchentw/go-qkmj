@@ -270,3 +270,181 @@ func TestMatchEngine_HandSnapshotFor_ClaimPromptIsolationAndDefensiveCopy(t *tes
 		t.Fatal("riichi or ready map mutated through snapshot")
 	}
 }
+
+func TestMatchEngine_HandSnapshotFor_LastDrawnLifecycle(t *testing.T) {
+	t.Parallel()
+
+	assertAllSeatsLastDrawnInvalid := func(t *testing.T, m *rules.MatchEngine, phaseDesc string) {
+		t.Helper()
+		for _, seat := range rules.AllSeats {
+			snap, ok := m.HandSnapshotFor(seat)
+			if !ok {
+				t.Fatalf("%s: HandSnapshotFor(%v) = false", phaseDesc, seat)
+			}
+			if snap.Private.LastDrawn != rules.TileInvalid {
+				t.Fatalf("%s: seat %v Private.LastDrawn = %v, want TileInvalid", phaseDesc, seat, snap.Private.LastDrawn)
+			}
+		}
+	}
+
+	makeBaseHands := func() map[rules.Seat][]rules.Tile {
+		return map[rules.Seat][]rules.Tile{
+			rules.Seat1: {
+				rules.Wan1, rules.Wan2, rules.Wan4, rules.Wan5,
+				rules.Wan6, rules.Wan8, rules.Suo1, rules.Suo2,
+				rules.Suo4, rules.Suo5, rules.Suo6, rules.Suo8,
+				rules.Tong1, rules.Tong2, rules.Tong4, rules.EastWind,
+			},
+			rules.Seat2: {
+				rules.Wan1, rules.Wan2, rules.Wan4, rules.Wan5,
+				rules.Wan7, rules.Wan8, rules.Suo1, rules.Suo2,
+				rules.Suo4, rules.Suo5, rules.Suo7, rules.Suo8,
+				rules.Tong1, rules.Tong2, rules.Tong7, rules.RedDragon,
+			},
+			rules.Seat3: {
+				rules.Wan3, rules.Wan6, rules.Wan7, rules.Wan9,
+				rules.Suo3, rules.Suo6, rules.Suo7, rules.Suo9,
+				rules.Tong3, rules.Tong4, rules.Tong6, rules.Tong8,
+				rules.SouthWind, rules.WestWind, rules.GreenDragon, rules.WhiteDragon,
+			},
+			rules.Seat4: {
+				rules.Wan3, rules.Wan6, rules.Wan7, rules.Wan9,
+				rules.Suo3, rules.Suo6, rules.Suo7, rules.Suo9,
+				rules.Tong3, rules.Tong5, rules.Tong9, rules.EastWind,
+				rules.SouthWind, rules.WestWind, rules.RedDragon, rules.RedDragon,
+			},
+		}
+	}
+
+	startAfterSeat2Draw := func(t *testing.T, drawnTile rules.Tile) *rules.MatchEngine {
+		t.Helper()
+		m, err := rules.NewMatchEngine(
+			nil,
+			rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+				return buildDeterministicWall(t, rules.Seat1, makeBaseHands(), rules.NorthWind, []rules.Tile{drawnTile}), nil
+			}),
+			rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+		)
+		if err != nil {
+			t.Fatalf("NewMatchEngine: %v", err)
+		}
+		if _, err := m.StartMatch(makeSnapshotBalances()); err != nil {
+			t.Fatalf("StartMatch: %v", err)
+		}
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat: rules.Seat1,
+			Kind: rules.ActionDiscard,
+			Tile: rules.NorthWind,
+		}, 0); err != nil {
+			t.Fatalf("Seat1 discard NorthWind: %v", err)
+		}
+		// Seat2 is in WaitDraw before drawing: no seat should have LastDrawn.
+		assertAllSeatsLastDrawnInvalid(t, m, "before Seat2 draw")
+
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat: rules.Seat2,
+			Kind: rules.ActionDraw,
+		}, 0); err != nil {
+			t.Fatalf("Seat2 draw: %v", err)
+		}
+		snap2, ok := m.HandSnapshotFor(rules.Seat2)
+		if !ok || snap2.Private.LastDrawn != drawnTile {
+			t.Fatalf("after Seat2 draw: ok=%v LastDrawn=%v, want %v", ok, snap2.Private.LastDrawn, drawnTile)
+		}
+		return m
+	}
+
+	t.Run("ChowClearsLastDrawnAndDoesNotLeakOpponentDraw", func(t *testing.T) {
+		t.Parallel()
+		m := startAfterSeat2Draw(t, rules.Wan3)
+
+		// Seat2 discards Tong7, opening a Chow claim window for Seat3.
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat: rules.Seat2,
+			Kind: rules.ActionDiscard,
+			Tile: rules.Tong7,
+		}, 0); err != nil {
+			t.Fatalf("Seat2 discard Tong7: %v", err)
+		}
+		assertAllSeatsLastDrawnInvalid(t, m, "during Chow claim window")
+
+		// Seat3 (who also holds Wan3!) claims Chow on Tong7 -> enters PhaseWaitDiscard.
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat:  rules.Seat3,
+			Kind:  rules.ActionClaim,
+			Claim: rules.ClaimChow,
+			Chow:  rules.ChowOption{Tiles: [3]rules.Tile{rules.Tong6, rules.Tong7, rules.Tong8}},
+		}, 0); err != nil {
+			t.Fatalf("Seat3 ClaimChow: %v", err)
+		}
+		assertAllSeatsLastDrawnInvalid(t, m, "after Seat3 Chow")
+	})
+
+	t.Run("PongClearsLastDrawnAndDoesNotLeakOpponentDraw", func(t *testing.T) {
+		t.Parallel()
+		m := startAfterSeat2Draw(t, rules.Wan3)
+
+		// Seat2 discards RedDragon, opening a Pong claim window for Seat4.
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat: rules.Seat2,
+			Kind: rules.ActionDiscard,
+			Tile: rules.RedDragon,
+		}, 0); err != nil {
+			t.Fatalf("Seat2 discard RedDragon: %v", err)
+		}
+		assertAllSeatsLastDrawnInvalid(t, m, "during Pong claim window")
+
+		// Seat4 (who also holds Wan3!) claims Pong on RedDragon -> enters PhaseWaitDiscard.
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat:  rules.Seat4,
+			Kind:  rules.ActionClaim,
+			Claim: rules.ClaimPong,
+		}, 0); err != nil {
+			t.Fatalf("Seat4 ClaimPong: %v", err)
+		}
+		assertAllSeatsLastDrawnInvalid(t, m, "after Seat4 Pong")
+	})
+
+	t.Run("SelfDeclarePassPreservesOwnLastDrawn", func(t *testing.T) {
+		t.Parallel()
+		hands := makeBaseHands()
+		// Give Seat1 four Wan1 so dealer enters PhaseWaitSelfDeclare with ConcealedKong option.
+		hands[rules.Seat1] = []rules.Tile{
+			rules.Wan1, rules.Wan1, rules.Wan1, rules.Wan1,
+			rules.Wan4, rules.Wan5, rules.Wan6, rules.Wan8,
+			rules.Suo1, rules.Suo2, rules.Suo4, rules.Suo5,
+			rules.Suo6, rules.Suo8, rules.Tong1, rules.Tong2,
+		}
+		// Remove Seat2's Wan1 so total Wan1 stays <= 4.
+		hands[rules.Seat2][0] = rules.Tong4
+
+		m, err := rules.NewMatchEngine(
+			nil,
+			rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+				return buildDeterministicWall(t, rules.Seat1, hands, rules.WhiteDragon, nil), nil
+			}),
+			rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+		)
+		if err != nil {
+			t.Fatalf("NewMatchEngine: %v", err)
+		}
+		if _, err := m.StartMatch(makeSnapshotBalances()); err != nil {
+			t.Fatalf("StartMatch: %v", err)
+		}
+		if _, err := m.Apply(rules.PlayerAction{
+			Seat:        rules.Seat1,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclarePass,
+		}, 0); err != nil {
+			t.Fatalf("Seat1 SelfDeclarePass: %v", err)
+		}
+
+		snap1, ok := m.HandSnapshotFor(rules.Seat1)
+		if !ok {
+			t.Fatal("HandSnapshotFor(Seat1) = false")
+		}
+		if snap1.Private.LastDrawn != rules.WhiteDragon {
+			t.Fatalf("after SelfDeclarePass: Seat1 LastDrawn = %v, want WhiteDragon", snap1.Private.LastDrawn)
+		}
+	})
+}

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -443,5 +445,193 @@ func TestRenderTableCanvas_NoLingeringHighlightsWhenInactiveOrSettled(t *testing
 		if drawCanvas.CellAt(16, 45).Rune == '摸' || drawCanvas.CellAt(16, 45).Style.Reverse {
 			t.Fatalf("overlay %v unexpectedly rendered 摸牌 badge", overlay)
 		}
+	}
+}
+
+func TestRenderTableCanvas_PostMeldSelfHandStrictlySortedWithRightmostExtra(t *testing.T) {
+	t.Parallel()
+
+	buildWall := func(t *testing.T, hands map[rules.Seat][]rules.Tile, dealerExtra rules.Tile, drawQueue []rules.Tile) *rules.Wall {
+		t.Helper()
+		var used [rules.TileMax + 1]int
+		tiles := make([]rules.Tile, 0, rules.TotalDeckTiles)
+		add := func(ts ...rules.Tile) {
+			for _, tile := range ts {
+				used[tile]++
+				tiles = append(tiles, tile)
+			}
+		}
+		for _, seat := range rules.AllSeats {
+			add(hands[seat]...)
+		}
+		add(dealerExtra)
+		add(drawQueue...)
+		for _, tile := range rules.FullDeck() {
+			maxCount := 4
+			if tile.IsFlower() {
+				maxCount = 1
+			}
+			if used[tile] < maxCount {
+				used[tile]++
+				tiles = append(tiles, tile)
+			}
+		}
+		w, err := rules.NewWallFromTiles(tiles)
+		if err != nil {
+			t.Fatalf("NewWallFromTiles: %v", err)
+		}
+		return w
+	}
+
+	cases := []struct {
+		name         string
+		discardTile  rules.Tile
+		claimer      rules.Seat
+		claimAction  rules.PlayerAction
+		wantRightEnd rules.Tile
+	}{
+		{
+			name:        "after_chow",
+			discardTile: rules.Tong7,
+			claimer:     rules.Seat3,
+			claimAction: rules.PlayerAction{
+				Seat:  rules.Seat3,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimChow,
+				Chow:  rules.ChowOption{Tiles: [3]rules.Tile{rules.Tong6, rules.Tong7, rules.Tong8}},
+			},
+			wantRightEnd: rules.GreenDragon,
+		},
+		{
+			name:        "after_pong",
+			discardTile: rules.RedDragon,
+			claimer:     rules.Seat4,
+			claimAction: rules.PlayerAction{
+				Seat:  rules.Seat4,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimPong,
+			},
+			wantRightEnd: rules.WestWind,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hands := map[rules.Seat][]rules.Tile{
+				rules.Seat1: {
+					rules.Wan1, rules.Wan2, rules.Wan4, rules.Wan5,
+					rules.Wan6, rules.Wan8, rules.Suo1, rules.Suo2,
+					rules.Suo4, rules.Suo5, rules.Suo6, rules.Suo8,
+					rules.Tong1, rules.Tong2, rules.Tong4, rules.EastWind,
+				},
+				rules.Seat2: {
+					rules.Wan1, rules.Wan2, rules.Wan4, rules.Wan5,
+					rules.Wan7, rules.Wan8, rules.Suo1, rules.Suo2,
+					rules.Suo4, rules.Suo5, rules.Suo7, rules.Suo8,
+					rules.Tong1, rules.Tong2, rules.Tong7, rules.RedDragon,
+				},
+				rules.Seat3: {
+					rules.Wan3, rules.Wan6, rules.Wan7, rules.Wan9,
+					rules.Suo3, rules.Suo6, rules.Suo7, rules.Suo9,
+					rules.Tong3, rules.Tong4, rules.Tong6, rules.Tong8,
+					rules.SouthWind, rules.WestWind, rules.GreenDragon, rules.WhiteDragon,
+				},
+				rules.Seat4: {
+					rules.Wan3, rules.Wan6, rules.Wan7, rules.Wan9,
+					rules.Suo3, rules.Suo6, rules.Suo7, rules.Suo9,
+					rules.Tong3, rules.Tong5, rules.Tong9, rules.EastWind,
+					rules.SouthWind, rules.WestWind, rules.RedDragon, rules.RedDragon,
+				},
+			}
+
+			m, err := rules.NewMatchEngine(
+				nil,
+				rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+					return buildWall(t, hands, rules.NorthWind, []rules.Tile{rules.Wan3}), nil
+				}),
+				rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+			)
+			if err != nil {
+				t.Fatalf("NewMatchEngine: %v", err)
+			}
+			balances := map[rules.Seat]int{
+				rules.Seat1: 20000, rules.Seat2: 20000, rules.Seat3: 20000, rules.Seat4: 20000,
+			}
+			if _, err := m.StartMatch(balances); err != nil {
+				t.Fatalf("StartMatch: %v", err)
+			}
+			if _, err := m.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.NorthWind}, 0); err != nil {
+				t.Fatalf("Seat1 discard: %v", err)
+			}
+			// Seat2 secretly draws Wan3 (which claimer also holds in mid-hand), then discards tc.discardTile.
+			if _, err := m.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDraw}, 0); err != nil {
+				t.Fatalf("Seat2 draw: %v", err)
+			}
+			if _, err := m.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: tc.discardTile}, 0); err != nil {
+				t.Fatalf("Seat2 discard %v: %v", tc.discardTile, err)
+			}
+			if _, err := m.Apply(tc.claimAction, 0); err != nil {
+				t.Fatalf("claim %s: %v", tc.name, err)
+			}
+
+			snap, ok := m.HandSnapshotFor(tc.claimer)
+			if !ok {
+				t.Fatalf("HandSnapshotFor(%v) = false", tc.claimer)
+			}
+			if snap.Private.LastDrawn != rules.TileInvalid {
+				t.Fatalf("post-meld Private.LastDrawn = %v, want TileInvalid", snap.Private.LastDrawn)
+			}
+
+			state := sampleTableRenderState()
+			state.ViewerSeat = tc.claimer
+			state.Snapshot = &snap
+			state.InputMode = InputModePlay
+			state.PlaySub = PlaySubWaitThrow
+			state.SelectedTileIdx = 99
+
+			canvas, cx, cy := RenderTableCanvas(state)
+			if cx != 45 || cy != 15 {
+				t.Fatalf("cursor = (%d,%d), want (45,15)", cx, cy)
+			}
+			if canvas.CellAt(15, 45).Rune != 'N' || !canvas.CellAt(15, 45).Style.Reverse {
+				t.Fatalf("rightmost slot (15,45) = (%q, rev=%v), want ('N', rev=true)",
+					canvas.CellAt(15, 45).Rune, canvas.CellAt(15, 45).Style.Reverse)
+			}
+
+			want := slices.Clone(snap.Private.Concealed)
+			slices.Sort(want)
+			if len(want) != 14 {
+				t.Fatalf("concealed len = %d, want 14", len(want))
+			}
+			if want[13] != tc.wantRightEnd {
+				t.Fatalf("sorted rightmost tile = %v, want %v", want[13], tc.wantRightEnd)
+			}
+
+			// Verify all 13 main-hand slots are rendered in strict ascending order.
+			for i := range 13 {
+				col := 12 + 2*(16-13+i)
+				wantTop, wantBot, ok := TileFace(want[i])
+				if !ok {
+					t.Fatalf("TileFace(%v) = false", want[i])
+				}
+				gotTop, gotBot := canvas.CellAt(16, col).Rune, canvas.CellAt(17, col).Rune
+				if gotTop != wantTop || gotBot != wantBot {
+					t.Fatalf("main slot %d (col %d) = %c%c, want %c%c (%v)",
+						i, col, gotTop, gotBot, wantTop, wantBot, want[i])
+				}
+			}
+
+			// Verify the pre-selected rightmost slot (col 45) holds the highest sorted tile, NOT opponent's Wan3.
+			wantExtraTop, wantExtraBot, ok := TileFace(tc.wantRightEnd)
+			if !ok {
+				t.Fatalf("TileFace(%v) = false", tc.wantRightEnd)
+			}
+			gotTop, gotBot := canvas.CellAt(16, 45).Rune, canvas.CellAt(17, 45).Rune
+			if gotTop != wantExtraTop || gotBot != wantExtraBot {
+				t.Fatalf("rightmost slot (col 45) = %c%c, want %c%c (%v)",
+					gotTop, gotBot, wantExtraTop, wantExtraBot, tc.wantRightEnd)
+			}
+		})
 	}
 }
