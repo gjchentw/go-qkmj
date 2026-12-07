@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/rules"
+	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
 const classicRuleSep = "--------------------------------------------------"
@@ -69,20 +71,42 @@ func FormatWelcomeBanner(version, nodeName string) []string {
 	}
 }
 
-// FormatLoginGreeting formats the post-login greeting banner, optional relief notice, and prompt hint.
+// FormatLoginGreeting formats the post-login greeting banner, VIP/admin welcome, optional relief notice, and prompt hint.
 func FormatLoginGreeting(acc lobby.AccountInfo, onlineCount int, relief bool, gs GlyphSet) []string {
 	stars := strings.Repeat(gs.Star, 3)
+	isAdmin := acc.HasRole(lobby.RoleAdmin)
+	tier := rules.VIPLevelForExp(acc.Exp).Tier()
+	maxBase, maxPerFan := rules.ServeStakesCap(acc.Exp, isAdmin)
+
+	var vipLine string
+	switch {
+	case isAdmin:
+		vipLine = gs.Bullet + "親愛的 QKMJ 系統管理者，歡迎光臨！"
+	case tier.Level > rules.VIPLevelGeneral:
+		vipLine = fmt.Sprintf("%s親愛的%s VIP 使用者，歡迎光臨！", gs.Bullet, tier.Name)
+	default:
+		vipLine = gs.Bullet + "本站設有 VIP 等級制度，累積經驗值即可獲得 VIP 卡！"
+	}
+
 	lines := []string{
 		fmt.Sprintf("%s 歡迎 %s 來到ＱＫ麻將 %s", stars, acc.Username, stars),
+		vipLine,
 		fmt.Sprintf("%s目前上線人數: %d 人", gs.Bullet, onlineCount),
-		fmt.Sprintf("%s名稱:%s", gs.Bullet, acc.Username),
-		fmt.Sprintf("%s金額:%d 上線次數:%d 已玩局數:%d", gs.Bullet, acc.Balance, acc.LoginCount, acc.GamesPlayed),
+		fmt.Sprintf("%s名稱:%s  等級:%s（底/台上限 %d/%d）", gs.Bullet, acc.Username, accountTierLabel(acc), maxBase, maxPerFan),
+		fmt.Sprintf("%s金額:%d 經驗值:%d 上線次數:%d 已玩局數:%d", gs.Bullet, acc.Balance, acc.Exp, acc.LoginCount, acc.GamesPlayed),
 	}
 	if relief {
 		lines = append(lines, gs.Bullet+"系統已為您補足救濟金至 20000 元！")
 	}
 	lines = append(lines, "請打 /HELP 查看簡單指令說明，/QUIT 離開")
 	return lines
+}
+
+func accountTierLabel(acc lobby.AccountInfo) string {
+	if acc.HasRole(lobby.RoleAdmin) {
+		return "管理者"
+	}
+	return rules.VIPLevelForExp(acc.Exp).Name()
 }
 
 // FormatHelpLines formats HelpEvent entries aligned to classic QKMJ columns.
@@ -123,21 +147,29 @@ func FormatPlayerListLines(ev lobby.PlayerListEvent) []string {
 	return lines
 }
 
-// FormatTableListLines formats /table and /free output using full-width seat counts.
+// FormatTableListLines formats /table and /free output using full-width seat counts and stakes column.
 func FormatTableListLines(ev lobby.TableListEvent) []string {
 	lines := make([]string, 0, 4+len(ev.Tables))
 	lines = append(lines,
-		"   桌長       人數  附註",
+		"   桌長       人數  底/台      附註",
 		classicRuleSep,
 	)
 	for _, tbl := range ev.Tables {
 		host := PadRightWidth(tbl.HostUsername, 10, GlyphModeNarrow)
 		cnt := PadRightWidth(FormatFullWidthNumber(tbl.SeatedCount, 1), 4, GlyphModeNarrow)
+		base, perFan := tbl.Base, tbl.PerFan
+		if base <= 0 {
+			base = rules.MinTableBase
+		}
+		if perFan <= 0 {
+			perFan = rules.MinTablePerFan
+		}
+		stakes := PadRightWidth(fmt.Sprintf("%d/%d", base, perFan), 10, GlyphModeNarrow)
 		note := tbl.Note
 		if tbl.HasPassword {
 			note = "[密碼] " + note
 		}
-		lines = append(lines, fmt.Sprintf("   %s %s  %s", host, cnt, note))
+		lines = append(lines, fmt.Sprintf("   %s %s  %s %s", host, cnt, stakes, note))
 	}
 	lines = append(lines, classicRuleSep, fmt.Sprintf("共 %d 桌", len(ev.Tables)))
 	return lines
@@ -184,12 +216,21 @@ func FormatFindLines(ev lobby.FindEvent, gs GlyphSet) []string {
 	return lines
 }
 
-// FormatStatLines formats /stat output for players and built-in bots.
+// FormatStatLines formats /stat output for players and built-in bots including VIP tier, EXP, and online status.
 func FormatStatLines(ev lobby.StatEvent, gs GlyphSet) []string {
 	rankStr := "無"
 	if ev.Rank.Qualified {
 		rankStr = fmt.Sprintf("%d/%d", ev.Rank.Rank, ev.Rank.Total)
 	}
+	status := "不在線上"
+	if ev.Online {
+		if ev.HostUsername != "" {
+			status = fmt.Sprintf("在 %s 桌內", ev.HostUsername)
+		} else {
+			status = "閒置中"
+		}
+	}
+	maxBase, maxPerFan := rules.ServeStakesCap(ev.Account.Exp, ev.Account.HasRole(lobby.RoleAdmin))
 	return []string{
 		fmt.Sprintf("%s目前上線人數: %d 人", gs.Bullet, ev.OnlineCount),
 		fmt.Sprintf("%s名稱:%s", gs.Bullet, ev.Account.Username),
@@ -200,6 +241,24 @@ func FormatStatLines(ev lobby.StatEvent, gs GlyphSet) []string {
 			ev.Account.LoginCount,
 			ev.Account.GamesPlayed,
 		),
+		fmt.Sprintf("%s經驗值:%d 等級:%s(%d/%d) 狀態:%s",
+			gs.Bullet,
+			ev.Account.Exp,
+			accountTierLabel(ev.Account),
+			maxBase,
+			maxPerFan,
+			status,
+		),
+	}
+}
+
+// FormatLevelUpLines formats an in-table VIP level-up celebration notice.
+func FormatLevelUpLines(ev table.LevelUpEvent, gs GlyphSet) []string {
+	stars := strings.Repeat(gs.Star, 3)
+	tier := ev.NewLevel.Tier()
+	return []string{
+		fmt.Sprintf("%s 感謝你對 QKMJ 的愛用，%s 已升等為「%s」（底/台上限 %d/%d） %s",
+			stars, ev.Username, tier.Name, tier.MaxBase, tier.MaxPerFan, stars),
 	}
 }
 

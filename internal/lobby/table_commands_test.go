@@ -366,3 +366,126 @@ func TestLobby_TableID_BootScopedUniqueAcrossSameNodeName(t *testing.T) {
 		t.Fatalf("distinct lobbies collided on bootID: %q", boot1a)
 	}
 }
+
+func TestLobby_VIPStakes_ServJoinBotExemptionAndFreshExp(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	st := newFakeAccountStore()
+	st.seedAccount("IronHost", "password123", RolePlayer)
+	st.setExp("IronHost", 10000) // Lv2 鐵卡: cap 1000/500
+	st.seedAccount("GeneralP", "password123", RolePlayer)
+	st.seedAccount("TinP", "password123", RolePlayer)
+	st.setExp("TinP", 5000) // Lv1 錫卡: join cap 1000/500
+	st.seedAccount("AdminP", "password123", RoleAdmin)
+
+	botFactory := newStubBotFactory("QKMJ0")
+	lb, err := NewLobby(
+		ctx,
+		st,
+		WithNodeName("vip-node"),
+		WithBotFactory(botFactory),
+		WithRNGFactory(func() rand.Source { return rand.NewPCG(9, 10) }),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewLobby: %v", err)
+	}
+	defer lb.Close()
+
+	mustLogin := func(name string) *ClientSession {
+		t.Helper()
+		s, _, err := lb.Login(ctx, name, "password123", false)
+		if err != nil {
+			t.Fatalf("Login(%s): %v", name, err)
+		}
+		return s
+	}
+	iron := mustLogin("IronHost")
+	gen := mustLogin("GeneralP")
+	tin := mustLogin("TinP")
+	adm := mustLogin("AdminP")
+
+	// 1. General player rejected for invalid syntax, below-min stakes, and above-cap stakes.
+	for _, cmd := range []string{"/serv bad/stakes", "/serv 400 200", "/serv 600/300"} {
+		if err := lb.ExecuteLine(ctx, gen.ID(), cmd); err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		notice := expectEvent[NoticeEvent](t, gen.Events())
+		if !notice.IsError {
+			t.Fatalf("%s expected error notice, got %+v", cmd, notice)
+		}
+	}
+
+	// 2. Iron VIP opens 1000/500 password table using slash syntax; verify summary, notice, /free, and /stat.
+	if err := lb.ExecuteLine(ctx, iron.ID(), "/serv 1000/500 pw1"); err != nil {
+		t.Fatalf("IronHost /serv: %v", err)
+	}
+	attached := expectEvent[TableAttachedEvent](t, iron.Events())
+	if attached.Summary.Base != 1000 || attached.Summary.PerFan != 500 || !attached.Summary.HasPassword {
+		t.Fatalf("Summary = %+v, want 1000/500 passworded", attached.Summary)
+	}
+	openNotice := expectEvent[NoticeEvent](t, iron.Events())
+	if openNotice.IsError || !strings.Contains(openNotice.Text, "開桌: 底/台 1000/500") {
+		t.Fatalf("open notice = %+v", openNotice)
+	}
+
+	if err := lb.ExecuteLine(ctx, gen.ID(), "/free"); err != nil {
+		t.Fatalf("/free: %v", err)
+	}
+	tl := expectEvent[TableListEvent](t, gen.Events())
+	if len(tl.Tables) != 1 || tl.Tables[0].Base != 1000 || tl.Tables[0].PerFan != 500 {
+		t.Fatalf("/free listings = %+v, want Base=1000 PerFan=500", tl.Tables)
+	}
+
+	if err := lb.ExecuteLine(ctx, gen.ID(), "/stat IronHost"); err != nil {
+		t.Fatalf("/stat IronHost: %v", err)
+	}
+	stat := expectEvent[StatEvent](t, gen.Events())
+	if stat.Account.Exp != 10000 || !stat.Online || stat.HostUsername != "IronHost" {
+		t.Fatalf("StatEvent = %+v, want Exp=10000 Online=true HostUsername=IronHost", stat)
+	}
+
+	// 3. Level 0 player is denied from joining 1000/500 table.
+	if err := lb.ExecuteLine(ctx, gen.ID(), "/join IronHost pw1"); err != nil {
+		t.Fatalf("GeneralP /join: %v", err)
+	}
+	denyNotice := expectEvent[NoticeEvent](t, gen.Events())
+	if !denyNotice.IsError || !strings.Contains(denyNotice.Text, "你的等級不夠") {
+		t.Fatalf("GeneralP join notice = %+v, want level denied", denyNotice)
+	}
+
+	// 4. Level 1 Tin player CAN join 1000/500 (next tier Iron cap).
+	if err := lb.ExecuteLine(ctx, tin.ID(), "/join IronHost pw1"); err != nil {
+		t.Fatalf("TinP /join: %v", err)
+	}
+	tinAttached := expectEvent[TableAttachedEvent](t, tin.Events())
+	if tinAttached.Summary.Base != 1000 || tinAttached.Summary.PerFan != 500 {
+		t.Fatalf("TinP joined summary = %+v", tinAttached.Summary)
+	}
+
+	// 5. RoleAdmin (Exp=0) CAN join 1000/500, and host CAN summon /ai bot on 1000/500 table.
+	if err := lb.ExecuteLine(ctx, adm.ID(), "/join IronHost pw1"); err != nil {
+		t.Fatalf("AdminP /join: %v", err)
+	}
+	_ = expectEvent[TableAttachedEvent](t, adm.Events())
+
+	if err := lb.ExecuteLine(ctx, iron.ID(), "/ai"); err != nil {
+		t.Fatalf("IronHost /ai: %v", err)
+	}
+	aiNotice := expectEvent[NoticeEvent](t, iron.Events())
+	if aiNotice.IsError {
+		t.Fatalf("/ai on high-stakes table failed: %+v", aiNotice)
+	}
+
+	// 6. Fresh EXP refresh without re-login: GeneralP levels up to Tin (5000) in store and immediately serves 600/300.
+	st.setExp("GeneralP", 5000)
+	if err := lb.ExecuteLine(ctx, gen.ID(), "/serv 600 300"); err != nil {
+		t.Fatalf("GeneralP /serv 600 300 after exp refresh: %v", err)
+	}
+	genAttached := expectEvent[TableAttachedEvent](t, gen.Events())
+	if genAttached.Summary.Base != 600 || genAttached.Summary.PerFan != 300 {
+		t.Fatalf("GeneralP fresh-exp /serv summary = %+v, want 600/300", genAttached.Summary)
+	}
+	_ = expectEvent[NoticeEvent](t, gen.Events())
+}

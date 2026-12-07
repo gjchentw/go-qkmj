@@ -170,6 +170,8 @@ type Summary struct {
 	NodeName     string
 	HostUsername string
 	Note         string
+	Base         int
+	PerFan       int
 	Muted        bool
 	HasPassword  bool
 	State        State
@@ -197,6 +199,8 @@ type tableConfig struct {
 	host          PlayerIdentity
 	rng           rand.Source
 	note          string
+	base          int
+	perFan        int
 	muted         bool
 	password      string
 	settler       HandSettler
@@ -225,6 +229,19 @@ func WithNodeName(name string) Option {
 func WithNote(note string) Option {
 	return func(c *tableConfig) error {
 		c.note = strings.TrimSpace(note)
+		return nil
+	}
+}
+
+// WithStakes sets the table's base and per-fan stakes (must be at least 500/200).
+func WithStakes(base, perFan int) Option {
+	return func(c *tableConfig) error {
+		if base < rules.MinTableBase || perFan < rules.MinTablePerFan {
+			return fmt.Errorf("stakes %d/%d below minimum %d/%d: %w",
+				base, perFan, rules.MinTableBase, rules.MinTablePerFan, ErrInvalidConfig)
+		}
+		c.base = base
+		c.perFan = perFan
 		return nil
 	}
 }
@@ -350,6 +367,8 @@ func applyOptions(id string, host PlayerIdentity, rng rand.Source, opts ...Optio
 		nodeName:      "local",
 		host:          PlayerIdentity{Username: strings.TrimSpace(host.Username), Balance: host.Balance, IsBot: false},
 		rng:           rng,
+		base:          rules.MinTableBase,
+		perFan:        rules.MinTablePerFan,
 		clock:         time.Now,
 		handIDGen:     defaultHandIDGenerator,
 		logger:        slog.Default(),
@@ -364,5 +383,6 @@ func applyOptions(id string, host PlayerIdentity, rng rand.Source, opts ...Optio
 			return tableConfig{}, err
 		}
 	}
+	cfg.matchOpts = append([]rules.MatchOption{rules.WithStakes(cfg.base, cfg.perFan)}, cfg.matchOpts...)
 	return cfg, nil
 }

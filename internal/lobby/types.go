@@ -239,6 +239,7 @@ type AccountInfo struct {
 	ID             int64
 	Username       string
 	Balance        int64
+	Exp            int64
 	GamesPlayed    int64
 	SelfDrawWins   int64
 	DiscardWins    int64
@@ -329,6 +330,8 @@ type TableListing struct {
 	TableID      string
 	HostUsername string
 	Note         string
+	Base         int
+	PerFan       int
 	State        table.State
 	SeatedCount  int
 	MaxSeats     int

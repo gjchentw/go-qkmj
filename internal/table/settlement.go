@@ -61,9 +61,11 @@ func (t *Table) buildSettlementRequest(ev rules.HandSettledEvent) SettlementRequ
 		if slot != nil {
 			username = slot.identity.Username
 		}
+		delta := int64(ev.Balances[s].Delta)
 		entry := SettlementEntry{
 			Username:       username,
-			Delta:          int64(ev.Balances[s].Delta),
+			Delta:          delta,
+			ExpDelta:       rules.ExpDeltaForHand(delta, ev.IncrementPlayedCount),
 			IncrementGames: ev.IncrementPlayedCount,
 			Draw:           isDraw,
 		}
@@ -106,12 +108,14 @@ func (t *Table) processMatchEvents(actorCtx context.Context, events []rules.Even
 	for _, ev := range events {
 		switch typed := ev.(type) {
 		case rules.HandSettledEvent:
-			if err := t.persistSettlement(actorCtx, typed); err != nil {
+			res, err := t.persistSettlement(actorCtx, typed)
+			if err != nil {
 				t.handleSettlementFailure(actorCtx, t.currentHandID(), err)
 				return
 			}
 			t.applySettledBalances(typed)
 			t.routeSingleRulesEvent(ev)
+			t.broadcastLevelUps(res)
 		case rules.MatchProgressedEvent:
 			t.advanceHand()
 			t.routeSingleRulesEvent(ev)
@@ -121,17 +125,35 @@ func (t *Table) processMatchEvents(actorCtx context.Context, events []rules.Even
 	}
 }
 
-func (t *Table) persistSettlement(actorCtx context.Context, ev rules.HandSettledEvent) error {
+func (t *Table) persistSettlement(actorCtx context.Context, ev rules.HandSettledEvent) (SettlementResult, error) {
 	if t.settler == nil {
-		return nil
+		return SettlementResult{}, nil
 	}
 	req := t.buildSettlementRequest(ev)
 	settleCtx, cancel := context.WithTimeout(actorCtx, t.settleTimeout)
 	defer cancel()
-	if err := t.settler.SettleHand(settleCtx, req); err != nil {
-		return fmt.Errorf("settle hand %s: %w", req.HandID, err)
+	res, err := t.settler.SettleHand(settleCtx, req)
+	if err != nil {
+		return SettlementResult{}, fmt.Errorf("settle hand %s: %w", req.HandID, err)
 	}
-	return nil
+	return res, nil
+}
+
+func (t *Table) broadcastLevelUps(res SettlementResult) {
+	for _, seatOut := range res.Seats {
+		oldLv := rules.VIPLevelForExp(seatOut.OldExp)
+		newLv := rules.VIPLevelForExp(seatOut.NewExp)
+		if newLv <= oldLv {
+			continue
+		}
+		t.broadcastEvent(LevelUpEvent{
+			Seat:     t.findSeatByUsername(seatOut.Username),
+			Username: seatOut.Username,
+			OldLevel: oldLv,
+			NewLevel: newLv,
+			NewExp:   seatOut.NewExp,
+		})
+	}
 }
 
 func (t *Table) applySettledBalances(ev rules.HandSettledEvent) {

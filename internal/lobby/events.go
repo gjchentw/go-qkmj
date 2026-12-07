@@ -63,11 +63,13 @@ type FindEvent struct {
 
 func (FindEvent) lobbyEvent() {}
 
-// StatEvent delivers a player's or built-in bot's account stats and global rank (/stat).
+// StatEvent delivers a player's or built-in bot's account stats, global rank, and live presence (/stat).
 type StatEvent struct {
-	Account     AccountInfo
-	Rank        AccountRank
-	OnlineCount int
+	Account      AccountInfo
+	Rank         AccountRank
+	OnlineCount  int
+	Online       bool
+	HostUsername string
 }
 
 func (StatEvent) lobbyEvent() {}

@@ -452,3 +452,40 @@ func TestParseCommand_ClassicAliasesModernAndDeprecated(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCommand_ServStakesAndPassword(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		input string
+		want  ServCommand
+	}{
+		{"bare", "/serv", ServCommand{}},
+		{"password_only", "/serv secret", ServCommand{Password: "secret"}},
+		{"numeric_password_backward_compat", "/serv 1234", ServCommand{Password: "1234"}},
+		{"slash_stakes_only", "/serv 1000/500", ServCommand{Base: 1000, PerFan: 500, HasCustomStakes: true}},
+		{"slash_stakes_with_password", "/s 1000/500 pass123", ServCommand{Base: 1000, PerFan: 500, HasCustomStakes: true, Password: "pass123"}},
+		{"space_stakes_only", "/open 1400 700", ServCommand{Base: 1400, PerFan: 700, HasCustomStakes: true}},
+		{"space_stakes_with_password", "/serv 1400 700 pw", ServCommand{Base: 1400, PerFan: 700, HasCustomStakes: true, Password: "pw"}},
+		{"invalid_slash_non_int", "/serv 1000/abc", ServCommand{InvalidStakes: "1000/abc"}},
+		{"invalid_slash_extra_slash", "/serv 1000/500/1", ServCommand{InvalidStakes: "1000/500/1"}},
+		{"invalid_slash_with_pw", "/serv /500 pw", ServCommand{InvalidStakes: "/500"}},
+		{"invalid_two_non_int", "/serv foo bar", ServCommand{InvalidStakes: "foo bar"}},
+		{"invalid_three_non_int", "/serv foo 500 pw", ServCommand{InvalidStakes: "foo 500 pw"}},
+		{"invalid_too_many_args", "/serv 1000 500 pw extra", ServCommand{InvalidStakes: "1000 500 pw extra"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := ParseCommand(tc.input).(ServCommand)
+			if !ok {
+				t.Fatalf("ParseCommand(%q) = %T, want ServCommand", tc.input, ParseCommand(tc.input))
+			}
+			if got != tc.want {
+				t.Fatalf("ParseCommand(%q) = %+v, want %+v", tc.input, got, tc.want)
+			}
+		})
+	}
+}

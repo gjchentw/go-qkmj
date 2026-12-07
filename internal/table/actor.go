@@ -36,6 +36,8 @@ type Table struct {
 	id            string
 	nodeName      string
 	password      string
+	base          int
+	perFan        int
 	eventBuffer   int
 	settleTimeout time.Duration
 	rng           rand.Source
@@ -106,6 +108,8 @@ func NewTable(
 		id:            cfg.tableID,
 		nodeName:      cfg.nodeName,
 		password:      cfg.password,
+		base:          cfg.base,
+		perFan:        cfg.perFan,
 		eventBuffer:   cfg.eventBuffer,
 		settleTimeout: cfg.settleTimeout,
 		rng:           cfg.rng,
@@ -136,6 +140,9 @@ func NewTable(
 
 // ID returns the immutable table identifier.
 func (t *Table) ID() string { return t.id }
+
+// Stakes returns the immutable base and per-fan stakes configured for this table.
+func (t *Table) Stakes() (base, perFan int) { return t.base, t.perFan }
 
 // Done returns a channel that closes after the actor goroutine and all table-managed bots have stopped.
 func (t *Table) Done() <-chan struct{} { return t.done }
@@ -735,6 +742,8 @@ func (t *Table) buildSummary() Summary {
 		NodeName:     t.nodeName,
 		HostUsername: t.hostUsername,
 		Note:         t.note,
+		Base:         t.base,
+		PerFan:       t.perFan,
 		Muted:        t.muted,
 		HasPassword:  t.password != "",
 		State:        t.state,

@@ -189,18 +189,22 @@ func TestStoreAdapter_ErrorMappingAndPorts(t *testing.T) {
 	}
 
 	// table.HandSettler port: SettleHand + RecordAbandonedHand + GetAccountRank.
-	if err := adapter.SettleHand(ctx, table.SettlementRequest{
+	settleRes, err := adapter.SettleHand(ctx, table.SettlementRequest{
 		HandID:    "hand-1",
 		NodeName:  "node-1",
 		EndReason: "discard_win",
 		Entries: []table.SettlementEntry{
-			{Username: "Alice", Delta: 1500, IncrementGames: true, DiscardWin: true},
-			{Username: "Bob", Delta: -1500, IncrementGames: true, DealIn: true},
-			{Username: "QKMJ0", Delta: 0, IncrementGames: true},
-			{Username: "QKMJ1", Delta: 0, IncrementGames: true},
+			{Username: "Alice", Delta: 1500, ExpDelta: 15, IncrementGames: true, DiscardWin: true},
+			{Username: "Bob", Delta: -1500, ExpDelta: 5, IncrementGames: true, DealIn: true},
+			{Username: "QKMJ0", Delta: 0, ExpDelta: 10, IncrementGames: true},
+			{Username: "QKMJ1", Delta: 0, ExpDelta: 10, IncrementGames: true},
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("SettleHand: %v", err)
+	}
+	if len(settleRes.Seats) != 4 || settleRes.Seats[0].OldExp != 0 || settleRes.Seats[0].NewExp != 15 {
+		t.Fatalf("SettleHand result = %+v", settleRes)
 	}
 	if err := adapter.RecordAbandonedHand(ctx, "Bob"); err != nil {
 		t.Fatalf("RecordAbandonedHand: %v", err)

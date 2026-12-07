@@ -80,3 +80,15 @@ type SettlementFailedEvent struct {
 }
 
 func (SettlementFailedEvent) tableEvent() {}
+
+// LevelUpEvent announces that a seated player crossed one or more VIP tier thresholds
+// immediately after a hand settlement persisted.
+type LevelUpEvent struct {
+	Seat     rules.Seat
+	Username string
+	OldLevel rules.VIPLevel
+	NewLevel rules.VIPLevel
+	NewExp   int64
+}
+
+func (LevelUpEvent) tableEvent() {}

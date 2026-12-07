@@ -244,6 +244,7 @@ type Account struct {
 	ID             int64
 	Username       string
 	Balance        int64
+	Exp            int64
 	GamesPlayed    int64
 	SelfDrawWins   int64
 	DiscardWins    int64
@@ -303,15 +304,28 @@ type AccountRank struct {
 	Total     int64
 }
 
-// SettlementEntry describes one seat's balance and lifetime stat delta for a settled hand.
+// SettlementEntry describes one seat's balance, EXP, and lifetime stat delta for a settled hand.
 type SettlementEntry struct {
 	Username       string `json:"username"`
 	Delta          int64  `json:"delta"`
+	ExpDelta       int64  `json:"exp_delta,omitzero"`
 	IncrementGames bool   `json:"increment_games,omitzero"`
 	SelfDrawWin    bool   `json:"self_draw_win,omitzero"`
 	DiscardWin     bool   `json:"discard_win,omitzero"`
 	DealIn         bool   `json:"deal_in,omitzero"`
 	Draw           bool   `json:"draw,omitzero"`
+}
+
+// SettlementAccountOutcome reports one seat's cumulative EXP before and after atomic settlement.
+type SettlementAccountOutcome struct {
+	Username string
+	OldExp   int64
+	NewExp   int64
+}
+
+// SettlementResult carries per-seat EXP transitions returned by Store.SettleHand.
+type SettlementResult struct {
+	Seats []SettlementAccountOutcome
 }
 
 // HandSettlement is the semantic atomic payload passed to Store.SettleHand.

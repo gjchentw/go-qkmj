@@ -895,3 +895,35 @@ func TestModel_SettlementFailed_FriendlyMessageAndStateCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestModel_LevelUpEvent_AppendsCelebrationNotice(t *testing.T) {
+	t.Parallel()
+
+	m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	m.phase = PhasePlaying
+	m.viewerSeat = rules.Seat1
+	m.tableID = "t1"
+	m.tableSummary.State = table.StatePlaying
+
+	m.Update(tableEventMsg{
+		tableID: "t1",
+		ev: table.LevelUpEvent{
+			Seat:     rules.Seat1,
+			Username: "Alice",
+			OldLevel: rules.VIPLevelGeneral,
+			NewLevel: rules.VIPLevelTin,
+			NewExp:   5005,
+		},
+	})
+
+	if len(m.messages) == 0 {
+		t.Fatal("expected level-up message appended")
+	}
+	last := m.messages[len(m.messages)-1]
+	if !last.IsHint || last.IsError || !strings.Contains(last.Text, "Alice") || !strings.Contains(last.Text, "錫卡") || !strings.Contains(last.Text, "600/300") {
+		t.Fatalf("unexpected level-up message: %+v", last)
+	}
+}

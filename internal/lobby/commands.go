@@ -20,7 +20,7 @@ var generalHelpEntries = []HelpEntry{
 	{Command: "/find <名稱>", Aliases: "", Description: "查詢玩家目前狀態或上次登入時間"},
 	{Command: "/stat [名稱]", Aliases: "", Description: "查詢自己或指定玩家（含 AI）的戰績與排名"},
 	{Command: "/who [桌長]", Aliases: "/w", Description: "查詢指定牌桌或目前所在牌桌成員"},
-	{Command: "/serv [密碼]", Aliases: "/s, /open", Description: "開啟新牌桌成為桌長（可選設密碼）"},
+	{Command: "/serv [底/台] [密碼]", Aliases: "/s, /open", Description: "開啟新牌桌成為桌長（可設底/台與密碼）"},
 	{Command: "/join <桌長> [密碼]", Aliases: "/j", Description: "加入指定桌長的牌桌"},
 	{Command: "/leave", Aliases: "/l", Description: "離開目前牌桌（桌長離開將解散牌桌）"},
 	{Command: "/kick <名稱>", Aliases: "", Description: "桌長將指定成員踢出牌桌"},
@@ -256,10 +256,24 @@ func (l *Lobby) handleStat(ctx context.Context, sessionID string, cmd StatComman
 
 	return l.do(ctx, func(context.Context) {
 		if slot, ok := l.sessionsByID[sessionID]; ok {
+			var (
+				online   bool
+				hostName string
+			)
+			if targetSlot, found := l.sessionsByUser[strings.ToLower(acc.Username)]; found {
+				online = true
+				if targetSlot.tableID != "" {
+					if e, exists := l.tablesByID[targetSlot.tableID]; exists {
+						hostName = e.hostUsername
+					}
+				}
+			}
 			l.deliver(slot, StatEvent{
-				Account:     acc,
-				Rank:        rank,
-				OnlineCount: onlineCount,
+				Account:      acc,
+				Rank:         rank,
+				OnlineCount:  onlineCount,
+				Online:       online,
+				HostUsername: hostName,
 			})
 		}
 	})

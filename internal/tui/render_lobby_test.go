@@ -118,10 +118,15 @@ func TestFormatLobbyEvents_AllQueryFormats(t *testing.T) {
 	}
 
 	tables := FormatTableListLines(lobby.TableListEvent{
-		Tables: []lobby.TableListing{{HostUsername: "Alice", SeatedCount: 2, Note: "三缺一", HasPassword: true}},
+		Tables: []lobby.TableListing{
+			{HostUsername: "Alice", SeatedCount: 2, Base: 1000, PerFan: 500, Note: "三缺一", HasPassword: true},
+			{HostUsername: "Bob", SeatedCount: 1, Note: "預設桌"},
+		},
 	})
 	joinedTables := strings.Join(tables, "\n")
-	if !strings.Contains(joinedTables, "Alice") || !strings.Contains(joinedTables, "２") || !strings.Contains(joinedTables, "共 1 桌") {
+	if !strings.Contains(joinedTables, "底/台") || !strings.Contains(joinedTables, "1000/500") ||
+		!strings.Contains(joinedTables, "500/200") || !strings.Contains(joinedTables, "Alice") ||
+		!strings.Contains(joinedTables, "２") || !strings.Contains(joinedTables, "共 2 桌") {
 		t.Fatalf("table list = %v", tables)
 	}
 
@@ -147,12 +152,55 @@ func TestFormatLobbyEvents_AllQueryFormats(t *testing.T) {
 	}
 
 	stat := FormatStatLines(lobby.StatEvent{
-		Account:     lobby.AccountInfo{Username: "Alice", Balance: 25000, LoginCount: 5, GamesPlayed: 20},
-		Rank:        lobby.AccountRank{Qualified: true, Rank: 1, Total: 10},
-		OnlineCount: 3,
+		Account:      lobby.AccountInfo{Username: "Alice", Balance: 25000, Exp: 10000, LoginCount: 5, GamesPlayed: 20},
+		Rank:         lobby.AccountRank{Qualified: true, Rank: 1, Total: 10},
+		OnlineCount:  3,
+		Online:       true,
+		HostUsername: "Alice",
 	}, gs)
-	if joined := strings.Join(stat, "\n"); !strings.Contains(joined, "1/10") || !strings.Contains(joined, "25000") {
-		t.Fatalf("stat = %v", stat)
+	if joined := strings.Join(stat, "\n"); !strings.Contains(joined, "1/10") ||
+		!strings.Contains(joined, "25000") || !strings.Contains(joined, "經驗值:10000") ||
+		!strings.Contains(joined, "等級:鐵卡(1000/500)") || !strings.Contains(joined, "在 Alice 桌內") {
+		t.Fatalf("stat seated = %v", stat)
+	}
+	statIdle := FormatStatLines(lobby.StatEvent{
+		Account: lobby.AccountInfo{Username: "Bob", Exp: 0},
+		Online:  true,
+	}, gs)
+	if joined := strings.Join(statIdle, "\n"); !strings.Contains(joined, "閒置中") || !strings.Contains(joined, "等級:一般(500/200)") {
+		t.Fatalf("stat idle = %v", statIdle)
+	}
+	statOffline := FormatStatLines(lobby.StatEvent{
+		Account: lobby.AccountInfo{Username: "Carol", Exp: 0},
+		Online:  false,
+	}, gs)
+	if joined := strings.Join(statOffline, "\n"); !strings.Contains(joined, "不在線上") {
+		t.Fatalf("stat offline = %v", statOffline)
+	}
+
+	// VIP login greetings: General, Bronze VIP, Admin.
+	greetGeneral := strings.Join(FormatLoginGreeting(lobby.AccountInfo{Username: "Newbie", Exp: 0}, 2, false, gs), "\n")
+	if !strings.Contains(greetGeneral, "VIP 等級制度") || !strings.Contains(greetGeneral, "等級:一般（底/台上限 500/200）") {
+		t.Fatalf("general greeting = %s", greetGeneral)
+	}
+	greetBronze := strings.Join(FormatLoginGreeting(lobby.AccountInfo{Username: "Vet", Exp: 20000}, 2, false, gs), "\n")
+	if !strings.Contains(greetBronze, "親愛的銅卡 VIP 使用者，歡迎光臨！") || !strings.Contains(greetBronze, "經驗值:20000") {
+		t.Fatalf("bronze greeting = %s", greetBronze)
+	}
+	greetAdmin := strings.Join(FormatLoginGreeting(lobby.AccountInfo{Username: "Root", Exp: 0, Roles: []lobby.Role{lobby.RoleAdmin}}, 2, false, gs), "\n")
+	if !strings.Contains(greetAdmin, "親愛的 QKMJ 系統管理者，歡迎光臨！") || !strings.Contains(greetAdmin, "3000/1500") {
+		t.Fatalf("admin greeting = %s", greetAdmin)
+	}
+
+	levelUpLines := FormatLevelUpLines(table.LevelUpEvent{
+		Seat:     rules.Seat1,
+		Username: "Alice",
+		OldLevel: rules.VIPLevelGeneral,
+		NewLevel: rules.VIPLevelTin,
+		NewExp:   5005,
+	}, gs)
+	if joined := strings.Join(levelUpLines, "\n"); !strings.Contains(joined, "Alice") || !strings.Contains(joined, "錫卡") || !strings.Contains(joined, "600/300") {
+		t.Fatalf("level-up lines = %v", levelUpLines)
 	}
 
 	blocks := FormatBlockListLines(lobby.BlockListEvent{Blocked: []string{"BadUser"}}, gs)

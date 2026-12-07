@@ -772,6 +772,11 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 		m.timerRunning = false
 		m.tableSummary.State = table.StateOpen
 		m.appendMessage("結算寫入失敗，本場已安全中止，請稍後再試", true, false)
+	case table.LevelUpEvent:
+		gs := GlyphSetFor(m.glyphMode)
+		for _, line := range FormatLevelUpLines(e, gs) {
+			m.appendMessage(line, false, true)
+		}
 	case table.RulesEvent:
 		return true, m.applyRulesEvent(e.Event)
 	}

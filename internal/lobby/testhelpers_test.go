@@ -61,6 +61,14 @@ func (f *fakeAccountStore) seedAccount(username, password string, roles ...Role)
 	return cloneAccountInfo(info)
 }
 
+func (f *fakeAccountStore) setExp(username string, exp int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rec, ok := f.accounts[strings.ToLower(username)]; ok {
+		rec.info.Exp = exp
+	}
+}
+
 func cloneAccountInfo(a AccountInfo) AccountInfo {
 	cp := a
 	cp.Roles = slices.Clone(a.Roles)

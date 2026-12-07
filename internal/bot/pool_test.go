@@ -154,11 +154,11 @@ type recordingSettler struct {
 	settled []table.SettlementRequest
 }
 
-func (r *recordingSettler) SettleHand(_ context.Context, req table.SettlementRequest) error {
+func (r *recordingSettler) SettleHand(_ context.Context, req table.SettlementRequest) (table.SettlementResult, error) {
 	r.mu.Lock()
 	r.settled = append(r.settled, req)
 	r.mu.Unlock()
-	return nil
+	return table.SettlementResult{}, nil
 }
 
 func (r *recordingSettler) RecordAbandonedHand(_ context.Context, _ string) error {

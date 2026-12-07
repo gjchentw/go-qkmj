@@ -6,15 +6,28 @@ import (
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
 
-// SettlementEntry captures one seat's balance and lifetime stat delta for a settled hand.
+// SettlementEntry captures one seat's balance, EXP, and lifetime stat delta for a settled hand.
 type SettlementEntry struct {
 	Username       string
 	Delta          int64
+	ExpDelta       int64
 	IncrementGames bool
 	SelfDrawWin    bool
 	DiscardWin     bool
 	DealIn         bool
 	Draw           bool
+}
+
+// SettlementSeatOutcome reports one seat's cumulative EXP before and after atomic settlement.
+type SettlementSeatOutcome struct {
+	Username string
+	OldExp   int64
+	NewExp   int64
+}
+
+// SettlementResult carries per-seat EXP transitions returned by HandSettler.SettleHand.
+type SettlementResult struct {
+	Seats []SettlementSeatOutcome
 }
 
 // SettlementRequest is the consumer-side payload sent to HandSettler.SettleHand.
@@ -28,7 +41,7 @@ type SettlementRequest struct {
 
 // HandSettler is the consumer-side persistence port for atomic hand settlement and abandonment tracking.
 type HandSettler interface {
-	SettleHand(ctx context.Context, req SettlementRequest) error
+	SettleHand(ctx context.Context, req SettlementRequest) (SettlementResult, error)
 	RecordAbandonedHand(ctx context.Context, username string) error
 }
 

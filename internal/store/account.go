@@ -11,7 +11,7 @@ import (
 
 const accountSelectColumns = `id, username, password_hash, balance, games_played,
 	self_draw_wins, discard_wins, deal_ins, draws, abandoned_hands,
-	login_count, last_login_at, last_node_name, banned_until, banned_reason, created_at`
+	login_count, last_login_at, last_node_name, banned_until, banned_reason, created_at, exp`
 
 type accountRow struct {
 	account      Account
@@ -294,8 +294,8 @@ func (s *Store) loadRolesByAccountID(ctx context.Context, accountID int64) ([]Ro
 }
 
 func decodeAccountRow(vals []any) (accountRow, error) {
-	if len(vals) < 16 {
-		return accountRow{}, fmt.Errorf("account row has %d columns, want 16: %w", len(vals), ErrBackendFailure)
+	if len(vals) < 17 {
+		return accountRow{}, fmt.Errorf("account row has %d columns, want 17: %w", len(vals), ErrBackendFailure)
 	}
 	var lastLogin *time.Time
 	if ts, ok, err := parseOptionalTime(vals[11]); err != nil {
@@ -319,6 +319,7 @@ func decodeAccountRow(vals []any) (accountRow, error) {
 			ID:             toInt64(vals[0]),
 			Username:       toString(vals[1]),
 			Balance:        toInt64(vals[3]),
+			Exp:            toInt64(vals[16]),
 			GamesPlayed:    toInt64(vals[4]),
 			SelfDrawWins:   toInt64(vals[5]),
 			DiscardWins:    toInt64(vals[6]),

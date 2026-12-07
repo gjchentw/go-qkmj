@@ -18,30 +18,32 @@ type SettlementRecord struct {
 }
 
 // SettleHand atomically inserts an idempotent hand_settlements audit record and applies
-// relative additive balance/lifetime stat updates across all 4 seated accounts (humans and bots alike).
-func (s *Store) SettleHand(ctx context.Context, req HandSettlement) error {
+// relative additive balance/EXP/lifetime stat updates across all 4 seated accounts (humans and bots alike).
+func (s *Store) SettleHand(ctx context.Context, req HandSettlement) (SettlementResult, error) {
 	normalized, err := validateHandSettlement(req)
 	if err != nil {
-		return err
+		return SettlementResult{}, err
 	}
 
 	accountIDs := make([]int64, len(normalized.Entries))
+	oldExps := make([]int64, len(normalized.Entries))
 	for i, entry := range normalized.Entries {
 		_, lower, uErr := ValidateUsername(entry.Username)
 		if uErr != nil {
-			return fmt.Errorf("settlement entry %d: %w", i, uErr)
+			return SettlementResult{}, fmt.Errorf("settlement entry %d: %w", i, uErr)
 		}
 		row, loadErr := s.loadAccountRowByLower(ctx, lower)
 		if loadErr != nil {
-			return loadErr
+			return SettlementResult{}, loadErr
 		}
 		accountIDs[i] = row.account.ID
+		oldExps[i] = row.account.Exp
 		normalized.Entries[i].Username = row.account.Username
 	}
 
 	entriesJSON, err := json.Marshal(normalized.Entries)
 	if err != nil {
-		return fmt.Errorf("marshal settlement entries: %w", err)
+		return SettlementResult{}, fmt.Errorf("marshal settlement entries: %w", err)
 	}
 
 	nowStr := formatTimeUTC(s.nowUTC())
@@ -55,6 +57,7 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) error {
 		batch = append(batch, stmt{
 			query: `UPDATE accounts
 				SET balance = balance + ?,
+					exp = exp + ?,
 					games_played = games_played + ?,
 					self_draw_wins = self_draw_wins + ?,
 					discard_wins = discard_wins + ?,
@@ -63,6 +66,7 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) error {
 				WHERE id = ?`,
 			args: []any{
 				e.Delta,
+				e.ExpDelta,
 				boolToInt64(e.IncrementGames),
 				boolToInt64(e.SelfDrawWin),
 				boolToInt64(e.DiscardWin),
@@ -75,11 +79,20 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) error {
 
 	if _, execErr := s.exec.ExecBatch(ctx, batch); execErr != nil {
 		if isUniqueConstraintErr(execErr) {
-			return fmt.Errorf("hand_id %q: %w", normalized.HandID, ErrDuplicateSettlement)
+			return SettlementResult{}, fmt.Errorf("hand_id %q: %w", normalized.HandID, ErrDuplicateSettlement)
 		}
-		return fmt.Errorf("settle hand %q: %w", normalized.HandID, execErr)
+		return SettlementResult{}, fmt.Errorf("settle hand %q: %w", normalized.HandID, execErr)
 	}
-	return nil
+
+	outcomes := make([]SettlementAccountOutcome, len(normalized.Entries))
+	for i, e := range normalized.Entries {
+		outcomes[i] = SettlementAccountOutcome{
+			Username: e.Username,
+			OldExp:   oldExps[i],
+			NewExp:   oldExps[i] + e.ExpDelta,
+		}
+	}
+	return SettlementResult{Seats: outcomes}, nil
 }
 
 // GetSettlement retrieves an audited hand settlement record by its unique HandID.
@@ -150,26 +163,37 @@ func validateHandSettlement(req HandSettlement) (HandSettlement, error) {
 	var deltaSum int64
 	entries := make([]SettlementEntry, len(req.Entries))
 	for i, e := range req.Entries {
-		canon, lower, err := ValidateUsername(e.Username)
+		validEntry, err := validateSettlementEntry(i, req.IsDraw, e, seen)
 		if err != nil {
-			return HandSettlement{}, fmt.Errorf("entry[%d] username: %w", i, ErrInvalidSettlement)
+			return HandSettlement{}, err
 		}
-		if seen[lower] {
-			return HandSettlement{}, fmt.Errorf("duplicate seat username %q: %w", canon, ErrInvalidSettlement)
-		}
-		seen[lower] = true
-		if req.IsDraw && (e.Delta != 0 || e.IncrementGames || e.SelfDrawWin || e.DiscardWin || e.DealIn) {
-			return HandSettlement{}, fmt.Errorf("draw settlement must have zero delta and no win flags: %w", ErrInvalidSettlement)
-		}
-		deltaSum += e.Delta
-		e.Username = canon
-		entries[i] = e
+		deltaSum += validEntry.Delta
+		entries[i] = validEntry
 	}
 	if deltaSum != 0 {
 		return HandSettlement{}, fmt.Errorf("settlement deltas must sum to 0, got %d: %w", deltaSum, ErrInvalidSettlement)
 	}
 	req.Entries = entries
 	return req, nil
+}
+
+func validateSettlementEntry(idx int, isDraw bool, e SettlementEntry, seen map[string]bool) (SettlementEntry, error) {
+	canon, lower, err := ValidateUsername(e.Username)
+	if err != nil {
+		return SettlementEntry{}, fmt.Errorf("entry[%d] username: %w", idx, ErrInvalidSettlement)
+	}
+	if seen[lower] {
+		return SettlementEntry{}, fmt.Errorf("duplicate seat username %q: %w", canon, ErrInvalidSettlement)
+	}
+	seen[lower] = true
+	if e.ExpDelta < 0 {
+		return SettlementEntry{}, fmt.Errorf("entry[%d] exp_delta %d must be non-negative: %w", idx, e.ExpDelta, ErrInvalidSettlement)
+	}
+	if isDraw && (e.Delta != 0 || e.ExpDelta != 0 || e.IncrementGames || e.SelfDrawWin || e.DiscardWin || e.DealIn) {
+		return SettlementEntry{}, fmt.Errorf("draw settlement must have zero delta/exp and no win flags: %w", ErrInvalidSettlement)
+	}
+	e.Username = canon
+	return e, nil
 }
 
 func boolToInt64(v bool) int64 {

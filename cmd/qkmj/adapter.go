@@ -123,12 +123,13 @@ func (a *storeAdapter) UnbanAccount(ctx context.Context, actorUsername, targetUs
 	return mapStoreError(a.st.UnbanAccount(ctx, actorUsername, targetUsername, reason))
 }
 
-func (a *storeAdapter) SettleHand(ctx context.Context, req table.SettlementRequest) error {
+func (a *storeAdapter) SettleHand(ctx context.Context, req table.SettlementRequest) (table.SettlementResult, error) {
 	entries := make([]store.SettlementEntry, len(req.Entries))
 	for i, e := range req.Entries {
 		entries[i] = store.SettlementEntry{
 			Username:       e.Username,
 			Delta:          e.Delta,
+			ExpDelta:       e.ExpDelta,
 			IncrementGames: e.IncrementGames,
 			SelfDrawWin:    e.SelfDrawWin,
 			DiscardWin:     e.DiscardWin,
@@ -136,13 +137,25 @@ func (a *storeAdapter) SettleHand(ctx context.Context, req table.SettlementReque
 			Draw:           e.Draw,
 		}
 	}
-	return a.st.SettleHand(ctx, store.HandSettlement{
+	res, err := a.st.SettleHand(ctx, store.HandSettlement{
 		HandID:    req.HandID,
 		NodeName:  req.NodeName,
 		EndReason: req.EndReason,
 		IsDraw:    req.IsDraw,
 		Entries:   entries,
 	})
+	if err != nil {
+		return table.SettlementResult{}, err
+	}
+	seats := make([]table.SettlementSeatOutcome, len(res.Seats))
+	for i, s := range res.Seats {
+		seats[i] = table.SettlementSeatOutcome{
+			Username: s.Username,
+			OldExp:   s.OldExp,
+			NewExp:   s.NewExp,
+		}
+	}
+	return table.SettlementResult{Seats: seats}, nil
 }
 
 func (a *storeAdapter) RecordAbandonedHand(ctx context.Context, username string) error {
@@ -239,6 +252,7 @@ func toLobbyAccount(acc store.Account) lobby.AccountInfo {
 		ID:             acc.ID,
 		Username:       acc.Username,
 		Balance:        acc.Balance,
+		Exp:            acc.Exp,
 		GamesPlayed:    acc.GamesPlayed,
 		SelfDrawWins:   acc.SelfDrawWins,
 		DiscardWins:    acc.DiscardWins,

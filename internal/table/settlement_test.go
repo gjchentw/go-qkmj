@@ -60,6 +60,7 @@ type fakeHandSettler struct {
 	mu          sync.Mutex
 	settlements []table.SettlementRequest
 	seenHandIDs map[string]struct{}
+	expByUser   map[string]int64
 	rejectDup   bool
 	abandoned   []string
 	settleErr   error
@@ -67,26 +68,40 @@ type fakeHandSettler struct {
 	onSettle    func(table.SettlementRequest)
 }
 
-func (f *fakeHandSettler) SettleHand(_ context.Context, req table.SettlementRequest) error {
+func (f *fakeHandSettler) SettleHand(_ context.Context, req table.SettlementRequest) (table.SettlementResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.onSettle != nil {
 		f.onSettle(req)
 	}
 	if f.settleErr != nil {
-		return f.settleErr
+		return table.SettlementResult{}, f.settleErr
 	}
 	if f.rejectDup {
 		if f.seenHandIDs == nil {
 			f.seenHandIDs = make(map[string]struct{})
 		}
 		if _, dup := f.seenHandIDs[req.HandID]; dup {
-			return fmt.Errorf("hand_id %q: %w", req.HandID, errDuplicateHandID)
+			return table.SettlementResult{}, fmt.Errorf("hand_id %q: %w", req.HandID, errDuplicateHandID)
 		}
 		f.seenHandIDs[req.HandID] = struct{}{}
 	}
 	f.settlements = append(f.settlements, req)
-	return nil
+	if f.expByUser == nil {
+		f.expByUser = make(map[string]int64)
+	}
+	seats := make([]table.SettlementSeatOutcome, len(req.Entries))
+	for i, e := range req.Entries {
+		oldExp := f.expByUser[e.Username]
+		newExp := oldExp + e.ExpDelta
+		f.expByUser[e.Username] = newExp
+		seats[i] = table.SettlementSeatOutcome{
+			Username: e.Username,
+			OldExp:   oldExp,
+			NewExp:   newExp,
+		}
+	}
+	return table.SettlementResult{Seats: seats}, nil
 }
 
 func (f *fakeHandSettler) RecordAbandonedHand(_ context.Context, username string) error {
@@ -840,5 +855,113 @@ func TestTable_DefaultHandID_GloballyUniqueAcrossRestarts(t *testing.T) {
 			t.Fatalf("duplicate HandID across settlements: %q", req.HandID)
 		}
 		seen[req.HandID] = struct{}{}
+	}
+}
+
+func TestTable_CustomStakesAndImmediateLevelUpEvent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	// Invalid stakes below 500/200 must be rejected at construction time.
+	for _, bad := range [][2]int{{400, 200}, {500, 100}, {-100, 200}} {
+		if _, _, err := table.NewTable(
+			ctx,
+			"tbl-bad-stakes",
+			table.PlayerIdentity{Username: "Alice", Balance: 20000},
+			nil,
+			table.WithStakes(bad[0], bad[1]),
+		); !errors.Is(err, table.ErrInvalidConfig) {
+			t.Fatalf("NewTable(WithStakes(%d,%d)) err = %v, want ErrInvalidConfig", bad[0], bad[1], err)
+		}
+	}
+
+	hands, extra := immediateSelfWinHands()
+	settler := &fakeHandSettler{
+		expByUser: map[string]int64{
+			"Alice": 4990, // +15 on win -> 5005 (VIPLevelGeneral -> VIPLevelTin)
+			"Bob":   100,
+			"Carol": 100,
+			"Dave":  100,
+		},
+	}
+
+	tbl, hostSess, err := table.NewTable(
+		ctx,
+		"tbl-stakes-vip",
+		table.PlayerIdentity{Username: "Alice", Balance: 20000},
+		nil,
+		table.WithStakes(1000, 500),
+		table.WithHandSettler(settler),
+		table.WithMatchOptions(
+			rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+				return buildTableTestWall(t, rules.Seat1, hands, extra, nil), nil
+			}),
+			rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer tbl.Close()
+
+	if b, pf := tbl.Stakes(); b != 1000 || pf != 500 {
+		t.Fatalf("Stakes() = (%d,%d), want (1000,500)", b, pf)
+	}
+	sum, err := tbl.Summary(ctx)
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	if sum.Base != 1000 || sum.PerFan != 500 {
+		t.Fatalf("Summary stakes = (%d,%d), want (1000,500)", sum.Base, sum.PerFan)
+	}
+
+	for _, name := range []string{"Bob", "Carol", "Dave"} {
+		if _, err := tbl.Join(ctx, table.PlayerIdentity{Username: name, Balance: 20000}, ""); err != nil {
+			t.Fatalf("Join %s: %v", name, err)
+		}
+	}
+
+	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+		Seat:        rules.Seat1,
+		Kind:        rules.ActionSelfDeclare,
+		SelfDeclare: rules.SelfDeclareSelfWin,
+	}); err != nil {
+		t.Fatalf("SelfWin: %v", err)
+	}
+
+	var gotSettled *rules.HandSettledEvent
+	var gotLevelUp *table.LevelUpEvent
+	deadline := time.After(2 * time.Second)
+	for gotSettled == nil || gotLevelUp == nil {
+		select {
+		case ev := <-hostSess.Events():
+			switch typed := ev.(type) {
+			case table.RulesEvent:
+				if hs, ok := typed.Event.(rules.HandSettledEvent); ok {
+					gotSettled = &hs
+				}
+			case table.LevelUpEvent:
+				gotLevelUp = &typed
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for settled (%v) and LevelUpEvent (%v)", gotSettled != nil, gotLevelUp != nil)
+		}
+	}
+
+	// Verify 1000/500 stakes applied: per loser payment = 1000 + fan*500 (at least 1000 + 500 = 1500 each, >= 4500 total).
+	if gotSettled.Balances[rules.Seat1].Delta < 4500 {
+		t.Fatalf("Seat1 delta with 1000/500 stakes = %d, expected >= 4500", gotSettled.Balances[rules.Seat1].Delta)
+	}
+	if gotLevelUp.Seat != rules.Seat1 || gotLevelUp.Username != "Alice" ||
+		gotLevelUp.OldLevel != rules.VIPLevelGeneral || gotLevelUp.NewLevel != rules.VIPLevelTin ||
+		gotLevelUp.NewExp != 5005 {
+		t.Fatalf("LevelUpEvent = %+v, want Alice General->Tin exp=5005", *gotLevelUp)
+	}
+
+	settler.mu.Lock()
+	reqs := append([]table.SettlementRequest(nil), settler.settlements...)
+	settler.mu.Unlock()
+	if len(reqs) != 1 || reqs[0].Entries[0].ExpDelta != 15 || reqs[0].Entries[1].ExpDelta != 5 {
+		t.Fatalf("recorded settlement EXP deltas = %+v", reqs)
 	}
 }

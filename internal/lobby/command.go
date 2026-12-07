@@ -72,8 +72,14 @@ type WhoCommand struct{ Host string }
 
 func (WhoCommand) lobbyCommand() {}
 
-// ServCommand handles /serv [password], /s, and /open.
-type ServCommand struct{ Password string }
+// ServCommand handles /serv [base/perFan | base perFan] [password], /s, and /open.
+type ServCommand struct {
+	Base            int
+	PerFan          int
+	HasCustomStakes bool
+	Password        string
+	InvalidStakes   string
+}
 
 func (ServCommand) lobbyCommand() {}
 
@@ -266,8 +272,7 @@ func parseQueryOrTableCommand(lower, rest string) (Command, bool) {
 		host, _ := splitFirstToken(rest)
 		return WhoCommand{Host: host}, true
 	case "serv", "s", "open":
-		pw, _ := splitFirstToken(rest)
-		return ServCommand{Password: pw}, true
+		return parseServCommand(rest), true
 	case "join", "j":
 		host, pwRest := splitFirstToken(rest)
 		pw, _ := splitFirstToken(pwRest)
@@ -450,4 +455,57 @@ func hasForbiddenControlRune(s string) bool {
 		}
 	}
 	return false
+}
+
+func parseServCommand(rest string) ServCommand {
+	fields := strings.Fields(rest)
+	switch len(fields) {
+	case 0:
+		return ServCommand{}
+	case 1:
+		if strings.Contains(fields[0], "/") {
+			base, perFan, ok := parseSlashStakes(fields[0])
+			if !ok {
+				return ServCommand{InvalidStakes: fields[0]}
+			}
+			return ServCommand{Base: base, PerFan: perFan, HasCustomStakes: true}
+		}
+		return ServCommand{Password: fields[0]}
+	case 2:
+		if strings.Contains(fields[0], "/") {
+			base, perFan, ok := parseSlashStakes(fields[0])
+			if !ok {
+				return ServCommand{InvalidStakes: fields[0]}
+			}
+			return ServCommand{Base: base, PerFan: perFan, HasCustomStakes: true, Password: fields[1]}
+		}
+		base, err1 := strconv.Atoi(fields[0])
+		perFan, err2 := strconv.Atoi(fields[1])
+		if err1 != nil || err2 != nil {
+			return ServCommand{InvalidStakes: strings.TrimSpace(rest)}
+		}
+		return ServCommand{Base: base, PerFan: perFan, HasCustomStakes: true}
+	case 3:
+		base, err1 := strconv.Atoi(fields[0])
+		perFan, err2 := strconv.Atoi(fields[1])
+		if err1 != nil || err2 != nil {
+			return ServCommand{InvalidStakes: strings.TrimSpace(rest)}
+		}
+		return ServCommand{Base: base, PerFan: perFan, HasCustomStakes: true, Password: fields[2]}
+	default:
+		return ServCommand{InvalidStakes: strings.TrimSpace(rest)}
+	}
+}
+
+func parseSlashStakes(tok string) (base, perFan int, ok bool) {
+	bStr, pStr, found := strings.Cut(tok, "/")
+	if !found || bStr == "" || pStr == "" || strings.Contains(pStr, "/") {
+		return 0, 0, false
+	}
+	b, err1 := strconv.Atoi(bStr)
+	p, err2 := strconv.Atoi(pStr)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return b, p, true
 }
