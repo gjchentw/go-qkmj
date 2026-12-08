@@ -105,15 +105,15 @@ func canWinCounts(counts *[NonFlowerMax + 1]int, needGroups int) bool {
 }
 
 // FindRiichiDiscardTiles returns the sorted, deduplicated non-flower tiles in concealed whose
-// discard leaves a concealed (門清) tenpai hand waiting on at least one valid tile.
-// Any exposed meld (BreaksConcealed() == true) immediately disqualifies Riichi and returns nil.
+// discard leaves a tenpai hand waiting on at least one valid tile (matching QKMJ 0.95 behavior
+// where open melds may still declare ready, while scoring only awards FanRiichi when concealed).
 func FindRiichiDiscardTiles(concealed []Tile, melds []Meld) []Tile {
 	if len(melds) > 5 || len(concealed)+len(melds)*MeldEquivalentSize != DrawnHandSize {
 		return nil
 	}
 	var counts, total [NonFlowerMax + 1]int
 	for _, m := range melds {
-		if m.Kind.BreaksConcealed() || m.Validate() != nil {
+		if m.Validate() != nil {
 			return nil
 		}
 		for _, t := range m.Tiles {

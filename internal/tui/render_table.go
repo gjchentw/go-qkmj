@@ -230,14 +230,29 @@ func renderPlayerList(c *Canvas, state TableRenderState) {
 	}
 }
 
-func renderActionBar(c *Canvas, state TableRenderState) (cursorX, cursorY int) {
-	labels := [5]string{"無", "吃", "碰", "杠", "胡"}
+func actionBarAvailability(state TableRenderState) (avail [6]bool, active bool) {
 	act := state.ActionOptions
-	active := act.Active && state.Overlay == OverlayNone
-	avail := [5]bool{active, active && act.CanChow, active && act.CanPong, active && act.CanKong, active && act.CanWin}
+	noOverlay := state.Overlay == OverlayNone
+	active = act.Active && noOverlay
+	selfRiichi := state.Snapshot != nil && state.Snapshot.Riichi[state.ViewerSeat]
+	avail = [6]bool{
+		active,
+		active && act.CanChow,
+		active && act.CanPong,
+		active && act.CanKong,
+		active && act.CanWin,
+		noOverlay && ((active && act.CanRiichi) || selfRiichi),
+	}
+	return avail, active
+}
 
-	for i := range 5 {
-		col := 60 + 3*i
+func renderActionBar(c *Canvas, state TableRenderState) (cursorX, cursorY int) {
+	labels := [6]string{"無", "吃", "碰", "杠", "胡", "聽"}
+	act := state.ActionOptions
+	avail, active := actionBarAvailability(state)
+
+	for i := range 6 {
+		col := 59 + 3*i
 		numStyle := CellStyle{}
 		if active && state.InputMode == InputModeAction && act.Selected == i {
 			numStyle = CellStyle{Reverse: true, Bold: true}
@@ -251,11 +266,8 @@ func renderActionBar(c *Canvas, state TableRenderState) (cursorX, cursorY int) {
 	}
 
 	sel := act.Selected
-	if sel >= 0 && sel <= 4 {
-		return 60 + 3*sel, 13
-	}
-	if sel == 6 {
-		return 68, 16
+	if sel >= 0 && sel <= 5 {
+		return 59 + 3*sel, 13
 	}
 	return 61, 16
 }
@@ -281,8 +293,8 @@ func renderRightSubBox(c *Canvas, state TableRenderState, gs GlyphSet) int {
 		return renderSubChoiceLabels(c, sc)
 	}
 
-	// Priority 2: 95p3+ Self-declare extra actions (5聽 6九).
-	if state.ActionOptions.Active && (state.ActionOptions.CanRiichi || state.ActionOptions.CanNineTerminals) {
+	// Priority 2: First-round Nine Terminals self-declare badge (6九).
+	if state.ActionOptions.Active && state.ActionOptions.CanNineTerminals {
 		drawRightSubBoxFrame(c, gs)
 		renderExtraSelfDeclareOptions(c, state)
 		return 61
@@ -321,11 +333,8 @@ func renderSubChoiceLabels(c *Canvas, sc *SubChoiceState) int {
 
 func renderExtraSelfDeclareOptions(c *Canvas, state TableRenderState) {
 	inAction := state.InputMode == InputModeAction
-	if state.ActionOptions.CanRiichi {
-		drawExtraOptionBadge(c, 61, '5', '聽', inAction && state.ActionOptions.Selected == 5)
-	}
 	if state.ActionOptions.CanNineTerminals {
-		drawExtraOptionBadge(c, 68, '6', '九', inAction && state.ActionOptions.Selected == 6)
+		drawExtraOptionBadge(c, 61, '6', '九', inAction && state.ActionOptions.Selected == 6)
 	}
 }
 

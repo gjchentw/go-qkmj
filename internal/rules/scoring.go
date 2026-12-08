@@ -239,18 +239,26 @@ func scoreSpecialFlowerWin(ctx ScoreContext) []Fan {
 }
 
 func appendDealerFans(fans []Fan, ctx ScoreContext) []Fan {
+	fans = appendDealerBaseFan(fans, ctx)
+	return appendDealerStreakFan(fans, ctx)
+}
+
+func appendDealerBaseFan(fans []Fan, ctx ScoreContext) []Fan {
 	if ctx.Winner != ctx.Dealer {
 		return fans
 	}
-	fans = append(fans, Fan{ID: FanDealer, Name: "莊家", Points: 1})
-	if ctx.DealerStreak > 0 {
-		fans = append(fans, Fan{
-			ID:     FanDealerStreak,
-			Name:   formatDealerStreakName(ctx.DealerStreak),
-			Points: 2 * ctx.DealerStreak,
-		})
+	return append(fans, Fan{ID: FanDealer, Name: "莊家", Points: 1})
+}
+
+func appendDealerStreakFan(fans []Fan, ctx ScoreContext) []Fan {
+	if ctx.Winner != ctx.Dealer || ctx.DealerStreak <= 0 {
+		return fans
 	}
-	return fans
+	return append(fans, Fan{
+		ID:     FanDealerStreak,
+		Name:   formatDealerStreakName(ctx.DealerStreak),
+		Points: 2 * ctx.DealerStreak,
+	})
 }
 
 func formatDealerStreakName(streak int) string {
@@ -411,18 +419,20 @@ func evaluateDecomposition(ctx ScoreContext, d Decomposition) []Fan {
 	f := analyzeHand(ctx, d)
 	fans := make([]Fan, 0, 8)
 	fans = appendBasicFans(fans, ctx, f)
-	fans = appendSituationalFans(fans, ctx, f)
+	fans = appendSituationalFans(fans, ctx)
 	fans = appendWindFans(fans, ctx, d, f)
 	fans = appendDragonAndHonorFans(fans, d, f)
 	fans = appendFlowerFans(fans, ctx)
 	fans = appendSequenceFans(fans, ctx, d, f)
 	fans = appendTripletAndKongFans(fans, f)
 	fans = appendSuitAndTerminalFans(fans, f)
+	fans = appendReadyDeclarationFans(fans, ctx, f)
+	fans = appendDealerStreakFan(fans, ctx)
 	return fans
 }
 
 func appendBasicFans(fans []Fan, ctx ScoreContext, f handFeatures) []Fan {
-	fans = appendDealerFans(fans, ctx)
+	fans = appendDealerBaseFan(fans, ctx)
 	isSelfDraw := ctx.WinKind == WinSelfDraw
 	switch {
 	case f.isConcealed && isSelfDraw:
@@ -435,16 +445,22 @@ func appendBasicFans(fans []Fan, ctx ScoreContext, f handFeatures) []Fan {
 	return fans
 }
 
-func appendSituationalFans(fans []Fan, ctx ScoreContext, f handFeatures) []Fan {
-	isSelfDraw := ctx.WinKind == WinSelfDraw
-	if f.isConcealed {
-		switch {
-		case ctx.IsTianTing:
-			fans = append(fans, Fan{ID: FanTianTing, Name: "天聽", Points: 8})
-		case ctx.IsRiichi:
-			fans = append(fans, Fan{ID: FanRiichi, Name: "立直", Points: 1})
-		}
+func appendReadyDeclarationFans(fans []Fan, ctx ScoreContext, f handFeatures) []Fan {
+	if !f.isConcealed {
+		return fans
 	}
+	switch {
+	case ctx.IsTianTing:
+		return append(fans, Fan{ID: FanTianTing, Name: "天聽", Points: 8})
+	case ctx.IsRiichi:
+		return append(fans, Fan{ID: FanRiichi, Name: "立直", Points: 1})
+	default:
+		return fans
+	}
+}
+
+func appendSituationalFans(fans []Fan, ctx ScoreContext) []Fan {
+	isSelfDraw := ctx.WinKind == WinSelfDraw
 	if isSelfDraw && ctx.IsAfterSupplement {
 		fans = append(fans, Fan{ID: FanKongFlowerWin, Name: "杠上開花", Points: 1})
 	}

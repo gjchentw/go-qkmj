@@ -584,6 +584,20 @@ func TestTable_IDAndErrorGuards(t *testing.T) {
 		if _, _, err := table.NewTable(ctx, "", table.PlayerIdentity{Username: "Alice"}, rand.NewPCG(1, 2)); !errors.Is(err, table.ErrInvalidConfig) {
 			t.Fatalf("empty id err = %v, want ErrInvalidConfig", err)
 		}
+		if _, _, err := table.NewTable(ctx, "tbl-bad-delay", table.PlayerIdentity{Username: "Alice"}, rand.NewPCG(1, 2), table.WithAutoPlayDelay(-time.Millisecond)); !errors.Is(err, table.ErrInvalidConfig) {
+			t.Fatalf("negative auto-play delay err = %v, want ErrInvalidConfig", err)
+		}
+		if table.DefaultAutoPlayDelay <= 0 {
+			t.Fatalf("DefaultAutoPlayDelay = %v, want > 0", table.DefaultAutoPlayDelay)
+		}
+		if table.ErrRiichiAutoPlay == nil {
+			t.Fatal("ErrRiichiAutoPlay must be non-nil")
+		}
+		tblZero, _, err := table.NewTable(ctx, "tbl-zero-delay", table.PlayerIdentity{Username: "Alice"}, rand.NewPCG(1, 2), table.WithAutoPlayDelay(0))
+		if err != nil {
+			t.Fatalf("WithAutoPlayDelay(0) err = %v", err)
+		}
+		tblZero.Close()
 	})
 
 	t.Run("ID accessor, guard errors, and dissolved table rejection", func(t *testing.T) {

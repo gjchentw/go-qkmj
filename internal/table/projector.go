@@ -45,6 +45,9 @@ func (t *Table) routeRulesEvents(events []rules.Event) {
 }
 
 func (t *Table) routeSingleRulesEvent(ev rules.Event) {
+	if dp, ok := ev.(rules.DrawPromptEvent); ok && t.isRiichiSeat(dp.Seat) {
+		return
+	}
 	wrapped := RulesEvent{Event: ev}
 	switch ev.Audience() {
 	case rules.AudiencePublic:

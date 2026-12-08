@@ -498,19 +498,19 @@ func TestModel_TableEventsPromptsSubChoicesAndAllSeatMelds(t *testing.T) {
 		t.Fatalf("expected snapshot sync to activate self-declare prompt, mode=%v opts=%+v", m.InputMode(), m.actionOpts)
 	}
 
-	// Render with all 4 seats' melds (open + concealed kong) and verify 5聽/6九 selection highlight.
+	// Render with all 4 seats' melds (open + concealed kong) and verify 5聽 (col 74 row 13) / 6九 (col 61 row 16) cursors.
 	m.actionOpts.Selected = 5
 	c5, cx5, cy5 := m.RenderCanvas()
-	if cx5 != 61 || cy5 != 16 {
-		t.Fatalf("Selected=5 cursor = (%d,%d), want (61,16)", cx5, cy5)
+	if cx5 != 74 || cy5 != 13 {
+		t.Fatalf("Selected=5 cursor = (%d,%d), want (74,13)", cx5, cy5)
 	}
 	if w := c5.RowWidth(16, FrameCols); w != FrameCols {
 		t.Fatalf("row 16 width = %d, want %d", w, FrameCols)
 	}
 	m.actionOpts.Selected = 6
 	_, cx6, cy6 := m.RenderCanvas()
-	if cx6 != 68 || cy6 != 16 {
-		t.Fatalf("Selected=6 cursor = (%d,%d), want (68,16)", cx6, cy6)
+	if cx6 != 61 || cy6 != 16 {
+		t.Fatalf("Selected=6 cursor = (%d,%d), want (61,16)", cx6, cy6)
 	}
 
 	// Test multi-Kong picker: press '3' -> SubChoiceKong -> Right -> Left -> Esc -> '3' -> '2' (AddedKong).
@@ -744,8 +744,8 @@ func TestModel_ActionWindowCloseResetsFocusWithoutStealingTalk(t *testing.T) {
 				t.Fatalf("%s: actionOpts.Active should be false", tc.name)
 			}
 			canvas, _, _ := m.RenderCanvas()
-			for i := range 5 {
-				if canvas.CellAt(13, 60+3*i).Style.Reverse {
+			for i := range 6 {
+				if canvas.CellAt(13, 59+3*i).Style.Reverse {
 					t.Fatalf("%s: lingering reverse highlight on action bar digit %d", tc.name, i)
 				}
 			}
@@ -925,5 +925,131 @@ func TestModel_LevelUpEvent_AppendsCelebrationNotice(t *testing.T) {
 	last := m.messages[len(m.messages)-1]
 	if !last.IsHint || last.IsError || !strings.Contains(last.Text, "Alice") || !strings.Contains(last.Text, "錫卡") || !strings.Contains(last.Text, "600/300") {
 		t.Fatalf("unexpected level-up message: %+v", last)
+	}
+}
+
+func TestModel_RiichiEventsPassedWinNoticesAndLockedPlayInput(t *testing.T) {
+	t.Parallel()
+
+	stub := newStubLobbyClient()
+	var submitted []rules.PlayerAction
+
+	m, err := NewModel(stub, WithGlyphMode(GlyphModeNarrow))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	m.submitActionFn = func(_ context.Context, a rules.PlayerAction) error {
+		submitted = append(submitted, a)
+		return nil
+	}
+	m.phase = PhasePlaying
+	m.viewerSeat = rules.Seat1
+	m.tableID = "t1"
+	m.inputMode = InputModePlay
+	m.tableSummary = table.Summary{
+		TableID: "t1",
+		State:   table.StatePlaying,
+		Seats: []table.SeatSummary{
+			{Seat: rules.Seat1, Username: "Alice"},
+			{Seat: rules.Seat2, Username: "Bob"},
+			{Seat: rules.Seat3, Username: "Carol"},
+			{Seat: rules.Seat4, Username: "Dave"},
+		},
+	}
+	m.snapshot = &rules.HandSnapshot{
+		CurrentTurn: rules.Seat1,
+		TurnPhase:   rules.PhaseWaitDiscard,
+		Riichi:      map[rules.Seat]bool{},
+		Seats:       map[rules.Seat]rules.SeatPublicView{},
+		Private: rules.PlayerPrivateView{
+			Seat:      rules.Seat1,
+			Concealed: []rules.Tile{rules.Wan1, rules.Wan2, rules.Wan3, rules.Wan4, rules.Wan5},
+		},
+	}
+
+	// 1. Public Riichi & TianTing notices for opponents.
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat3, IsTianTing: false}}})
+	if msg := m.messages[len(m.messages)-1]; !strings.Contains(msg.Text, "Carol") || !strings.Contains(msg.Text, "宣告聽牌") {
+		t.Fatalf("expected Carol 宣告聽牌 notice, got %+v", msg)
+	}
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat2, IsTianTing: true}}})
+	if msg := m.messages[len(m.messages)-1]; !strings.Contains(msg.Text, "Bob") || !strings.Contains(msg.Text, "宣告天聽") {
+		t.Fatalf("expected Bob 宣告天聽 notice, got %+v", msg)
+	}
+
+	// 2. Non-Riichi private passed-win enter and clear notices.
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.PassedWinChangedEvent{Seat: rules.Seat1, Passed: true}}})
+	if msg := m.messages[len(m.messages)-1]; !strings.Contains(msg.Text, "過水") || strings.Contains(msg.Text, "相公") {
+		t.Fatalf("expected non-Riichi 過水 notice, got %+v", msg)
+	}
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.PassedWinChangedEvent{Seat: rules.Seat1, Passed: false}}})
+	if msg := m.messages[len(m.messages)-1]; !strings.Contains(msg.Text, "解除") {
+		t.Fatalf("expected passed-win cleared notice, got %+v", msg)
+	}
+
+	// 3. Self declares Riichi -> manual draw/discard locked, TAB still works, PassedWin becomes 相公.
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat1, IsTianTing: false}}})
+	m.snapshot.Riichi[rules.Seat1] = true
+	if m.playSub != PlaySubWait {
+		t.Fatalf("after self Riichi playSub = %v, want PlaySubWait", m.playSub)
+	}
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.DrawPromptEvent{Seat: rules.Seat1}}})
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat1, Tile: rules.Suo5}}})
+	if m.playSub != PlaySubWait {
+		t.Fatalf("Riichi self must stay in PlaySubWait after DrawPrompt/TileDrawn, got %v", m.playSub)
+	}
+
+	// Snapshot sync during PhaseWaitDraw / PhaseWaitDiscard must also keep PlaySubWait when self is Riichi.
+	m.snapshot.TurnPhase = rules.PhaseWaitDraw
+	m.snapshot.Private.WaitingDraw = true
+	m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+		Table: m.tableSummary,
+		Hand:  m.snapshot,
+	}})
+	if m.playSub != PlaySubWait {
+		t.Fatalf("tableSnapshotMsg(WaitDraw) while self Riichi set playSub=%v, want PlaySubWait", m.playSub)
+	}
+
+	// Manual keys in ModePlay submit NOTHING while self is Riichi.
+	for _, k := range []tea.KeyPressMsg{keyCode(tea.KeyEnter), keyCode(tea.KeySpace), keyText("a"), keyText("A")} {
+		if _, cmd := m.Update(k); cmd != nil {
+			_ = cmd()
+		}
+	}
+	if len(submitted) != 0 {
+		t.Fatalf("expected 0 manual draw/discard actions while self Riichi, got %+v", submitted)
+	}
+
+	// TAB still switches cleanly to ModeTalk and back.
+	m.Update(keyCode(tea.KeyTab))
+	if m.InputMode() != InputModeTalk {
+		t.Fatalf("TAB while self Riichi mode = %v, want InputModeTalk", m.InputMode())
+	}
+	m.Update(keyCode(tea.KeyTab))
+	if m.InputMode() != InputModePlay {
+		t.Fatalf("second TAB mode = %v, want InputModePlay", m.InputMode())
+	}
+
+	// Self-win prompt while Riichi still enters InputModeAction; declining submits SelfDeclarePass and stays PlaySubWait!
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.SelfDeclarePromptEvent{Seat: rules.Seat1, CanSelfWin: true}}})
+	if m.InputMode() != InputModeAction || !m.actionOpts.CanWin {
+		t.Fatalf("expected InputModeAction(CanWin) for Riichi self-win, got mode=%v opts=%+v", m.InputMode(), m.actionOpts)
+	}
+	_, passCmd := m.Update(keyText("0"))
+	if passCmd == nil {
+		t.Fatal("expected submit cmd for SelfDeclarePass")
+	}
+	_ = passCmd()
+	if len(submitted) != 1 || submitted[0].SelfDeclare != rules.SelfDeclarePass {
+		t.Fatalf("submitted = %+v, want [SelfDeclarePass]", submitted)
+	}
+	if m.playSub != PlaySubWait {
+		t.Fatalf("after Riichi SelfDeclarePass playSub = %v, want PlaySubWait (table auto-discards)", m.playSub)
+	}
+
+	// Private PassedWinChangedEvent while self Riichi displays 相公 warning.
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.PassedWinChangedEvent{Seat: rules.Seat1, Passed: true}}})
+	if msg := m.messages[len(m.messages)-1]; !msg.IsError || !strings.Contains(msg.Text, "相公") {
+		t.Fatalf("expected Riichi 相公 error notice, got %+v", msg)
 	}
 }

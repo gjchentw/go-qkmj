@@ -92,22 +92,26 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 	for _, mode := range []GlyphMode{GlyphModeNarrow, GlyphModeWide, GlyphModeASCII} {
 		gs := GlyphSetFor(mode)
 		twoColTokens := map[string]string{
-			"H":        gs.H,
-			"V":        gs.V,
-			"VR":       gs.VR,
-			"TL":       gs.TL,
-			"TR":       gs.TR,
-			"BL":       gs.BL,
-			"BR":       gs.BR,
-			"LT":       gs.LT,
-			"RT":       gs.RT,
-			"Cross":    gs.Cross,
-			"BT":       gs.BT,
-			"Corner":   gs.Corner,
-			"CornerR":  gs.CornerR,
-			"BackVert": gs.BackVert,
-			"Bullet":   gs.Bullet,
-			"Star":     gs.Star,
+			"H":           gs.H,
+			"V":           gs.V,
+			"VR":          gs.VR,
+			"TL":          gs.TL,
+			"TR":          gs.TR,
+			"BL":          gs.BL,
+			"BR":          gs.BR,
+			"LT":          gs.LT,
+			"RT":          gs.RT,
+			"Cross":       gs.Cross,
+			"BT":          gs.BT,
+			"Corner":      gs.Corner,
+			"CornerR":     gs.CornerR,
+			"BackVert":    gs.BackVert,
+			"Bullet":      gs.Bullet,
+			"Star":        gs.Star,
+			"RiichiSelf":  gs.RiichiSelf,
+			"RiichiRight": gs.RiichiRight,
+			"RiichiTop":   gs.RiichiTop,
+			"RiichiLeft":  gs.RiichiLeft,
 		}
 		for name, tok := range twoColTokens {
 			if w := StringDisplayWidth(tok, mode); w != 2 {
@@ -137,13 +141,22 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 	if narrow.V != "│ " || narrow.VR != " │" || narrow.TR != "─┐" || narrow.BR != "─┘" || narrow.RT != "─┤" || narrow.Corner != "□ " || narrow.CornerR != " □" {
 		t.Fatalf("narrow right-aligned closing glyphs mismatch: %+v", narrow)
 	}
+	if narrow.RiichiSelf != "▂▂" || narrow.RiichiRight != "▊ " || narrow.RiichiTop != "▄▄" || narrow.RiichiLeft != " ▎" {
+		t.Fatalf("narrow riichi stick glyphs mismatch: %+v", narrow)
+	}
 	wide := GlyphSetFor(GlyphModeWide)
 	if wide.VR != wide.V || wide.CornerR != wide.Corner {
 		t.Fatalf("wide mode VR/CornerR must match V/Corner: %+v", wide)
 	}
+	if wide.RiichiSelf != "▂" || wide.RiichiRight != "▊" || wide.RiichiTop != "▄" || wide.RiichiLeft != "▎" {
+		t.Fatalf("wide riichi stick glyphs mismatch: %+v", wide)
+	}
 	ascii := GlyphSetFor(GlyphModeASCII)
 	if ascii.VR != ascii.V || ascii.CornerR != ascii.Corner {
 		t.Fatalf("ascii mode VR/CornerR must match V/Corner: %+v", ascii)
+	}
+	if ascii.RiichiSelf != "==" || ascii.RiichiRight != "||" || ascii.RiichiTop != "==" || ascii.RiichiLeft != "||" {
+		t.Fatalf("ascii riichi stick glyphs mismatch: %+v", ascii)
 	}
 }
 
@@ -180,6 +193,12 @@ func TestColorLevel_PaletteAndPreferencesOverride(t *testing.T) {
 	if style := nonePal.TileStyle(rules.Wan1); style.FG != "" || style.BG != "" {
 		t.Fatalf("ColorLevelNone must suppress all FG/BG colors, got %+v", style)
 	}
+	if st := nonePal.RiichiInvStyle(); st.FG != "" || st.BG != "" || !st.Reverse || !st.Bold {
+		t.Fatalf("ColorLevelNone RiichiInvStyle = %+v, want Reverse+Bold with empty FG/BG", st)
+	}
+	if st := nonePal.RiichiBarStyle(); st.FG != "" || st.BG != "" || !st.Bold {
+		t.Fatalf("ColorLevelNone RiichiBarStyle = %+v, want Bold with empty FG/BG", st)
+	}
 
 	tcPal := NewPalette(ColorLevelTrueColor, lobby.TileColorPrefs{Wan: "#ff1122", Back: "#00aa44"})
 	if style := tcPal.TileStyle(rules.Wan1); style.FG != "#ff1122" || !style.Bold {
@@ -187,6 +206,12 @@ func TestColorLevel_PaletteAndPreferencesOverride(t *testing.T) {
 	}
 	if style := tcPal.BackStyle(); style.FG != "#00aa44" {
 		t.Fatalf("custom Back color not applied: %+v", style)
+	}
+	if st := tcPal.RiichiInvStyle(); st.FG == "" || st.BG == "" {
+		t.Fatalf("TrueColor RiichiInvStyle = %+v, want non-empty black FG and red BG", st)
+	}
+	if st := tcPal.RiichiBarStyle(); st.FG == "" || st.BG != "" {
+		t.Fatalf("TrueColor RiichiBarStyle = %+v, want non-empty red FG and empty BG", st)
 	}
 	// Ensure each suit has a distinct default color in color mode.
 	defPal := NewPalette(ColorLevel16, lobby.TileColorPrefs{})
@@ -201,6 +226,12 @@ func TestColorLevel_PaletteAndPreferencesOverride(t *testing.T) {
 	}
 	if len(colors) != 5 {
 		t.Fatalf("expected 5 distinct suit colors, got %d (%v)", len(colors), colors)
+	}
+	if st := defPal.RiichiInvStyle(); st.FG == "" || st.BG == "" {
+		t.Fatalf("ANSI16 RiichiInvStyle = %+v, want non-empty FG and BG", st)
+	}
+	if st := defPal.RiichiBarStyle(); st.FG == "" {
+		t.Fatalf("ANSI16 RiichiBarStyle = %+v, want non-empty FG", st)
 	}
 }
 

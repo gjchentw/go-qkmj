@@ -297,15 +297,17 @@ func (e *TurnEngine) continueFlowerSupplement(seat Seat) []Event {
 func (e *TurnEngine) enterSelfCheck(seat Seat, drawnTile Tile, fromDraw bool) []Event {
 	var events []Event
 	canWinNow := e.canSeatSelfWin(seat, drawnTile)
+	canOfferSelfWin := !e.passedWin[seat] && canWinNow
 
-	// QKMJ 0.95m strict passed-win: clears only for non-Riichi seats when drawing/supplementing
-	// a non-flower tile that cannot win; Riichi passed-win is permanent for the rest of the hand.
-	if fromDraw && e.passedWin[seat] && !canWinNow && !e.riichi[seat] {
+	// QKMJ 0.95 D12 passed-win: for non-Riichi seats, drawing/supplementing any non-flower tile
+	// suppresses self-win on that tile and immediately clears passed-win; Riichi passed-win (相公)
+	// is permanent for the rest of the hand.
+	if fromDraw && e.passedWin[seat] && !e.riichi[seat] {
 		e.passedWin[seat] = false
 		events = append(events, PassedWinChangedEvent{Seat: seat, Passed: false})
 	}
 
-	prompt, hasPrompt := e.buildSelfDeclarePrompt(seat, !e.passedWin[seat] && canWinNow)
+	prompt, hasPrompt := e.buildSelfDeclarePrompt(seat, canOfferSelfWin)
 	if hasPrompt {
 		e.selfPrompt = prompt
 		e.phase = PhaseWaitSelfDeclare
@@ -323,7 +325,9 @@ func (e *TurnEngine) buildSelfDeclarePrompt(seat Seat, canSelfWin bool) (SelfDec
 	if e.wall.DrawableRemaining() > 0 && !e.riichi[seat] && !e.pendingFourKongsDraw {
 		concealedKongs = e.findConcealedKongTiles(seat)
 		addedKongs = e.findAddedKongTiles(seat)
-		riichiDiscards = FindRiichiDiscardTiles(e.concealed[seat], e.melds[seat])
+		if !e.passedWin[seat] {
+			riichiDiscards = FindRiichiDiscardTiles(e.concealed[seat], e.melds[seat])
+		}
 	}
 	hasPrompt := canSelfWin || canNineTerminals || len(concealedKongs) > 0 || len(addedKongs) > 0 || len(riichiDiscards) > 0
 	if !hasPrompt {
@@ -640,7 +644,7 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 		e.melds[res.Winner] = append(e.melds[res.Winner], meld)
 		e.anyMeldDeclared = true
 		e.afterSupplement = false
-		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterWaitDiscard(res.Winner))
+		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterPostMeldTurn(res.Winner))
 	case ClaimChow:
 		e.popLastDiscard()
 		for _, ct := range res.Chow.Tiles {
@@ -652,7 +656,7 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 		e.melds[res.Winner] = append(e.melds[res.Winner], meld)
 		e.anyMeldDeclared = true
 		e.afterSupplement = false
-		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterWaitDiscard(res.Winner))
+		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterPostMeldTurn(res.Winner))
 	case ClaimPass, ClaimUnknown:
 		return e.advanceAfterNoClaim(triggerSeat)
 	default:
@@ -704,10 +708,32 @@ func (e *TurnEngine) enterWaitDraw(seat Seat, isSupplement bool) []Event {
 func (e *TurnEngine) enterWaitDiscard(seat Seat) []Event {
 	e.currentTurn = seat
 	e.lastDrawnTile = TileInvalid
+	e.selfPrompt = SelfDeclarePromptEvent{}
 	e.phase = PhaseWaitDiscard
 	return []Event{
 		TurnChangedEvent{Seat: seat, WaitingForDraw: false},
 	}
+}
+
+func (e *TurnEngine) enterPostMeldTurn(seat Seat) []Event {
+	if e.wall.DrawableRemaining() > 0 && !e.riichi[seat] && !e.passedWin[seat] && !e.pendingFourKongsDraw {
+		if riichiDiscards := FindRiichiDiscardTiles(e.concealed[seat], e.melds[seat]); len(riichiDiscards) > 0 {
+			prompt := SelfDeclarePromptEvent{
+				Seat:               seat,
+				CanRiichi:          true,
+				RiichiDiscardTiles: riichiDiscards,
+			}
+			e.currentTurn = seat
+			e.lastDrawnTile = TileInvalid
+			e.selfPrompt = prompt
+			e.phase = PhaseWaitSelfDeclare
+			return []Event{
+				TurnChangedEvent{Seat: seat, WaitingForDraw: false},
+				cloneSelfDeclarePrompt(prompt),
+			}
+		}
+	}
+	return e.enterWaitDiscard(seat)
 }
 
 func (e *TurnEngine) finishHandByWin(kind WinKind, winner, payer Seat, winTile Tile) []Event {

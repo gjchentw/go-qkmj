@@ -40,6 +40,7 @@ type Table struct {
 	perFan        int
 	eventBuffer   int
 	settleTimeout time.Duration
+	autoPlayDelay time.Duration
 	rng           rand.Source
 	matchOpts     []rules.MatchOption
 	settler       HandSettler
@@ -61,6 +62,8 @@ type Table struct {
 	handID           string
 	turnStartedAt    time.Time
 	pendingSlowSeats []rules.Seat
+	autoPlayTimer    *time.Timer
+	autoPlayCh       <-chan time.Time
 
 	cmdCh    chan func(context.Context)
 	cancel   context.CancelFunc
@@ -112,6 +115,7 @@ func NewTable(
 		perFan:        cfg.perFan,
 		eventBuffer:   cfg.eventBuffer,
 		settleTimeout: cfg.settleTimeout,
+		autoPlayDelay: cfg.autoPlayDelay,
 		rng:           cfg.rng,
 		matchOpts:     slices.Clone(cfg.matchOpts),
 		settler:       cfg.settler,
@@ -157,6 +161,7 @@ func (t *Table) Close() {
 func (t *Table) run(ctx context.Context) {
 	var botsToRelease []BotHandle
 	defer func() {
+		t.stopAutoPlayTimer()
 		// Stage 1: Unblock any concurrent callers trying to submit commands.
 		close(t.stopping)
 		// Stage 2: Close every seated player's event channel (sender-side single owner).
@@ -186,6 +191,16 @@ func (t *Table) run(ctx context.Context) {
 		case <-ctx.Done():
 			t.dissolveInternal(LeaveReasonTableClosed)
 			return
+		case <-t.autoPlayCh:
+			t.autoPlayTimer = nil
+			t.autoPlayCh = nil
+			t.stepAutoPlay(ctx)
+			if t.state != StateDissolved {
+				t.flushSlowConsumers(ctx)
+			}
+			if t.state == StateDissolved {
+				return
+			}
 		case fn := <-t.cmdCh:
 			fn(ctx)
 			if t.state != StateDissolved {
@@ -635,9 +650,14 @@ func (t *Table) checkPersonalBlocks(ctx context.Context, joiner string) error {
 	return nil
 }
 
+const maxSyncAutoPlaySteps = 512
+
 func (t *Table) handleSubmitAction(actorCtx context.Context, action rules.PlayerAction) error {
 	if t.state != StatePlaying {
 		return ErrNotPlaying
+	}
+	if (action.Kind == rules.ActionDraw || action.Kind == rules.ActionDiscard) && t.isRiichiSeat(action.Seat) {
+		return ErrRiichiAutoPlay
 	}
 	elapsed := max(time.Duration(0), t.clock().Sub(t.turnStartedAt))
 	events, err := t.match.Apply(action, elapsed)
@@ -646,7 +666,100 @@ func (t *Table) handleSubmitAction(actorCtx context.Context, action rules.Player
 	}
 	t.turnStartedAt = t.clock()
 	t.processMatchEvents(actorCtx, events)
+	t.reconcileAutoPlay(actorCtx)
 	return nil
+}
+
+func (t *Table) stopAutoPlayTimer() {
+	if t.autoPlayTimer != nil {
+		t.autoPlayTimer.Stop()
+		t.autoPlayTimer = nil
+		t.autoPlayCh = nil
+	}
+}
+
+func (t *Table) isRiichiSeat(seat rules.Seat) bool {
+	if t.state != StatePlaying || t.match == nil || !seat.Valid() {
+		return false
+	}
+	snap, ok := t.match.HandSnapshotFor(seat)
+	return ok && snap.Riichi[seat]
+}
+
+func (t *Table) nextAutoPlayAction() (rules.PlayerAction, bool) {
+	if t.state != StatePlaying || t.match == nil || t.match.Phase() != rules.MatchPhaseInHand {
+		return rules.PlayerAction{}, false
+	}
+	snap, ok := t.match.HandSnapshotFor(rules.Seat1)
+	if !ok || !snap.CurrentTurn.Valid() || !snap.Riichi[snap.CurrentTurn] {
+		return rules.PlayerAction{}, false
+	}
+	active := snap.CurrentTurn
+	switch snap.TurnPhase {
+	case rules.PhaseWaitDraw:
+		return rules.PlayerAction{Seat: active, Kind: rules.ActionDraw}, true
+	case rules.PhaseWaitDiscard:
+		activeSnap, ok := t.match.HandSnapshotFor(active)
+		if !ok || !activeSnap.Private.LastDrawn.Valid() {
+			return rules.PlayerAction{}, false
+		}
+		return rules.PlayerAction{
+			Seat: active,
+			Kind: rules.ActionDiscard,
+			Tile: activeSnap.Private.LastDrawn,
+		}, true
+	case rules.PhaseUnknown, rules.PhaseNotStarted, rules.PhaseWaitSelfDeclare, rules.PhaseWaitClaims, rules.PhaseWaitChowChoice, rules.PhaseHandEnded:
+		return rules.PlayerAction{}, false
+	default:
+		return rules.PlayerAction{}, false
+	}
+}
+
+func (t *Table) reconcileAutoPlay(actorCtx context.Context) {
+	t.stopAutoPlayTimer()
+	if t.autoPlayDelay == 0 {
+		for range maxSyncAutoPlaySteps {
+			action, ok := t.nextAutoPlayAction()
+			if !ok {
+				return
+			}
+			if !t.applyAutoPlayAction(actorCtx, action) {
+				return
+			}
+		}
+		return
+	}
+	if _, ok := t.nextAutoPlayAction(); ok {
+		t.autoPlayTimer = time.NewTimer(t.autoPlayDelay)
+		t.autoPlayCh = t.autoPlayTimer.C
+	}
+}
+
+func (t *Table) stepAutoPlay(actorCtx context.Context) {
+	action, ok := t.nextAutoPlayAction()
+	if !ok {
+		return
+	}
+	if !t.applyAutoPlayAction(actorCtx, action) {
+		return
+	}
+	t.reconcileAutoPlay(actorCtx)
+}
+
+func (t *Table) applyAutoPlayAction(actorCtx context.Context, action rules.PlayerAction) bool {
+	events, err := t.match.Apply(action, 0)
+	if err != nil {
+		t.log().DebugContext(actorCtx, "riichi auto-play action skipped",
+			"table_id", t.id,
+			"seat", action.Seat,
+			"action_kind", action.Kind,
+			"err", err,
+		)
+		return false
+	}
+	t.turnStartedAt = t.clock()
+	t.processMatchEvents(actorCtx, events)
+	return t.state == StatePlaying
 }
 
 func (t *Table) handleRemoveSeat(actorCtx context.Context, seat rules.Seat, reason LeaveReason) BotHandle {
@@ -654,6 +767,7 @@ func (t *Table) handleRemoveSeat(actorCtx context.Context, seat rules.Seat, reas
 	if slot == nil {
 		return nil
 	}
+	t.stopAutoPlayTimer()
 
 	wasPlaying := t.state == StatePlaying
 	if wasPlaying && t.match != nil && t.match.Phase() == rules.MatchPhaseInHand {
@@ -708,6 +822,7 @@ func (t *Table) startMatchLocked(actorCtx context.Context) error {
 	t.advanceHand()
 	t.turnStartedAt = t.clock()
 	t.processMatchEvents(actorCtx, events)
+	t.reconcileAutoPlay(actorCtx)
 	return nil
 }
 
@@ -715,6 +830,7 @@ func (t *Table) dissolveInternal(reason LeaveReason) {
 	if t.state == StateDissolved {
 		return
 	}
+	t.stopAutoPlayTimer()
 	t.state = StateDissolved
 	t.broadcastEvent(DissolvedEvent{
 		Reason:       reason,

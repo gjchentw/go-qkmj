@@ -83,6 +83,7 @@ type Model struct {
 	turnStartedAt   time.Time
 	turnSeat        rules.Seat
 	timerRunning    bool
+	selfRiichi      bool
 
 	// UI buffers
 	messages        []ChatLine
@@ -625,6 +626,7 @@ func (m *Model) detachTable(reason string) {
 	m.snapshotSeq++
 	m.settled = nil
 	m.lastDiscard = nil
+	m.selfRiichi = false
 	m.overlay = OverlayNone
 	m.waitEnterPrompt = ""
 	m.clearActionPrompts()
@@ -670,8 +672,13 @@ func (m *Model) syncFromSnapshot(snap *rules.HandSnapshot) {
 	if total > 0 && (m.selectedTileIdx < 0 || m.selectedTileIdx >= total) {
 		m.selectedTileIdx = total - 1
 	}
+	m.selfRiichi = snap.Riichi[m.viewerSeat]
 	if m.overlay == OverlayNone {
 		m.syncPromptsFromSnapshot(snap)
+	}
+	if m.selfRiichi {
+		m.playSub = PlaySubWait
+		return
 	}
 	switch {
 	case snap.Private.WaitingDraw:
@@ -681,6 +688,10 @@ func (m *Model) syncFromSnapshot(snap *rules.HandSnapshot) {
 	case snap.TurnPhase != rules.PhaseWaitSelfDeclare:
 		m.playSub = PlaySubWait
 	}
+}
+
+func (m *Model) isSelfRiichi() bool {
+	return m.selfRiichi || (m.snapshot != nil && m.snapshot.Riichi[m.viewerSeat])
 }
 
 func (m *Model) syncPromptsFromSnapshot(snap *rules.HandSnapshot) {
@@ -745,6 +756,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 			m.phase = PhaseAtTable
 			m.inputMode = InputModeTalk
 			m.savedGameMode = InputModePlay
+			m.selfRiichi = false
 			m.overlay = OverlayNone
 			m.waitEnterPrompt = ""
 			m.clearActionPrompts()
@@ -803,6 +815,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 	case rules.HandStartedEvent:
 		m.settled = nil
 		m.lastDiscard = nil
+		m.selfRiichi = false
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
@@ -814,6 +827,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 	case rules.HandSettledEvent:
 		m.handleHandSettled(e)
 	case rules.MatchAbortedEvent:
+		m.selfRiichi = false
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
@@ -832,16 +846,9 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 		m.turnSeat = e.Seat
 		m.turnStartedAt = m.clock()
 	case rules.DrawPromptEvent:
-		if e.Seat == m.viewerSeat {
-			m.playSub = PlaySubWaitDraw
-			m.setGameModeWithoutStealingTalk(InputModePlay)
-		}
+		m.handleDrawPrompt(e)
 	case rules.TileDrawnEvent:
-		if e.Seat == m.viewerSeat {
-			m.lastDiscard = nil
-			m.playSub = PlaySubWaitThrow
-			m.selectedTileIdx = 99 // clamped to rightmost new-tile slot on snapshot sync
-		}
+		m.handleTileDrawn(e)
 	case rules.TileDrawnPublicEvent:
 		m.lastDiscard = nil
 		m.clearActionPrompts()
@@ -858,6 +865,57 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 			m.selectedTileIdx = 99
 			m.setGameModeWithoutStealingTalk(InputModePlay)
 		}
+	case rules.RiichiDeclaredEvent:
+		m.handleRiichiDeclared(e)
+	case rules.PassedWinChangedEvent:
+		m.handlePassedWinChanged(e)
+	}
+}
+
+func (m *Model) handleDrawPrompt(e rules.DrawPromptEvent) {
+	if e.Seat == m.viewerSeat && !m.isSelfRiichi() {
+		m.playSub = PlaySubWaitDraw
+		m.setGameModeWithoutStealingTalk(InputModePlay)
+	}
+}
+
+func (m *Model) handleTileDrawn(e rules.TileDrawnEvent) {
+	if e.Seat != m.viewerSeat {
+		return
+	}
+	m.lastDiscard = nil
+	if m.isSelfRiichi() {
+		m.playSub = PlaySubWait
+		return
+	}
+	m.playSub = PlaySubWaitThrow
+	m.selectedTileIdx = 99 // clamped to rightmost new-tile slot on snapshot sync
+}
+
+func (m *Model) handleRiichiDeclared(e rules.RiichiDeclaredEvent) {
+	label := "聽牌"
+	if e.IsTianTing {
+		label = "天聽"
+	}
+	m.appendMessage(fmt.Sprintf("%s 宣告%s！", seatUsername(m.tableSummary, e.Seat), label), false, true)
+	if e.Seat == m.viewerSeat {
+		m.selfRiichi = true
+		m.playSub = PlaySubWait
+		m.clearActionPrompts()
+	}
+}
+
+func (m *Model) handlePassedWinChanged(e rules.PassedWinChangedEvent) {
+	if e.Seat != m.viewerSeat {
+		return
+	}
+	switch {
+	case e.Passed && m.isSelfRiichi():
+		m.appendMessage("你放棄胡牌，已成為相公，本局無法再胡牌。", true, false)
+	case e.Passed:
+		m.appendMessage("你已放棄胡牌，進入過水狀態（下次摸牌前無法胡牌）。", false, true)
+	default:
+		m.appendMessage("過水狀態已解除，可以胡牌了。", false, true)
 	}
 }
 

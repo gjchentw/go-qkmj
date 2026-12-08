@@ -784,4 +784,145 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 			}
 		}
 	})
+
+	t.Run("post-pong ready declaration is prompted, locks discard, and scores no FanRiichi", func(t *testing.T) {
+		t.Parallel()
+		// Seat2 has two RedDragons + 3 complete groups + pair WhiteDragon + Suo5, Suo6 + junk EastWind (16 tiles).
+		// Seat1 discards RedDragon -> Seat2 pongs RedDragon -> enters PhaseWaitSelfDeclare with CanRiichi ([EastWind])!
+		// Seat2 declares Riichi discarding EastWind -> IsTianTing=false, Riichi=true.
+		// Seat3 draws & discards Suo7 -> Seat2 wins with NO FanRiichi (non-concealed).
+		hands := map[rules.Seat][]rules.Tile{
+			rules.Seat1: mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一索 三索 五索 二筒 三筒 五筒 六筒 七筒 八筒 東風 紅中"),
+			rules.Seat2: mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一筒 二筒 三筒 白板 白板 五索 六索 紅中 紅中 東風"),
+			rules.Seat3: mustTiles(t, "七萬 八萬 九萬 一索 二索 三索 四索 五索 六索 七筒 八筒 九筒 二筒 四筒 六筒 南風"),
+			rules.Seat4: mustTiles(t, "一萬 三萬 五萬 七萬 九萬 一索 三索 五索 七索 九索 一筒 三筒 五筒 七筒 九筒 西風"),
+		}
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{
+			rules.Suo7, // Seat3 draw -> discards Suo7 -> Seat2 wins
+			rules.Wan9,
+		})
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindSouth,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.RedDragon}, 0); err != nil {
+			t.Fatalf("Seat1 discard RedDragon: %v", err)
+		}
+		pongEvs, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimPong}, 0)
+		if err != nil {
+			t.Fatalf("Seat2 pong RedDragon: %v", err)
+		}
+		if eng.Phase() != rules.PhaseWaitSelfDeclare || eng.CurrentTurn() != rules.Seat2 {
+			t.Fatalf("after pong into tenpai: phase=%v turn=%v, want WaitSelfDeclare Seat2", eng.Phase(), eng.CurrentTurn())
+		}
+		sp := findSelfDeclarePrompt(t, pongEvs, rules.Seat2)
+		if !sp.CanRiichi || !slices.Equal(sp.RiichiDiscardTiles, []rules.Tile{rules.EastWind}) || sp.CanSelfWin || sp.CanNineTerminals {
+			t.Fatalf("unexpected post-pong self prompt: %+v", sp)
+		}
+
+		riichiEvs, err := eng.Apply(rules.PlayerAction{
+			Seat:        rules.Seat2,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclareRiichi,
+			Tile:        rules.EastWind,
+		}, 0)
+		if err != nil {
+			t.Fatalf("Seat2 post-pong riichi: %v", err)
+		}
+		if !eng.Riichi(rules.Seat2) || eng.TianTing(rules.Seat2) {
+			t.Fatalf("expected Riichi=true TianTing=false, got (%v, %v)", eng.Riichi(rules.Seat2), eng.TianTing(rules.Seat2))
+		}
+		foundDeclared := false
+		for _, ev := range riichiEvs {
+			if re, ok := ev.(rules.RiichiDeclaredEvent); ok && re.Seat == rules.Seat2 && !re.IsTianTing {
+				foundDeclared = true
+			}
+		}
+		if !foundDeclared {
+			t.Fatalf("missing RiichiDeclaredEvent(Seat2, IsTianTing=false) in %+v", riichiEvs)
+		}
+
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionDraw}, 0); err != nil {
+			t.Fatalf("Seat3 draw: %v", err)
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionDiscard, Tile: rules.Suo7}, 0); err != nil {
+			t.Fatalf("Seat3 discard Suo7: %v", err)
+		}
+		winEvs, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, 0)
+		if err != nil {
+			t.Fatalf("Seat2 win on Suo7: %v", err)
+		}
+		he := findHandEndedEvent(t, winEvs)
+		if he.Score == nil {
+			t.Fatalf("expected non-nil score, got %+v", he)
+		}
+		for _, f := range he.Score.Fans {
+			if f.ID == rules.FanRiichi || f.ID == rules.FanTianTing {
+				t.Fatalf("open-meld ready declaration must NOT score FanRiichi/FanTianTing, got %+v", he.Score.Fans)
+			}
+		}
+	})
+
+	t.Run("passed-win suppresses post-pong ready declaration", func(t *testing.T) {
+		t.Parallel()
+		// Seat3 waits on Suo7 AND holds two RedDragons (ponging RedDragon leaves tenpai discarding WhiteDragon).
+		// Seat1 discards Suo7 -> Seat3 declines Win (enters passedWin=true).
+		// Seat2 draws RedDragon & discards RedDragon -> Seat3 pongs RedDragon while STILL passedWin=true!
+		// Seat3 MUST go directly to PhaseWaitDiscard with NO CanRiichi prompt!
+		hands := map[rules.Seat][]rules.Tile{
+			rules.Seat1: mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一索 三索 五索 二筒 三筒 五筒 六筒 七筒 八筒 東風 七索"),
+			rules.Seat2: mustTiles(t, "一萬 三萬 五萬 七萬 九萬 一索 三索 五索 七索 九索 一筒 三筒 五筒 七筒 九筒 西風"),
+			rules.Seat3: mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一筒 二筒 三筒 紅中 紅中 五索 六索 白板 白板 白板"),
+			rules.Seat4: mustTiles(t, "七萬 八萬 九萬 一索 二索 三索 四索 五索 六索 七筒 八筒 九筒 二筒 四筒 六筒 南風"),
+		}
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{
+			rules.RedDragon, // Seat2 draw -> discards RedDragon -> Seat3 pongs while passedWin!
+			rules.NorthWind,
+		})
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindSouth,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Suo7}, 0); err != nil {
+			t.Fatalf("Seat1 discard Suo7: %v", err)
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionClaim, Claim: rules.ClaimPass}, 0); err != nil {
+			t.Fatalf("Seat3 pass win: %v", err)
+		}
+		if !eng.PassedWin(rules.Seat3) {
+			t.Fatal("expected Seat3 to be in passed-win")
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDraw}, 0); err != nil {
+			t.Fatalf("Seat2 draw: %v", err)
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.RedDragon}, 0); err != nil {
+			t.Fatalf("Seat2 discard RedDragon: %v", err)
+		}
+		pongEvs, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionClaim, Claim: rules.ClaimPong}, 0)
+		if err != nil {
+			t.Fatalf("Seat3 pong RedDragon: %v", err)
+		}
+		if eng.Phase() != rules.PhaseWaitDiscard || eng.CurrentTurn() != rules.Seat3 {
+			t.Fatalf("passed-win seat after pong: phase=%v turn=%v, want PhaseWaitDiscard Seat3", eng.Phase(), eng.CurrentTurn())
+		}
+		for _, ev := range pongEvs {
+			if _, ok := ev.(rules.SelfDeclarePromptEvent); ok {
+				t.Fatalf("passed-win seat must NOT receive SelfDeclarePromptEvent after pong, got %+v", pongEvs)
+			}
+		}
+	})
 }

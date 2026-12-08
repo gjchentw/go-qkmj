@@ -2,6 +2,7 @@ package rules_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
@@ -358,6 +359,120 @@ func TestScore_RiichiAndTianTing(t *testing.T) {
 		}
 		if res.TotalFan != 11 {
 			t.Errorf("TotalFan = %d, want 11 (TianTing 8 + ConcealedSelfDraw 3), got %+v", res.TotalFan, res.Fans)
+		}
+	})
+
+	t.Run("2006 QKMJ streak-4 dealer riichi pinghu matches exact D13 fan order", func(t *testing.T) {
+		t.Parallel()
+		// Exact hand from 2006 PTT killercorp QKMJ screenshot:
+		// 345678 Wan + 345678 Suo + 99 Suo (pair) + 67 Tong winning on 5 Tong (two-sided wait).
+		hand := []rules.Tile{
+			rules.Wan3, rules.Wan4, rules.Wan5,
+			rules.Wan6, rules.Wan7, rules.Wan8,
+			rules.Suo3, rules.Suo4, rules.Suo5,
+			rules.Suo6, rules.Suo7, rules.Suo8,
+			rules.Suo9, rules.Suo9,
+			rules.Tong6, rules.Tong7,
+		}
+		res, err := rules.Score(rules.ScoreContext{
+			Concealed:    hand,
+			WinTile:      rules.Tong5,
+			WinKind:      rules.WinDiscard,
+			Winner:       rules.Seat1,
+			Payer:        rules.Seat3,
+			Dealer:       rules.Seat1,
+			DealerStreak: 4,
+			RoundWind:    rules.WindEast,
+			SeatWind:     rules.WindEast,
+			IsRiichi:     true,
+		})
+		if err != nil {
+			t.Fatalf("Score: %v", err)
+		}
+		wantOrder := []rules.FanID{
+			rules.FanDealer,
+			rules.FanConcealed,
+			rules.FanPingHu,
+			rules.FanRiichi,
+			rules.FanDealerStreak,
+		}
+		gotOrder := make([]rules.FanID, len(res.Fans))
+		for i, f := range res.Fans {
+			gotOrder[i] = f.ID
+		}
+		if !slices.Equal(gotOrder, wantOrder) {
+			t.Fatalf("fan order = %v, want %v (fans=%+v)", gotOrder, wantOrder, res.Fans)
+		}
+		if res.TotalFan != 13 {
+			t.Fatalf("TotalFan = %d, want 13", res.TotalFan)
+		}
+	})
+
+	t.Run("tian ting appears after standard fans and before dealer streak", func(t *testing.T) {
+		t.Parallel()
+		handWithRed := []rules.Tile{
+			rules.Wan1, rules.Wan2, rules.Wan3,
+			rules.Wan4, rules.Wan5, rules.Wan6,
+			rules.Suo1, rules.Suo2, rules.Suo3,
+			rules.RedDragon, rules.RedDragon, rules.RedDragon,
+			rules.Tong5, rules.Tong6,
+			rules.EastWind, rules.EastWind,
+		}
+		res, err := rules.Score(rules.ScoreContext{
+			Concealed:    handWithRed,
+			WinTile:      rules.Tong7,
+			WinKind:      rules.WinDiscard,
+			Winner:       rules.Seat1,
+			Payer:        rules.Seat2,
+			Dealer:       rules.Seat1,
+			DealerStreak: 2,
+			RoundWind:    rules.WindSouth,
+			SeatWind:     rules.WindWest,
+			IsRiichi:     true,
+			IsTianTing:   true,
+		})
+		if err != nil {
+			t.Fatalf("Score: %v", err)
+		}
+		n := len(res.Fans)
+		if n < 3 || res.Fans[n-2].ID != rules.FanTianTing || res.Fans[n-1].ID != rules.FanDealerStreak {
+			t.Fatalf("expected TianTing right before DealerStreak at tail, got %+v", res.Fans)
+		}
+	})
+
+	t.Run("open-meld ready declaration scores zero FanRiichi", func(t *testing.T) {
+		t.Parallel()
+		concealed := []rules.Tile{
+			rules.Wan1, rules.Wan2, rules.Wan3,
+			rules.Wan4, rules.Wan5, rules.Wan6,
+			rules.Suo1, rules.Suo2, rules.Suo3,
+			rules.Tong5, rules.Tong6,
+			rules.EastWind, rules.EastWind,
+		}
+		melds := []rules.Meld{{
+			Kind:     rules.MeldPong,
+			Tiles:    []rules.Tile{rules.Suo7, rules.Suo7, rules.Suo7},
+			FromSeat: rules.Seat3,
+		}}
+		res, err := rules.Score(rules.ScoreContext{
+			Concealed: concealed,
+			Melds:     melds,
+			WinTile:   rules.Tong7,
+			WinKind:   rules.WinDiscard,
+			Winner:    rules.Seat2,
+			Payer:     rules.Seat3,
+			Dealer:    rules.Seat1,
+			RoundWind: rules.WindSouth,
+			SeatWind:  rules.WindWest,
+			IsRiichi:  true,
+		})
+		if err != nil {
+			t.Fatalf("Score: %v", err)
+		}
+		for _, f := range res.Fans {
+			if f.ID == rules.FanRiichi || f.ID == rules.FanTianTing {
+				t.Fatalf("open-meld ready declaration must not score Riichi/TianTing, got %+v", res.Fans)
+			}
 		}
 	})
 }

@@ -70,24 +70,28 @@ func FormatFullWidthNumber(n, minDigits int) string {
 // GlyphSet holds 2-column logical glyphs (and 4-column horizontal card back)
 // adapted for Narrow UTF-8, Wide CJK, or Pure ASCII terminals.
 type GlyphSet struct {
-	Mode      GlyphMode
-	H         string // horizontal bar (2 cols)
-	V         string // left/center vertical bar (2 cols; line on col in Narrow)
-	VR        string // right closing vertical bar (2 cols; line on col+1 in Narrow)
-	TL        string // top-left corner (2 cols)
-	TR        string // top-right closing corner (2 cols)
-	BL        string // bottom-left corner (2 cols)
-	BR        string // bottom-right closing corner (2 cols)
-	LT        string // left tee ├ (2 cols)
-	RT        string // right closing tee ┤ (2 cols)
-	Cross     string // crossing ┼ (2 cols)
-	BT        string // bottom tee ┴ (2 cols)
-	Corner    string // left table box corner □ (2 cols)
-	CornerR   string // right table box corner □ (2 cols)
-	BackVert  string // one row of vertical card back (2 cols; stacked 2 rows = 2x2)
-	BackHoriz string // horizontal card back (4 cols x 1 row)
-	Bullet    string // server notice bullet ◇ (2 cols)
-	Star      string // banner star ★ (2 cols)
+	Mode        GlyphMode
+	H           string // horizontal bar (2 cols)
+	V           string // left/center vertical bar (2 cols; line on col in Narrow)
+	VR          string // right closing vertical bar (2 cols; line on col+1 in Narrow)
+	TL          string // top-left corner (2 cols)
+	TR          string // top-right closing corner (2 cols)
+	BL          string // bottom-left corner (2 cols)
+	BR          string // bottom-right closing corner (2 cols)
+	LT          string // left tee ├ (2 cols)
+	RT          string // right closing tee ┤ (2 cols)
+	Cross       string // crossing ┼ (2 cols)
+	BT          string // bottom tee ┴ (2 cols)
+	Corner      string // left table box corner □ (2 cols)
+	CornerR     string // right table box corner □ (2 cols)
+	BackVert    string // one row of vertical card back (2 cols; stacked 2 rows = 2x2)
+	BackHoriz   string // horizontal card back (4 cols x 1 row)
+	Bullet      string // server notice bullet ◇ (2 cols)
+	Star        string // banner star ★ (2 cols)
+	RiichiSelf  string // self Riichi stick segment ▂ (2 cols)
+	RiichiRight string // right seat Riichi stick segment ▊ (2 cols)
+	RiichiTop   string // top seat Riichi stick segment ▄ (2 cols)
+	RiichiLeft  string // left seat Riichi stick segment ▎ (2 cols)
 }
 
 // GlyphSetFor returns the exact GlyphSet for mode (defaults to Narrow UTF-8).
@@ -95,45 +99,53 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 	switch mode {
 	case GlyphModeWide:
 		return GlyphSet{
-			Mode:      GlyphModeWide,
-			H:         "─",
-			V:         "│",
-			VR:        "│",
-			TL:        "┌",
-			TR:        "┐",
-			BL:        "└",
-			BR:        "┘",
-			LT:        "├",
-			RT:        "┤",
-			Cross:     "┼",
-			BT:        "┴",
-			Corner:    "□",
-			CornerR:   "□",
-			BackVert:  "▉",
-			BackHoriz: "▇▇",
-			Bullet:    "◇",
-			Star:      "★",
+			Mode:        GlyphModeWide,
+			H:           "─",
+			V:           "│",
+			VR:          "│",
+			TL:          "┌",
+			TR:          "┐",
+			BL:          "└",
+			BR:          "┘",
+			LT:          "├",
+			RT:          "┤",
+			Cross:       "┼",
+			BT:          "┴",
+			Corner:      "□",
+			CornerR:     "□",
+			BackVert:    "▉",
+			BackHoriz:   "▇▇",
+			Bullet:      "◇",
+			Star:        "★",
+			RiichiSelf:  "▂",
+			RiichiRight: "▊",
+			RiichiTop:   "▄",
+			RiichiLeft:  "▎",
 		}
 	case GlyphModeASCII:
 		return GlyphSet{
-			Mode:      GlyphModeASCII,
-			H:         "--",
-			V:         "||",
-			VR:        "||",
-			TL:        "++",
-			TR:        "++",
-			BL:        "++",
-			BR:        "++",
-			LT:        "++",
-			RT:        "++",
-			Cross:     "++",
-			BT:        "++",
-			Corner:    "[]",
-			CornerR:   "[]",
-			BackVert:  "##",
-			BackHoriz: "####",
-			Bullet:    "<>",
-			Star:      "**",
+			Mode:        GlyphModeASCII,
+			H:           "--",
+			V:           "||",
+			VR:          "||",
+			TL:          "++",
+			TR:          "++",
+			BL:          "++",
+			BR:          "++",
+			LT:          "++",
+			RT:          "++",
+			Cross:       "++",
+			BT:          "++",
+			Corner:      "[]",
+			CornerR:     "[]",
+			BackVert:    "##",
+			BackHoriz:   "####",
+			Bullet:      "<>",
+			Star:        "**",
+			RiichiSelf:  "==",
+			RiichiRight: "||",
+			RiichiTop:   "==",
+			RiichiLeft:  "||",
 		}
 	case GlyphModeNarrow, GlyphModeUnknown:
 		return narrowGlyphSet()
@@ -144,31 +156,35 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 
 func narrowGlyphSet() GlyphSet {
 	return GlyphSet{
-		Mode:      GlyphModeNarrow,
-		H:         "──",
-		V:         "│ ",
-		VR:        " │",
-		TL:        "┌─",
-		TR:        "─┐",
-		BL:        "└─",
-		BR:        "─┘",
-		LT:        "├─",
-		RT:        "─┤",
-		Cross:     "┼─",
-		BT:        "┴─",
-		Corner:    "□ ",
-		CornerR:   " □",
-		BackVert:  "██",
-		BackHoriz: "████",
-		Bullet:    "◇ ",
-		Star:      "★ ",
+		Mode:        GlyphModeNarrow,
+		H:           "──",
+		V:           "│ ",
+		VR:          " │",
+		TL:          "┌─",
+		TR:          "─┐",
+		BL:          "└─",
+		BR:          "─┘",
+		LT:          "├─",
+		RT:          "─┤",
+		Cross:       "┼─",
+		BT:          "┴─",
+		Corner:      "□ ",
+		CornerR:     " □",
+		BackVert:    "██",
+		BackHoriz:   "████",
+		Bullet:      "◇ ",
+		Star:        "★ ",
+		RiichiSelf:  "▂▂",
+		RiichiRight: "▊ ",
+		RiichiTop:   "▄▄",
+		RiichiLeft:  " ▎",
 	}
 }
 
 // isAmbiguousBoxRune reports whether r is one of QKMJ's East Asian Ambiguous box/block/symbol runes.
 func isAmbiguousBoxRune(r rune) bool {
 	switch r {
-	case '─', '│', '┌', '┐', '└', '┘', '├', '┤', '┼', '┴', '□', '▉', '▇', '█', '◇', '★':
+	case '─', '│', '┌', '┐', '└', '┘', '├', '┤', '┼', '┴', '□', '▉', '▇', '█', '◇', '★', '▂', '▊', '▄', '▎':
 		return true
 	default:
 		return false
@@ -238,18 +254,20 @@ func ResolveGlyphMode(prefs lobby.DisplayPrefs) GlyphMode {
 
 // Palette defines semantic colors for tiles, backs, and overlays respecting ColorLevel.
 type Palette struct {
-	Level   ColorLevel
-	Wan     string
-	Suo     string
-	Tong    string
-	Wind    string
-	Dragon  string
-	Back    string
-	Win     string
-	Fan     string
-	Total   string
-	ErrorFG string
-	HintFG  string
+	Level       ColorLevel
+	Wan         string
+	Suo         string
+	Tong        string
+	Wind        string
+	Dragon      string
+	Back        string
+	Win         string
+	Fan         string
+	Total       string
+	ErrorFG     string
+	HintFG      string
+	RiichiRed   string
+	RiichiBlack string
 }
 
 // NewPalette builds a Palette for level with optional TileColorPrefs overrides.
@@ -258,18 +276,20 @@ func NewPalette(level ColorLevel, overrides lobby.TileColorPrefs) Palette {
 		return Palette{Level: ColorLevelNone}
 	}
 	p := Palette{
-		Level:   level,
-		Wan:     "9",  // bright red
-		Suo:     "10", // bright green
-		Tong:    "14", // bright cyan
-		Wind:    "11", // bright yellow
-		Dragon:  "13", // bright magenta
-		Back:    "2",  // classic green card back
-		Win:     "10", // green self-draw / win label
-		Fan:     "11", // yellow fan list
-		Total:   "9",  // red total tai / dealer bonus
-		ErrorFG: "9",  // red error notice
-		HintFG:  "14", // cyan system highlight
+		Level:       level,
+		Wan:         "9",  // bright red
+		Suo:         "10", // bright green
+		Tong:        "14", // bright cyan
+		Wind:        "11", // bright yellow
+		Dragon:      "13", // bright magenta
+		Back:        "2",  // classic green card back
+		Win:         "10", // green self-draw / win label
+		Fan:         "11", // yellow fan list
+		Total:       "9",  // red total tai / dealer bonus
+		ErrorFG:     "9",  // red error notice
+		HintFG:      "14", // cyan system highlight
+		RiichiRed:   "1",  // classic QKMJ red Riichi stick
+		RiichiBlack: "0",  // black foreground for inverted Riichi stick
 	}
 	if level == ColorLevelTrueColor {
 		p.Wan = cmp.Or(strings.TrimSpace(overrides.Wan), "#ff5f5f")
@@ -283,6 +303,8 @@ func NewPalette(level ColorLevel, overrides lobby.TileColorPrefs) Palette {
 		p.Total = "#ff5f5f"
 		p.ErrorFG = "#ff6b6b"
 		p.HintFG = "#5fd7ff"
+		p.RiichiRed = "#e03e3e"
+		p.RiichiBlack = "#000000"
 		return p
 	}
 	p.Wan = cmp.Or(strings.TrimSpace(overrides.Wan), p.Wan)
@@ -325,4 +347,22 @@ func (p Palette) BackStyle() CellStyle {
 		return CellStyle{}
 	}
 	return CellStyle{FG: p.Back}
+}
+
+// RiichiInvStyle returns the QKMJ 0.95 black-on-red CellStyle for Self (▂) and Left (▎) Riichi sticks.
+// Under ColorLevelNone it degrades to Reverse+Bold without ANSI color escapes.
+func (p Palette) RiichiInvStyle() CellStyle {
+	if p.Level == ColorLevelNone {
+		return CellStyle{Reverse: true, Bold: true}
+	}
+	return CellStyle{FG: p.RiichiBlack, BG: p.RiichiRed}
+}
+
+// RiichiBarStyle returns the QKMJ 0.95 red-on-default CellStyle for Top (▄) and Right (▊) Riichi sticks.
+// Under ColorLevelNone it degrades to Bold without ANSI color escapes.
+func (p Palette) RiichiBarStyle() CellStyle {
+	if p.Level == ColorLevelNone {
+		return CellStyle{Bold: true}
+	}
+	return CellStyle{FG: p.RiichiRed}
 }

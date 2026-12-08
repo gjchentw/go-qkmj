@@ -16,6 +16,8 @@ const (
 	DefaultEventBuffer = 64
 	// DefaultSettleTimeout is the default timeout for synchronous external calls (settlement, abandonment, blocklist).
 	DefaultSettleTimeout = 5 * time.Second
+	// DefaultAutoPlayDelay is the default per-step visual pacing delay for system auto-play of Riichi seats.
+	DefaultAutoPlayDelay = 250 * time.Millisecond
 	// MaxSeats is the fixed seat count for a Taiwan 16-tile Mahjong table.
 	MaxSeats = 4
 )
@@ -211,6 +213,7 @@ type tableConfig struct {
 	logger        *slog.Logger
 	eventBuffer   int
 	settleTimeout time.Duration
+	autoPlayDelay time.Duration
 	matchOpts     []rules.MatchOption
 }
 
@@ -341,6 +344,18 @@ func WithSettleTimeout(d time.Duration) Option {
 	}
 }
 
+// WithAutoPlayDelay sets the per-step visual pacing delay for system auto-play of Riichi seats.
+// Passing 0 executes consecutive auto-play steps synchronously (useful for deterministic tests).
+func WithAutoPlayDelay(d time.Duration) Option {
+	return func(c *tableConfig) error {
+		if d < 0 {
+			return fmt.Errorf("auto-play delay %v must be non-negative: %w", d, ErrInvalidConfig)
+		}
+		c.autoPlayDelay = d
+		return nil
+	}
+}
+
 // WithMatchOptions forwards optional MatchOption values (e.g. stakes or deterministic test walls)
 // to the underlying rules.MatchEngine.
 func WithMatchOptions(opts ...rules.MatchOption) Option {
@@ -374,6 +389,7 @@ func applyOptions(id string, host PlayerIdentity, rng rand.Source, opts ...Optio
 		logger:        slog.Default(),
 		eventBuffer:   DefaultEventBuffer,
 		settleTimeout: DefaultSettleTimeout,
+		autoPlayDelay: DefaultAutoPlayDelay,
 	}
 	for _, opt := range opts {
 		if opt == nil {

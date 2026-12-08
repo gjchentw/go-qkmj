@@ -351,8 +351,9 @@ func TestTurnEngine_AddedKongRobKongWin(t *testing.T) {
 		t.Fatal("Seat4 passed win on Suo6 so must be in passed-win state")
 	}
 
-	// Seat2 discards NorthWind -> Seat3 draws & discards -> Seat4 draws WhiteDragon (clears passed-win!) & discards -> Seat1 draws & discards -> Seat2 draws 4th Suo6!
+	// Seat2 passes post-pong Riichi, discards NorthWind -> Seat3 draws & discards -> Seat4 draws WhiteDragon (clears passed-win!) & discards -> Seat1 draws & discards -> Seat2 draws 4th Suo6!
 	for _, act := range []rules.PlayerAction{
+		{Seat: rules.Seat2, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass},
 		{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.NorthWind},
 		{Seat: rules.Seat3, Kind: rules.ActionDraw},
 		{Seat: rules.Seat3, Kind: rules.ActionDiscard, Tile: rules.GreenDragon},
@@ -456,12 +457,12 @@ func TestTurnEngine_Strict095mPassedWin_SelfWinAndDrawCycle(t *testing.T) {
 		rules.Seat4: mustTiles(t, "一索 二索 三索 四索 五索 六索 七萬 八萬 九萬 一筒 二筒 三筒 五筒 五筒 南風 西風"),
 	}
 	wall := makePreparedWall(t, hands, nil, []rules.Tile{
-		rules.FlowerSpring, // Seat2 draw #1: flower -> auto-supplement
-		rules.Tong8,        // Seat2 supplement #1: winning tile while passed-win -> must NOT offer self-win!
-		rules.NorthWind,    // Seat3 draw (non-winning)
-		rules.SouthWind,    // Seat4 draw
-		rules.WestWind,     // Seat1 draw
-		rules.GreenDragon,  // Seat2 draw #2: non-flower non-winning -> clears passed-win!
+		rules.FlowerSpring, // Seat2 draw #1: flower -> auto-supplement (must NOT clear on flower)
+		rules.Tong8,        // Seat2 supplement #1: winning tile while passed-win -> no self-win, clears passed-win!
+		rules.Tong8,        // Seat3 draw -> discards Tong8 to prove Seat2 can now win!
+		rules.SouthWind,
+		rules.WestWind,
+		rules.GreenDragon,
 	})
 
 	eng, err := rules.NewTurnEngine(rules.TurnConfig{
@@ -501,54 +502,63 @@ func TestTurnEngine_Strict095mPassedWin_SelfWinAndDrawCycle(t *testing.T) {
 		t.Fatalf("Seat2 must enter passed-win with private event, got %+v", evPass2)
 	}
 
-	// Seat2 draws FlowerSpring -> auto-supplements winning tile Tong8 -> MUST NOT offer self-win and MUST stay passed-win!
-	// Under 95p3+, Seat2 is still concealed tenpai so CanRiichi=true is offered while CanSelfWin=false.
+	// Seat2 draws FlowerSpring -> auto-supplements winning tile Tong8:
+	// Per QKMJ 0.95 D12, flower does NOT clear passed-win, the supplemented non-flower tile
+	// does NOT offer self-win, and passed-win clears immediately upon that non-flower draw.
 	evDrawWinWhilePassed, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDraw}, 0)
 	if err != nil {
 		t.Fatalf("Seat2 draw err = %v", err)
 	}
+	if eng.PassedWin(rules.Seat2) || !hasPassedWinEvent(evDrawWinWhilePassed, rules.Seat2, false) {
+		t.Fatalf("Seat2 passed-win must clear after drawing non-flower Tong8, events=%+v", evDrawWinWhilePassed)
+	}
+	// Verify PassedWinChangedEvent(false) came AFTER the non-flower supplement draw, not on the flower itself.
+	flowerIdx, suppDrawIdx, clearIdx := -1, -1, -1
+	for i, ev := range evDrawWinWhilePassed {
+		switch e := ev.(type) {
+		case rules.FlowerExposedEvent:
+			if e.Seat == rules.Seat2 {
+				flowerIdx = i
+			}
+		case rules.TileDrawnEvent:
+			if e.Seat == rules.Seat2 && e.Tile == rules.Tong8 {
+				suppDrawIdx = i
+			}
+		case rules.PassedWinChangedEvent:
+			if e.Seat == rules.Seat2 && !e.Passed {
+				clearIdx = i
+			}
+		}
+	}
+	if flowerIdx < 0 || suppDrawIdx <= flowerIdx || clearIdx <= suppDrawIdx {
+		t.Fatalf("expected flower(%d) < non-flower draw(%d) < passed-win clear(%d)", flowerIdx, suppDrawIdx, clearIdx)
+	}
 	if eng.Phase() == rules.PhaseWaitSelfDeclare {
 		sp := findSelfDeclarePrompt(t, evDrawWinWhilePassed, rules.Seat2)
 		if sp.CanSelfWin {
-			t.Fatalf("CanSelfWin must be false while passed-win, got %+v", sp)
+			t.Fatalf("CanSelfWin must be false on the draw that clears passed-win, got %+v", sp)
 		}
 		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass}, 0); err != nil {
 			t.Fatalf("Seat2 pass riichi err = %v", err)
 		}
 	}
 	if eng.Phase() != rules.PhaseWaitDiscard {
-		t.Fatalf("Phase() = %v, want PhaseWaitDiscard (self-win suppressed during passed-win)", eng.Phase())
-	}
-	if !eng.PassedWin(rules.Seat2) {
-		t.Fatal("Seat2 drew winning tile while passed-win; passed-win MUST remain active")
-	}
-	if hasPassedWinEvent(evDrawWinWhilePassed, rules.Seat2, false) {
-		t.Fatal("must not emit passed-win clear when drawing a winning tile")
+		t.Fatalf("Phase() = %v, want PhaseWaitDiscard (self-win suppressed on clearing draw)", eng.Phase())
 	}
 
-	// Complete the cycle until Seat2 draws non-winning GreenDragon.
-	for _, act := range []rules.PlayerAction{
-		{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Tong8},
-		{Seat: rules.Seat3, Kind: rules.ActionDraw},
-		{Seat: rules.Seat3, Kind: rules.ActionDiscard, Tile: rules.NorthWind},
-		{Seat: rules.Seat4, Kind: rules.ActionDraw},
-		{Seat: rules.Seat4, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass},
-		{Seat: rules.Seat4, Kind: rules.ActionDiscard, Tile: rules.SouthWind},
-		{Seat: rules.Seat1, Kind: rules.ActionDraw},
-		{Seat: rules.Seat1, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass},
-		{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.WestWind},
-	} {
-		if _, err := eng.Apply(act, 0); err != nil {
-			t.Fatalf("Apply(%+v) err = %v", act, err)
-		}
+	// Seat2 discards Tong8; Seat3 draws and discards Tong8 -> Seat2 is now cleared and MUST be offered ClaimWin!
+	if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Tong8}, 0); err != nil {
+		t.Fatalf("Seat2 discard Tong8 err = %v", err)
 	}
-
-	evClear, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDraw}, 0)
+	if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionDraw}, 0); err != nil {
+		t.Fatalf("Seat3 draw err = %v", err)
+	}
+	evWinOffered, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionDiscard, Tile: rules.Tong8}, 0)
 	if err != nil {
-		t.Fatalf("Seat2 second draw err = %v", err)
+		t.Fatalf("Seat3 discard Tong8 err = %v", err)
 	}
-	if eng.PassedWin(rules.Seat2) || !hasPassedWinEvent(evClear, rules.Seat2, false) {
-		t.Fatalf("Seat2 passed-win must clear on non-winning non-flower draw, events=%+v", evClear)
+	if !hasClaimPrompt(evWinOffered, rules.Seat2, rules.ClaimWindowDiscard, rules.ClaimWin) {
+		t.Fatalf("expected Seat2 to be offered ClaimWin after passed-win cleared, got %+v", evWinOffered)
 	}
 }
 
@@ -695,8 +705,14 @@ func TestTurnEngine_ClaimTransitions_SkipSeat_RemoveRiver_And_KongSupplementWin(
 		if len(eng.Discards()) != 0 {
 			t.Fatalf("claimed tile must be removed from river, got %+v", eng.Discards())
 		}
+		if eng.Phase() != rules.PhaseWaitSelfDeclare || eng.CurrentTurn() != rules.Seat3 {
+			t.Fatalf("after pong into tenpai: phase=%v turn=%v, want WaitSelfDeclare Seat3", eng.Phase(), eng.CurrentTurn())
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass}, 0); err != nil {
+			t.Fatalf("Seat3 pass post-pong riichi err = %v", err)
+		}
 		if eng.Phase() != rules.PhaseWaitDiscard || eng.CurrentTurn() != rules.Seat3 {
-			t.Fatalf("after pong: phase=%v turn=%v, want WaitDiscard Seat3", eng.Phase(), eng.CurrentTurn())
+			t.Fatalf("after passing post-pong riichi: phase=%v turn=%v, want WaitDiscard Seat3", eng.Phase(), eng.CurrentTurn())
 		}
 
 		// Seat3 discards WestWind (nobody claims) -> Seat4 gets WaitDraw (Seat2 skipped!).
@@ -983,8 +999,14 @@ func TestTurnEngine_TwoStepChowChoiceAndUnrobbedAddedKong(t *testing.T) {
 		}, 0); err != nil {
 			t.Fatalf("Seat2 step 2 chow err = %v", err)
 		}
+		if eng.Phase() != rules.PhaseWaitSelfDeclare || eng.CurrentTurn() != rules.Seat2 {
+			t.Fatalf("after chow into tenpai: phase=%v turn=%v, want WaitSelfDeclare Seat2", eng.Phase(), eng.CurrentTurn())
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass}, 0); err != nil {
+			t.Fatalf("Seat2 pass post-chow riichi err = %v", err)
+		}
 		if eng.Phase() != rules.PhaseWaitDiscard || eng.CurrentTurn() != rules.Seat2 {
-			t.Fatalf("after chow: phase=%v turn=%v, want WaitDiscard Seat2", eng.Phase(), eng.CurrentTurn())
+			t.Fatalf("after passing post-chow riichi: phase=%v turn=%v, want WaitDiscard Seat2", eng.Phase(), eng.CurrentTurn())
 		}
 		if len(eng.Discards()) != 0 {
 			t.Fatalf("claimed chow tile must be removed from river, got %+v", eng.Discards())
@@ -1023,6 +1045,7 @@ func TestTurnEngine_TwoStepChowChoiceAndUnrobbedAddedKong(t *testing.T) {
 		for _, act := range []rules.PlayerAction{
 			{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.RedDragon},
 			{Seat: rules.Seat3, Kind: rules.ActionClaim, Claim: rules.ClaimPong},
+			{Seat: rules.Seat3, Kind: rules.ActionSelfDeclare, SelfDeclare: rules.SelfDeclarePass},
 			{Seat: rules.Seat3, Kind: rules.ActionDiscard, Tile: rules.WestWind},
 			{Seat: rules.Seat4, Kind: rules.ActionDraw},
 			{Seat: rules.Seat4, Kind: rules.ActionDiscard, Tile: rules.GreenDragon},

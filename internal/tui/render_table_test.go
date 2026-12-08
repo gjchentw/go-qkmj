@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gjchentw/go-qkmj/internal/lobby"
 	"github.com/gjchentw/go-qkmj/internal/rules"
@@ -284,7 +285,7 @@ func TestRenderTableCanvas_NarrowSymmetryAcrossBoxes(t *testing.T) {
 func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T) {
 	t.Parallel()
 
-	// 1. Self-declare extras (5聽 6九) + Action mode cursor at (13, 60+3*4=72) for 胡.
+	// 1. 0.95 6-item action bar (col=59+3*i, including 5聽) + 6九 in sub-box + Action mode cursor at (13, 59+3*4=71) for 胡.
 	state := sampleTableRenderState()
 	state.Palette = NewPalette(ColorLevelNone, lobby.TileColorPrefs{})
 	state.InputMode = InputModeAction
@@ -297,14 +298,27 @@ func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T
 		Selected:         4,
 	}
 	canvas, cx, cy := RenderTableCanvas(state)
-	if cx != 72 || cy != 13 {
-		t.Fatalf("action cursor = (%d,%d), want (72,13)", cx, cy)
+	if cx != 71 || cy != 13 {
+		t.Fatalf("action cursor = (%d,%d), want (71,13)", cx, cy)
 	}
-	if !canvas.CellAt(14, 60).Style.Reverse || !canvas.CellAt(14, 72).Style.Reverse || canvas.CellAt(14, 63).Style.Reverse {
-		t.Fatal("expected only 無/杠/胡 reversed on action bar")
+	if !canvas.CellAt(14, 59).Style.Reverse || !canvas.CellAt(14, 68).Style.Reverse ||
+		!canvas.CellAt(14, 71).Style.Reverse || !canvas.CellAt(14, 74).Style.Reverse ||
+		canvas.CellAt(14, 62).Style.Reverse {
+		t.Fatal("expected 無/杠/胡/聽 reversed on 6-item action bar (and 吃 not reversed)")
 	}
-	if row16 := canvas.PlainRow(16, FrameCols); !strings.Contains(row16, "5聽") || !strings.Contains(row16, "6九") {
-		t.Fatalf("expected 5聽 6九 in polymorphic sub-box row 16, got %q", row16)
+	if row16 := canvas.PlainRow(16, FrameCols); strings.Contains(row16, "5聽") || !strings.Contains(row16, "6九") {
+		t.Fatalf("expected only 6九 (not 5聽) in polymorphic sub-box row 16, got %q", row16)
+	}
+	// Selecting 5 (聽) places cursor at (13, 74); selecting 6 (九) places cursor at (16, 61).
+	state.ActionOptions.Selected = 5
+	_, cx5, cy5 := RenderTableCanvas(state)
+	if cx5 != 74 || cy5 != 13 {
+		t.Fatalf("action cursor for 5聽 = (%d,%d), want (74,13)", cx5, cy5)
+	}
+	state.ActionOptions.Selected = 6
+	_, cx6, cy6 := RenderTableCanvas(state)
+	if cx6 != 61 || cy6 != 16 {
+		t.Fatalf("action cursor for 6九 = (%d,%d), want (61,16)", cx6, cy6)
 	}
 	// In monochrome mode, 2nd river row (row 7) MUST be Bold while 1st river row (row 5) is non-Bold.
 	if canvas.CellAt(5, 12).Style.Bold || !canvas.CellAt(7, 12).Style.Bold {
@@ -401,8 +415,8 @@ func TestRenderTableCanvas_NoLingeringHighlightsWhenInactiveOrSettled(t *testing
 	state.ActionOptions = ActionBarState{Active: false, Selected: 0}
 	state.Overlay = OverlayNone
 	canvas, _, _ := RenderTableCanvas(state)
-	for i := range 5 {
-		col := 60 + 3*i
+	for i := range 6 {
+		col := 59 + 3*i
 		if canvas.CellAt(13, col).Style.Reverse {
 			t.Fatalf("inactive action bar digit %d unexpectedly reverse-highlighted", i)
 		}
@@ -411,17 +425,18 @@ func TestRenderTableCanvas_NoLingeringHighlightsWhenInactiveOrSettled(t *testing
 		}
 	}
 
-	// Case 2: Settlement overlays suppress action bar, self-hand selection, and WaitDraw badge highlights.
+	// Case 2: Settlement overlays suppress action bar (including persistent Riichi 聽), self-hand selection, and WaitDraw badge highlights.
 	for _, overlay := range []OverlayKind{OverlayWin, OverlaySettle, OverlayDraw} {
 		ovState := sampleTableRenderState()
 		ovState.Overlay = overlay
 		ovState.InputMode = InputModeAction
-		ovState.ActionOptions = ActionBarState{Active: true, CanPong: true, CanWin: true, Selected: 0}
+		ovState.Snapshot.Riichi = map[rules.Seat]bool{ovState.ViewerSeat: true}
+		ovState.ActionOptions = ActionBarState{Active: true, CanPong: true, CanWin: true, CanRiichi: true, Selected: 0}
 		ovState.PlaySub = PlaySubWaitThrow
 		ovState.SelectedTileIdx = 16
 		ovCanvas, _, _ := RenderTableCanvas(ovState)
-		for i := range 5 {
-			col := 60 + 3*i
+		for i := range 6 {
+			col := 59 + 3*i
 			if ovCanvas.CellAt(13, col).Style.Reverse || ovCanvas.CellAt(14, col).Style.Reverse {
 				t.Fatalf("overlay %v unexpectedly reverse-highlighted action bar col %d", overlay, col)
 			}
@@ -634,4 +649,135 @@ func TestRenderTableCanvas_PostMeldSelfHandStrictlySortedWithRightmostExtra(t *t
 			}
 		})
 	}
+}
+
+func TestRenderTableCanvas_FourSeatRiichiSticksAndPersistentTing(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []GlyphMode{GlyphModeNarrow, GlyphModeWide, GlyphModeASCII} {
+		t.Run(mode.String(), func(t *testing.T) {
+			t.Parallel()
+			state := sampleTableRenderState()
+			state.GlyphMode = mode
+			state.Palette = NewPalette(ColorLevelTrueColor, lobby.TileColorPrefs{})
+			state.InputMode = InputModePlay
+			state.PlaySub = PlaySubWaitDraw // Must be suppressed for Riichi self!
+			state.ActionOptions = ActionBarState{Active: false}
+
+			self := state.ViewerSeat
+			right := self.Next()
+			top := self.Opposite()
+			left := self.Prev()
+
+			state.Snapshot.Private.Concealed = state.Snapshot.Private.Concealed[:16]
+			state.Snapshot.Private.LastDrawn = rules.TileInvalid
+			state.Snapshot.Seats[right] = rules.SeatPublicView{
+				Seat:           right,
+				SeatWind:       rules.WindWest,
+				ConcealedCount: 13,
+				Melds: []rules.PublicMeld{{
+					Kind:  rules.MeldPong,
+					Tiles: []rules.Tile{rules.Wan1, rules.Wan1, rules.Wan1},
+				}},
+			}
+			state.Snapshot.Seats[top] = rules.SeatPublicView{
+				Seat:           top,
+				SeatWind:       rules.WindNorth,
+				ConcealedCount: 16,
+			}
+			state.Snapshot.Seats[left] = rules.SeatPublicView{
+				Seat:           left,
+				SeatWind:       rules.WindEast,
+				ConcealedCount: 13,
+				Melds: []rules.PublicMeld{{
+					Kind:  rules.MeldPong,
+					Tiles: []rules.Tile{rules.Tong1, rules.Tong1, rules.Tong1},
+				}},
+			}
+			state.Snapshot.Riichi = map[rules.Seat]bool{
+				rules.Seat1: true,
+				rules.Seat2: true,
+				rules.Seat3: true,
+				rules.Seat4: true,
+			}
+
+			canvas, cx, cy := RenderTableCanvas(state)
+			gs := GlyphSetFor(mode)
+
+			for row := range ScreenRows {
+				if w := canvas.RowWidth(row, FrameCols); w != FrameCols {
+					t.Fatalf("mode=%s row %d width = %d, want %d", mode, row, w, FrameCols)
+				}
+			}
+
+			if cx != 45 || cy != 15 {
+				t.Fatalf("mode=%s self Riichi cursor = (%d,%d), want (45,15)", mode, cx, cy)
+			}
+			wantSelfRune := firstRune(gs.RiichiSelf)
+			for i := range 16 {
+				col := 12 + 2*i
+				cell := canvas.CellAt(15, col)
+				if cell.Rune != wantSelfRune || cell.Style != state.Palette.RiichiInvStyle() {
+					t.Fatalf("mode=%s self stick col %d = (%q, %+v), want (%q, %+v)",
+						mode, col, cell.Rune, cell.Style, wantSelfRune, state.Palette.RiichiInvStyle())
+				}
+			}
+			if cellA := canvas.CellAt(15, 45); cellA.Rune != 'A' || cellA.Style.Reverse {
+				t.Fatalf("mode=%s self slot (15,45) = (%q, %+v), want unreversed 'A'", mode, cellA.Rune, cellA.Style)
+			}
+			if canvas.CellAt(16, 45).Rune == '摸' {
+				t.Fatalf("mode=%s Riichi self must NOT show 摸牌 badge", mode)
+			}
+
+			wantRightRune := firstRune(gs.RiichiRight)
+			for i := range 13 {
+				row := 17 - (16 - 13 + i)
+				cell := canvas.CellAt(row, 50)
+				if cell.Rune != wantRightRune || cell.Style != state.Palette.RiichiBarStyle() {
+					t.Fatalf("mode=%s right stick row %d = (%q, %+v), want (%q, %+v)",
+						mode, row, cell.Rune, cell.Style, wantRightRune, state.Palette.RiichiBarStyle())
+				}
+			}
+			if canvas.CellAt(15, 50).Rune != firstRune(gs.TL) {
+				t.Fatalf("mode=%s right meld bracket at (15,50) overwritten: got %q", mode, canvas.CellAt(15, 50).Rune)
+			}
+
+			wantTopRune := firstRune(gs.RiichiTop)
+			for i := range 16 {
+				col := 44 - 2*i
+				cell := canvas.CellAt(2, col)
+				if cell.Rune != wantTopRune || cell.Style != state.Palette.RiichiBarStyle() {
+					t.Fatalf("mode=%s top stick col %d = (%q, %+v), want (%q, %+v)",
+						mode, col, cell.Rune, cell.Style, wantTopRune, state.Palette.RiichiBarStyle())
+				}
+			}
+
+			wantLeftRune := firstRune(gs.RiichiLeft)
+			for i := range 13 {
+				row := 16 - 13 + i
+				cell := canvas.CellAt(row, 6)
+				if cell.Rune != wantLeftRune || cell.Style != state.Palette.RiichiInvStyle() {
+					t.Fatalf("mode=%s left stick row %d = (%q, %+v), want (%q, %+v)",
+						mode, row, cell.Rune, cell.Style, wantLeftRune, state.Palette.RiichiInvStyle())
+				}
+			}
+			if canvas.CellAt(0, 6).Rune != firstRune(gs.TR) {
+				t.Fatalf("mode=%s left meld bracket at (0,6) overwritten: got %q", mode, canvas.CellAt(0, 6).Rune)
+			}
+
+			if !canvas.CellAt(14, 74).Style.Reverse {
+				t.Fatalf("mode=%s expected persistent reverse on 聽 (14,74) when self Riichi", mode)
+			}
+			for i := range 5 {
+				if canvas.CellAt(14, 59+3*i).Style.Reverse {
+					t.Fatalf("mode=%s expected inactive action %d non-reversed while waiting", mode, i)
+				}
+			}
+		})
+	}
+}
+
+func firstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r
 }

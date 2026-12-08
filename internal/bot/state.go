@@ -333,7 +333,7 @@ func (s *StateTracker) applyRulesEvent(ev rules.Event) {
 func (s *StateTracker) applyPromptEvent(ev rules.Event) bool {
 	switch e := ev.(type) {
 	case rules.DrawPromptEvent:
-		if e.Seat == s.seat {
+		if e.Seat == s.seat && !s.view.SelfRiichi {
 			s.awaitDraw = true
 			s.awaitDisc = false
 		}
@@ -398,6 +398,8 @@ func (s *StateTracker) applyStatusRulesEvent(ev rules.Event) {
 	case rules.RiichiDeclaredEvent:
 		if e.Seat == s.seat {
 			s.view.SelfRiichi = true
+			s.awaitDraw = false
+			s.awaitDisc = false
 		} else {
 			s.view.OpponentRiichi[e.Seat] = true
 		}
@@ -450,7 +452,7 @@ func (s *StateTracker) applyHandDealt(e rules.HandDealtEvent) {
 }
 
 func (s *StateTracker) applyTurnChanged(e rules.TurnChangedEvent) {
-	if e.Seat != s.seat {
+	if e.Seat != s.seat || s.view.SelfRiichi {
 		s.awaitDraw = false
 		s.awaitDisc = false
 		return
@@ -476,7 +478,9 @@ func (s *StateTracker) applyTileDrawn(e rules.TileDrawnEvent) {
 	slices.Sort(s.view.Concealed)
 	s.view.LastDrawn = e.Tile
 	s.incVisible(e.Tile)
-	s.awaitDisc = true
+	if !s.view.SelfRiichi {
+		s.awaitDisc = true
+	}
 }
 
 func (s *StateTracker) applyFlowerExposed(e rules.FlowerExposedEvent) {

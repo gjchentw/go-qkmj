@@ -120,6 +120,11 @@ func (p *HeuristicPolicy) decideSelfDeclare(req DecisionRequest) rules.PlayerAct
 }
 
 func bestRiichiOption(req DecisionRequest) (best *CandidateOption, bestUkeire int) {
+	for _, m := range req.State.OwnMelds {
+		if m.Kind.BreaksConcealed() {
+			return nil, -1
+		}
+	}
 	bestUkeire = -1
 	for i := range req.Options {
 		opt := &req.Options[i]

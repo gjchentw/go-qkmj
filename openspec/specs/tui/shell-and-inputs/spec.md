@@ -35,14 +35,18 @@
 - **THEN** 系統向玩家顯示不暴露原始技術錯誤細節的友善正體中文提示、清除覆蓋層與宣告提示列（不搶走使用中之 `ModeTalk` 焦點）、停止思考計時並將牌桌狀態重設為 `Open`
 
 ### Requirement: 完整純鍵盤打牌、95p3+ 擴充宣告與雙重游標指示
-系統 SHALL 支援全部經典純鍵盤操作並以「反白高亮＋硬體游標」雙重標示目前選中項：
-- **摸牌與出牌（`ModePlay`）**：`WaitDraw` 按 `Enter`/`Space` 摸牌；`WaitThrow` 預設選中新牌 `(15, 45)`，以 `←`/`→`/`,`/`.` 循環移動、`Enter`/`Space` 出牌或按大小寫代號 `a`–`q`／`A`–`Q` 立即出牌。
-- **動作與子選擇（`ModeAction`／`ModeChow`）**：`0`–`4` 選無／吃／碰／杠／胡（自摸擴充以 `5` 聽、`6` 九），亦可用左右鍵＋`Enter`/`Space`；多組吃法、多組暗槓／加槓或多張立直棄牌於列 15–17 子框以數字或左右鍵（不循環）選取，單一組合則直接送出。
-- **局間 Enter 節奏**：胡牌依 `WaitKeyWin` → `Enter` → `WaitKeySettle` → `Enter` 送出 `ActionReadyNextHand`；流局按 `Enter` 送出；等待期間忽略非 Enter 鍵。
+系統 SHALL 支援全部經典純鍵盤操作並以「反白高亮＋硬體游標」雙重標示選中項：
+- **摸牌與出牌（`ModePlay`）**：未宣告聽牌時，`WaitDraw` 按 `Enter`/`Space` 摸牌，`WaitThrow` 以方向鍵／`,`／`.`＋`Enter`/`Space` 或 `a`–`q`／`A`–`Q` 出牌；**已宣告聽牌後**由系統自動摸打，不進入 `WaitDraw`／`WaitThrow`，手牌按鍵無效且游標停於 `(15, 45)`（`TAB` 仍可切至 `ModeTalk`）。
+- **動作與子選擇（`ModeAction`／`ModeChow`）**：主動作列 `0`–`5`（`col = 59 + 3*i`）對應無／吃／碰／杠／胡／聽，`6`（子框 `(16, 61)`）對應九么九和；多組選項於列 15–17 子框選取，單一組合直接送出。
+- **局間 Enter 節奏**：胡牌採兩段 `Enter` 送出 `ActionReadyNextHand`；流局單次 `Enter` 送出。
 
 #### Scenario: 代號大小寫出牌、多組吃法選擇與胡牌兩段 Enter 節奏
 - **WHEN** 玩家於出牌階段按 `Shift+C` 出牌，隨後在兩種吃法（`234`、`345`）時按 `3` 選吃，最後於胡牌畫面按 `Space` 再連按兩次 `Enter`
 - **THEN** `Shift+C` 立即送出第 3 張手牌的 `ActionDiscard`；按 `3` 立即送出 `345` 的 `ActionChooseChow`；胡牌畫面按 `Space` 無效，第一次 `Enter` 切至金額統計，第二次 `Enter` 送出 `ActionReadyNextHand`
+
+#### Scenario: 六項動作列選聽與已宣告聽牌期間鎖定手動摸切
+- **WHEN** 玩家於可聽牌時在 `ModeAction` 選 `5`（硬體游標位於 `(13, 74)`）完成宣告聽牌，隨後在 `ModePlay` 按 `Enter`、`Space` 或 `a`–`q`，再按 `TAB` 對話，最後摸到可自摸之牌
+- **THEN** 選 `5` 觸發立直棄牌選單或直接送出 `SelfDeclareRiichi`；已宣告期間 `ModePlay` 手動摸切鍵皆無效且不顯示「摸牌」徽章，`TAB` 正常切換對話，摸到可自摸牌時進入 `ModeAction` 提供「無」與「胡」
 
 ### Requirement: 字素感知輸入列編輯、輸入歷史、功能鍵與全域按鍵
 在 `ModeTalk` 中，輸入列 SHALL 以字素／rune 為單位編輯並依顯示寬度限制長度（大廳 63 欄、打牌 43 欄），支援游標處插入中英文、`←`/`→` 移動、`Backspace`/`Ctrl-H`、`Ctrl-D`、`Ctrl-A`、`Ctrl-E`、`Ctrl-U` 與 `Enter` 送出（以 `/` 開頭或一般文字皆透過 `Lobby.ExecuteLine` 交由後端處理），MUST NOT 切斷多位元組 UTF-8 中文字。系統 SHALL 保存至少 50 筆輸入歷史（`↑`/`Ctrl-P` 往前、`↓`/`Ctrl-N` 往後），並支援個人偏好之 `F1`–`F4` 功能鍵快捷執行指令。任意狀態下皆 SHALL 支援 `Ctrl-L` 完整重繪與 `Ctrl-C` 乾淨呼叫 `Lobby.Disconnect` 後退出。

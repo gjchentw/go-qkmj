@@ -118,35 +118,62 @@ func renderSelfSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 	}
 
 	hand, extra, hasExtra := splitSelfHand(snap.Private.Concealed, snap.Private.LastDrawn)
-	n := len(hand)
-	if n > 16 {
+	if len(hand) > 16 {
 		hand = hand[:16]
-		n = 16
 	}
-	showHighlight := state.Overlay == OverlayNone && state.InputMode == InputModePlay && state.PlaySub == PlaySubWaitThrow
-	totalSelectable := n
-	if hasExtra {
-		totalSelectable++
-	}
-	selIdx := state.SelectedTileIdx
-	if selIdx < 0 || selIdx >= totalSelectable {
-		selIdx = max(0, totalSelectable-1)
+	isRiichi := snap.Riichi[seat]
+	showHighlight := !isRiichi && state.Overlay == OverlayNone && state.InputMode == InputModePlay && state.PlaySub == PlaySubWaitThrow
+	selIdx := clampSelfSelection(state.SelectedTileIdx, len(hand), hasExtra)
+	cursorX, cursorY = renderSelfHandTiles(c, state, hand, gs, isRiichi, showHighlight, selIdx)
+
+	if isRiichi {
+		c.SetRune(15, 45, 'A', CellStyle{})
+		if hasExtra {
+			drawVerticalTile(c, 16, 45, extra, state.Palette.TileStyle(extra))
+		}
+		return 45, 15
 	}
 
+	if extraCursorX, ok := renderSelfExtraSlot(c, state, len(hand), selIdx, extra, hasExtra, showHighlight); ok {
+		cursorX = extraCursorX
+	}
+	return cursorX, cursorY
+}
+
+func clampSelfSelection(selIdx, handLen int, hasExtra bool) int {
+	total := handLen
+	if hasExtra {
+		total++
+	}
+	if selIdx < 0 || selIdx >= total {
+		return max(0, total-1)
+	}
+	return selIdx
+}
+
+func renderSelfHandTiles(
+	c *Canvas,
+	state TableRenderState,
+	hand []rules.Tile,
+	gs GlyphSet,
+	isRiichi, showHighlight bool,
+	selIdx int,
+) (cursorX, cursorY int) {
 	cursorX, cursorY = 45, 15
+	n := len(hand)
 	for i, tile := range hand {
 		col := 12 + 2*(16-n+i)
-		lblStyle := CellStyle{}
-		if showHighlight && i == selIdx {
-			lblStyle = CellStyle{Reverse: true, Bold: true}
-			cursorX = col
+		if isRiichi {
+			c.WriteString(15, col, gs.RiichiSelf, state.Palette.RiichiInvStyle())
+		} else {
+			lblStyle := CellStyle{}
+			if showHighlight && i == selIdx {
+				lblStyle = CellStyle{Reverse: true, Bold: true}
+				cursorX = col
+			}
+			c.SetRune(15, col, rune('A'+i), lblStyle)
 		}
-		c.SetRune(15, col, rune('A'+i), lblStyle)
 		drawVerticalTile(c, 16, col, tile, state.Palette.TileStyle(tile))
-	}
-
-	if extraCursorX, ok := renderSelfExtraSlot(c, state, n, selIdx, extra, hasExtra, showHighlight); ok {
-		cursorX = extraCursorX
 	}
 	return cursorX, cursorY
 }
@@ -242,12 +269,16 @@ func renderTopSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs GlyphS
 	if n > 16 {
 		n = 16
 	}
+	isRiichi := snap.Riichi[seat]
 	for i := range n {
 		col := 44 - 2*(16-n+i)
 		if len(tiles) > i {
 			drawVerticalTile(c, 0, col, tiles[i], state.Palette.TileStyle(tiles[i]))
 		} else {
 			drawVerticalBack(c, 0, col, gs, state.Palette)
+		}
+		if isRiichi {
+			c.WriteString(2, col, gs.RiichiTop, state.Palette.RiichiBarStyle())
 		}
 	}
 	if hasNew {
@@ -304,12 +335,16 @@ func renderRightSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyp
 	if n > 16 {
 		n = 16
 	}
+	isRiichi := snap.Riichi[seat]
 	for i := range n {
 		row := 17 - (16 - n + i)
 		if len(tiles) > i {
 			drawHorizontalTile(c, row, 52, tiles[i], state.Palette.TileStyle(tiles[i]))
 		} else {
 			drawHorizontalBack(c, row, 52, gs, state.Palette)
+		}
+		if isRiichi {
+			c.WriteString(row, 50, gs.RiichiRight, state.Palette.RiichiBarStyle())
 		}
 	}
 	if hasNew {
@@ -365,12 +400,16 @@ func renderLeftSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 	if n > 16 {
 		n = 16
 	}
+	isRiichi := snap.Riichi[seat]
 	for i := range n {
 		row := 16 - n + i
 		if len(tiles) > i {
 			drawHorizontalTile(c, row, 2, tiles[i], state.Palette.TileStyle(tiles[i]))
 		} else {
 			drawHorizontalBack(c, row, 2, gs, state.Palette)
+		}
+		if isRiichi {
+			c.WriteString(row, 6, gs.RiichiLeft, state.Palette.RiichiInvStyle())
 		}
 	}
 	if hasNew {

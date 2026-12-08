@@ -438,6 +438,9 @@ func (m *Model) executeLineCmd(line string) tea.Cmd {
 }
 
 func (m *Model) handlePlayKey(key tea.Key) tea.Cmd {
+	if m.isSelfRiichi() {
+		return nil
+	}
 	if m.playSub == PlaySubWaitDraw {
 		return m.handleWaitDrawKey(key)
 	}
@@ -597,7 +600,11 @@ func (m *Model) executeSelfDeclareChoice(choice int) tea.Cmd {
 	switch choice {
 	case 0:
 		m.finishActionMode()
-		m.playSub = PlaySubWaitThrow
+		if m.isSelfRiichi() {
+			m.playSub = PlaySubWait
+		} else {
+			m.playSub = PlaySubWaitThrow
+		}
 		return m.submitActionCmd(rules.PlayerAction{
 			Seat:        m.viewerSeat,
 			Kind:        rules.ActionSelfDeclare,

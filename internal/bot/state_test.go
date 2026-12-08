@@ -258,6 +258,13 @@ func TestStateTracker_SeatLeaveAbortAndPingPongProtocol(t *testing.T) {
 	if !st.Snapshot().SelfRiichi {
 		t.Fatal("expected SelfRiichi=true")
 	}
+	// While SelfRiichi is active, Table Actor owns auto-play; tracker MUST NOT arm awaitDraw or awaitDisc.
+	st.Apply(table.RulesEvent{Event: rules.TurnChangedEvent{Seat: rules.Seat2, WaitingForDraw: true}})
+	st.Apply(table.RulesEvent{Event: rules.DrawPromptEvent{Seat: rules.Seat2}})
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.Wan5}})
+	if st.awaitDraw || st.awaitDisc {
+		t.Fatalf("SelfRiichi must suppress awaitDraw/awaitDisc, got awaitDraw=%v awaitDisc=%v", st.awaitDraw, st.awaitDisc)
+	}
 	st.Apply(table.RulesEvent{Event: rules.WaitReadyEvent{}})
 	if !st.awaitReady {
 		t.Fatal("expected awaitReady=true after WaitReadyEvent")

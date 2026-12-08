@@ -257,7 +257,7 @@ func TestFindRiichiDiscardTiles(t *testing.T) {
 		}
 	})
 
-	t.Run("concealed kong preserves riichi eligibility while exposed pong disables it", func(t *testing.T) {
+	t.Run("concealed kong and exposed melds all support ready declaration tenpai discards", func(t *testing.T) {
 		t.Parallel()
 		concealed := []rules.Tile{
 			rules.Wan1, rules.Wan2, rules.Wan3,
@@ -266,21 +266,58 @@ func TestFindRiichiDiscardTiles(t *testing.T) {
 			rules.WhiteDragon, rules.WhiteDragon,
 			rules.Suo5, rules.Suo6, rules.EastWind,
 		}
-		ck := []rules.Meld{{
-			Kind:  rules.MeldConcealedKong,
-			Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon},
-		}}
-		if got := rules.FindRiichiDiscardTiles(concealed, ck); !slices.Equal(got, []rules.Tile{rules.EastWind}) {
-			t.Fatalf("with concealed kong = %v, want [EastWind]", got)
+		cases := []struct {
+			name string
+			meld rules.Meld
+		}{
+			{
+				name: "concealed kong",
+				meld: rules.Meld{
+					Kind:  rules.MeldConcealedKong,
+					Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon},
+				},
+			},
+			{
+				name: "exposed pong",
+				meld: rules.Meld{
+					Kind:     rules.MeldPong,
+					Tiles:    []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon},
+					FromSeat: rules.Seat2,
+				},
+			},
+			{
+				name: "exposed chow",
+				meld: rules.Meld{
+					Kind:     rules.MeldChow,
+					Tiles:    []rules.Tile{rules.Tong7, rules.Tong8, rules.Tong9},
+					FromSeat: rules.Seat4,
+				},
+			},
+			{
+				name: "exposed kong",
+				meld: rules.Meld{
+					Kind:     rules.MeldExposedKong,
+					Tiles:    []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon},
+					FromSeat: rules.Seat2,
+				},
+			},
+			{
+				name: "added kong",
+				meld: rules.Meld{
+					Kind:     rules.MeldAddedKong,
+					Tiles:    []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon},
+					FromSeat: rules.Seat2,
+				},
+			},
 		}
-
-		pong := []rules.Meld{{
-			Kind:     rules.MeldPong,
-			Tiles:    []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon},
-			FromSeat: rules.Seat2,
-		}}
-		if got := rules.FindRiichiDiscardTiles(concealed, pong); len(got) != 0 {
-			t.Fatalf("with exposed pong must not allow riichi, got %v", got)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := rules.FindRiichiDiscardTiles(concealed, []rules.Meld{tc.meld})
+				if !slices.Equal(got, []rules.Tile{rules.EastWind}) {
+					t.Fatalf("FindRiichiDiscardTiles(%s) = %v, want [EastWind]", tc.name, got)
+				}
+			})
 		}
 	})
 

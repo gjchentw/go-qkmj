@@ -411,7 +411,8 @@ func (b *Bot) processPendingAction(ctx context.Context, tracker *StateTracker, s
 		}
 
 		// After SelfDeclarePass, rules transitions directly to PhaseWaitDiscard without emitting a new event.
-		if action.Kind == rules.ActionSelfDeclare && action.SelfDeclare == rules.SelfDeclarePass {
+		// When SelfRiichi is true, Table Actor auto-discards the drawn tile instead.
+		if action.Kind == rules.ActionSelfDeclare && action.SelfDeclare == rules.SelfDeclarePass && !tracker.Snapshot().SelfRiichi {
 			tracker.awaitDisc = true
 			continue
 		}

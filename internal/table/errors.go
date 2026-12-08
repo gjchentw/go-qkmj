@@ -22,4 +22,5 @@ var (
 	ErrDuplicateBot            = errors.New("bot account is already seated at this table")
 	ErrNotBot                  = errors.New("target seat is not occupied by a bot")
 	ErrInvalidSeat             = errors.New("invalid seat")
+	ErrRiichiAutoPlay          = errors.New("riichi seat is controlled by system auto-play")
 )
