@@ -132,14 +132,14 @@ func drawTableFrame(c *Canvas, gs GlyphSet) {
 }
 
 func drawTableBox(c *Canvas, gs GlyphSet) {
-	c.WriteString(4, 10, gs.Corner, CellStyle{})
-	c.WriteString(13, 10, gs.Corner, CellStyle{})
+	c.WriteString(4, 10, gs.TableTL, CellStyle{})
+	c.WriteString(13, 10, gs.TableBL, CellStyle{})
 	for col := 12; col < 46; col += 2 {
 		c.WriteString(4, col, gs.H, CellStyle{})
 		c.WriteString(13, col, gs.H, CellStyle{})
 	}
-	c.WriteString(4, 46, gs.CornerR, CellStyle{})
-	c.WriteString(13, 46, gs.CornerR, CellStyle{})
+	c.WriteString(4, 46, gs.TableTR, CellStyle{})
+	c.WriteString(13, 46, gs.TableBR, CellStyle{})
 	for row := 5; row <= 12; row++ {
 		c.WriteString(row, 10, gs.V, CellStyle{})
 		c.WriteString(row, 46, gs.VR, CellStyle{})
@@ -247,7 +247,7 @@ func actionBarAvailability(state TableRenderState) (avail [6]bool, active bool) 
 }
 
 func renderActionBar(c *Canvas, state TableRenderState) (cursorX, cursorY int) {
-	labels := [6]string{"無", "吃", "碰", "杠", "胡", "聽"}
+	labels := [6]string{"無", "吃", "碰", "槓", "胡", "聽"}
 	act := state.ActionOptions
 	avail, active := actionBarAvailability(state)
 
@@ -304,9 +304,9 @@ func renderRightSubBox(c *Canvas, state TableRenderState, gs GlyphSet) int {
 	if ld := state.LastDiscard; ld != nil && ld.Tile.Valid() {
 		drawRightSubBoxFrame(c, gs)
 		rel := relativeSeatPrefix(state.ViewerSeat, ld.Seat)
-		c.WriteString(16, 60, rel+"家打（", CellStyle{})
+		c.WriteString(16, 60, rel+"家打〔", CellStyle{})
 		drawHorizontalTile(c, 16, 68, ld.Tile, state.Palette.TileStyle(ld.Tile))
-		c.WriteString(16, 72, "）", CellStyle{})
+		c.WriteString(16, 72, "〕", CellStyle{})
 	}
 	return 61
 }

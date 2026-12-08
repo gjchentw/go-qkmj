@@ -103,8 +103,10 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 			"RT":          gs.RT,
 			"Cross":       gs.Cross,
 			"BT":          gs.BT,
-			"Corner":      gs.Corner,
-			"CornerR":     gs.CornerR,
+			"TableTL":     gs.TableTL,
+			"TableTR":     gs.TableTR,
+			"TableBL":     gs.TableBL,
+			"TableBR":     gs.TableBR,
 			"BackVert":    gs.BackVert,
 			"Bullet":      gs.Bullet,
 			"Star":        gs.Star,
@@ -138,22 +140,23 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 	}
 
 	narrow := GlyphSetFor(GlyphModeNarrow)
-	if narrow.V != "│ " || narrow.VR != " │" || narrow.TR != "─┐" || narrow.BR != "─┘" || narrow.RT != "─┤" || narrow.Corner != "□ " || narrow.CornerR != " □" {
-		t.Fatalf("narrow right-aligned closing glyphs mismatch: %+v", narrow)
+	if narrow.V != "│ " || narrow.VR != " │" || narrow.TR != "─┐" || narrow.BR != "─┘" || narrow.RT != "─┤" ||
+		narrow.TableTL != "╭─" || narrow.TableTR != "─╮" || narrow.TableBL != "╰─" || narrow.TableBR != "─╯" {
+		t.Fatalf("narrow right-aligned / rounded table corner glyphs mismatch: %+v", narrow)
 	}
 	if narrow.RiichiSelf != "▂▂" || narrow.RiichiRight != "▊ " || narrow.RiichiTop != "▄▄" || narrow.RiichiLeft != " ▎" {
 		t.Fatalf("narrow riichi stick glyphs mismatch: %+v", narrow)
 	}
 	wide := GlyphSetFor(GlyphModeWide)
-	if wide.VR != wide.V || wide.CornerR != wide.Corner {
-		t.Fatalf("wide mode VR/CornerR must match V/Corner: %+v", wide)
+	if wide.VR != wide.V || wide.TableTL != "╭" || wide.TableTR != "╮" || wide.TableBL != "╰" || wide.TableBR != "╯" {
+		t.Fatalf("wide mode VR/rounded table corners mismatch: %+v", wide)
 	}
 	if wide.RiichiSelf != "▂" || wide.RiichiRight != "▊" || wide.RiichiTop != "▄" || wide.RiichiLeft != "▎" {
 		t.Fatalf("wide riichi stick glyphs mismatch: %+v", wide)
 	}
 	ascii := GlyphSetFor(GlyphModeASCII)
-	if ascii.VR != ascii.V || ascii.CornerR != ascii.Corner {
-		t.Fatalf("ascii mode VR/CornerR must match V/Corner: %+v", ascii)
+	if ascii.VR != ascii.V || ascii.TableTL != "++" || ascii.TableTR != "++" || ascii.TableBL != "++" || ascii.TableBR != "++" {
+		t.Fatalf("ascii mode VR/table corners mismatch: %+v", ascii)
 	}
 	if ascii.RiichiSelf != "==" || ascii.RiichiRight != "||" || ascii.RiichiTop != "==" || ascii.RiichiLeft != "||" {
 		t.Fatalf("ascii riichi stick glyphs mismatch: %+v", ascii)

@@ -131,15 +131,23 @@ func TestRenderTableCanvas_ExactMatrixCoordinatesAndAllGlyphModes(t *testing.T) 
 			t.Fatalf("mode=%s 18th discard mismatch: (7,12)=%q (8,12)=%q", mode, canvas.CellAt(7, 12).Rune, canvas.CellAt(8, 12).Rune)
 		}
 
-		// Verify opposite (Seat4) flower Plum at (3, 28) and added kong marker '杠' at (2, 44) NOT overwriting (2, 42).
+		// Verify opposite (Seat4) flower Plum at (3, 28) and added kong marker '槓' at (2, 44) NOT overwriting (2, 42).
 		if canvas.CellAt(3, 28).Rune != '梅' || !canvas.CellAt(3, 28).Style.Bold {
 			t.Fatalf("mode=%s top flower Plum mismatch at (3,28): %+v", mode, canvas.CellAt(3, 28))
 		}
-		if canvas.CellAt(2, 44).Rune != '杠' || !canvas.CellAt(2, 44).Style.Reverse {
+		if canvas.CellAt(2, 44).Rune != '槓' || !canvas.CellAt(2, 44).Style.Reverse {
 			t.Fatalf("mode=%s top added kong marker mismatch at (2,44): %+v", mode, canvas.CellAt(2, 44))
 		}
-		if canvas.CellAt(2, 42).Rune == '杠' {
+		if canvas.CellAt(2, 42).Rune == '槓' {
 			t.Fatalf("mode=%s top added kong bug: overwrote left corner at (2,42)", mode)
+		}
+
+		// Verify 0.95 rounded table box corners across all 3 GlyphModes.
+		gs := GlyphSetFor(mode)
+		if canvas.CellAt(4, 10).Rune != firstRune(gs.TableTL) ||
+			canvas.CellAt(13, 10).Rune != firstRune(gs.TableBL) {
+			t.Fatalf("mode=%s left table box corners = (%q, %q), want (%q, %q)",
+				mode, canvas.CellAt(4, 10).Rune, canvas.CellAt(13, 10).Rune, firstRune(gs.TableTL), firstRune(gs.TableBL))
 		}
 
 		// Verify Info panel: 東風南局, 連 ０ 莊, 門風：南, 剩０５張.
@@ -158,8 +166,13 @@ func TestRenderTableCanvas_ExactMatrixCoordinatesAndAllGlyphModes(t *testing.T) 
 			t.Fatalf("mode=%s unexpected dealer badge on Seat1", mode)
 		}
 
-		// Verify recent discard box: 對家打（七索） at row 16 cols 60..73.
-		if !strings.Contains(canvas.PlainRow(16, FrameCols), "對家打（七索）") {
+		// Verify 0.95 6-item action bar uses '槓' at (14, 68).
+		if canvas.CellAt(14, 68).Rune != '槓' {
+			t.Fatalf("mode=%s action bar slot 3 = %q, want '槓'", mode, canvas.CellAt(14, 68).Rune)
+		}
+
+		// Verify recent discard box: 對家打〔七索〕 at row 16 cols 60..73.
+		if !strings.Contains(canvas.PlainRow(16, FrameCols), "對家打〔七索〕") {
 			t.Fatalf("mode=%s recent discard box mismatch: %q", mode, canvas.PlainRow(16, FrameCols))
 		}
 
@@ -216,13 +229,16 @@ func TestRenderTableCanvas_NarrowSymmetryAcrossBoxes(t *testing.T) {
 		}
 	}
 
-	// 2. Center TableBox right corners & vertical wall sit at col 47 (mirroring col 10).
-	for _, r := range []int{4, 13} {
-		if canvas.CellAt(r, 10).Rune != '□' || canvas.CellAt(r, 11).Rune != ' ' ||
-			canvas.CellAt(r, 46).Rune != ' ' || canvas.CellAt(r, 47).Rune != '□' {
-			t.Fatalf("table box row %d corners asymmetric: left=%q%q right=%q%q",
-				r, canvas.CellAt(r, 10).Rune, canvas.CellAt(r, 11).Rune, canvas.CellAt(r, 46).Rune, canvas.CellAt(r, 47).Rune)
-		}
+	// 2. Center TableBox uses seamless 0.95 rounded corners (╭─/─╮ and ╰─/─╯) mirroring col 10 and col 47.
+	if canvas.CellAt(4, 10).Rune != '╭' || canvas.CellAt(4, 11).Rune != '─' ||
+		canvas.CellAt(4, 46).Rune != '─' || canvas.CellAt(4, 47).Rune != '╮' {
+		t.Fatalf("table box top corners asymmetric: left=%q%q right=%q%q",
+			canvas.CellAt(4, 10).Rune, canvas.CellAt(4, 11).Rune, canvas.CellAt(4, 46).Rune, canvas.CellAt(4, 47).Rune)
+	}
+	if canvas.CellAt(13, 10).Rune != '╰' || canvas.CellAt(13, 11).Rune != '─' ||
+		canvas.CellAt(13, 46).Rune != '─' || canvas.CellAt(13, 47).Rune != '╯' {
+		t.Fatalf("table box bottom corners asymmetric: left=%q%q right=%q%q",
+			canvas.CellAt(13, 10).Rune, canvas.CellAt(13, 11).Rune, canvas.CellAt(13, 46).Rune, canvas.CellAt(13, 47).Rune)
 	}
 	for r := 5; r <= 12; r++ {
 		if canvas.CellAt(r, 10).Rune != '│' || canvas.CellAt(r, 11).Rune != ' ' ||
@@ -304,7 +320,7 @@ func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T
 	if !canvas.CellAt(14, 59).Style.Reverse || !canvas.CellAt(14, 68).Style.Reverse ||
 		!canvas.CellAt(14, 71).Style.Reverse || !canvas.CellAt(14, 74).Style.Reverse ||
 		canvas.CellAt(14, 62).Style.Reverse {
-		t.Fatal("expected 無/杠/胡/聽 reversed on 6-item action bar (and 吃 not reversed)")
+		t.Fatal("expected 無/槓/胡/聽 reversed on 6-item action bar (and 吃 not reversed)")
 	}
 	if row16 := canvas.PlainRow(16, FrameCols); strings.Contains(row16, "5聽") || !strings.Contains(row16, "6九") {
 		t.Fatalf("expected only 6九 (not 5聽) in polymorphic sub-box row 16, got %q", row16)
@@ -780,4 +796,42 @@ func TestRenderTableCanvas_FourSeatRiichiSticksAndPersistentTing(t *testing.T) {
 func firstRune(s string) rune {
 	r, _ := utf8.DecodeRuneInString(s)
 	return r
+}
+
+func TestRenderTableCanvas_FourSeatKongMarkersUse095Glyph(t *testing.T) {
+	t.Parallel()
+
+	state := sampleTableRenderState()
+	kong := rules.PublicMeld{
+		Kind:  rules.MeldExposedKong,
+		Tiles: []rules.Tile{rules.EastWind, rules.EastWind, rules.EastWind, rules.EastWind},
+	}
+	for _, seat := range []rules.Seat{rules.Seat1, rules.Seat2, rules.Seat3, rules.Seat4} {
+		pub := state.Snapshot.Seats[seat]
+		pub.ConcealedCount = 13
+		pub.Melds = []rules.PublicMeld{kong}
+		state.Snapshot.Seats[seat] = pub
+	}
+	state.Snapshot.Private.Concealed = state.Snapshot.Private.Concealed[:13]
+	state.Snapshot.Private.LastDrawn = rules.TileInvalid
+
+	canvas, _, _ := RenderTableCanvas(state)
+	// Self=Seat2 (15,12), Top=Seat4 (2,44), Right=Seat3 (16,50), Left=Seat1 (1,6).
+	coords := []struct {
+		name string
+		row  int
+		col  int
+	}{
+		{"self", 15, 12},
+		{"top", 2, 44},
+		{"right", 16, 50},
+		{"left", 1, 6},
+	}
+	for _, tc := range coords {
+		cell := canvas.CellAt(tc.row, tc.col)
+		if cell.Rune != '槓' || !cell.Style.Reverse {
+			t.Fatalf("%s kong marker at (%d,%d) = (%q, %+v), want reversed '槓'",
+				tc.name, tc.row, tc.col, cell.Rune, cell.Style)
+		}
+	}
 }

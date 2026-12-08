@@ -209,6 +209,8 @@ func renderSelfExtraSlot(
 	return 45, moved
 }
 
+const kongMarkRune = '槓'
+
 func renderSelfMeld(c *Canvas, k int, m rules.PublicMeld, gs GlyphSet, pal Palette) {
 	baseCol := 10 + 6*k
 	if baseCol+5 >= 56 {
@@ -216,7 +218,7 @@ func renderSelfMeld(c *Canvas, k int, m rules.PublicMeld, gs GlyphSet, pal Palet
 	}
 	c.WriteString(15, baseCol, gs.TL, CellStyle{})
 	if m.Kind.IsKong() {
-		c.SetRune(15, baseCol+2, '杠', CellStyle{Reverse: true, Bold: true})
+		c.SetRune(15, baseCol+2, kongMarkRune, CellStyle{Reverse: true, Bold: true})
 	} else {
 		c.WriteString(15, baseCol+2, gs.H, CellStyle{})
 	}
@@ -298,7 +300,7 @@ func renderTopMeld(c *Canvas, k int, m rules.PublicMeld, revealed bool, gs Glyph
 	c.WriteString(2, baseCol, gs.BL, CellStyle{})
 	if m.Kind.IsKong() {
 		// Fixed classic QKMJ bug: place kong marker on middle col (baseCol+2), never overwriting BL.
-		c.SetRune(2, baseCol+2, '杠', CellStyle{Reverse: true, Bold: true})
+		c.SetRune(2, baseCol+2, kongMarkRune, CellStyle{Reverse: true, Bold: true})
 	} else {
 		c.WriteString(2, baseCol+2, gs.H, CellStyle{})
 	}
@@ -363,7 +365,7 @@ func renderRightMeld(c *Canvas, k int, m rules.PublicMeld, revealed bool, gs Gly
 	}
 	c.WriteString(topRow, 50, gs.TL, CellStyle{})
 	if m.Kind.IsKong() {
-		c.SetRune(topRow+1, 50, '杠', CellStyle{Reverse: true, Bold: true})
+		c.SetRune(topRow+1, 50, kongMarkRune, CellStyle{Reverse: true, Bold: true})
 	} else {
 		c.WriteString(topRow+1, 50, gs.V, CellStyle{})
 	}
@@ -428,7 +430,7 @@ func renderLeftMeld(c *Canvas, k int, m rules.PublicMeld, revealed bool, gs Glyp
 	}
 	c.WriteString(topRow, 6, gs.TR, CellStyle{})
 	if m.Kind.IsKong() {
-		c.SetRune(topRow+1, 6, '杠', CellStyle{Reverse: true, Bold: true})
+		c.SetRune(topRow+1, 6, kongMarkRune, CellStyle{Reverse: true, Bold: true})
 	} else {
 		c.WriteString(topRow+1, 6, gs.VR, CellStyle{})
 	}

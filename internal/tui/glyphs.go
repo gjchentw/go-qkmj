@@ -82,8 +82,10 @@ type GlyphSet struct {
 	RT          string // right closing tee ┤ (2 cols)
 	Cross       string // crossing ┼ (2 cols)
 	BT          string // bottom tee ┴ (2 cols)
-	Corner      string // left table box corner □ (2 cols)
-	CornerR     string // right table box corner □ (2 cols)
+	TableTL     string // top-left rounded river box corner ╭ (2 cols)
+	TableTR     string // top-right rounded river box corner ╮ (2 cols)
+	TableBL     string // bottom-left rounded river box corner ╰ (2 cols)
+	TableBR     string // bottom-right rounded river box corner ╯ (2 cols)
 	BackVert    string // one row of vertical card back (2 cols; stacked 2 rows = 2x2)
 	BackHoriz   string // horizontal card back (4 cols x 1 row)
 	Bullet      string // server notice bullet ◇ (2 cols)
@@ -111,8 +113,10 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			RT:          "┤",
 			Cross:       "┼",
 			BT:          "┴",
-			Corner:      "□",
-			CornerR:     "□",
+			TableTL:     "╭",
+			TableTR:     "╮",
+			TableBL:     "╰",
+			TableBR:     "╯",
 			BackVert:    "▉",
 			BackHoriz:   "▇▇",
 			Bullet:      "◇",
@@ -136,8 +140,10 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			RT:          "++",
 			Cross:       "++",
 			BT:          "++",
-			Corner:      "[]",
-			CornerR:     "[]",
+			TableTL:     "++",
+			TableTR:     "++",
+			TableBL:     "++",
+			TableBR:     "++",
 			BackVert:    "##",
 			BackHoriz:   "####",
 			Bullet:      "<>",
@@ -168,8 +174,10 @@ func narrowGlyphSet() GlyphSet {
 		RT:          "─┤",
 		Cross:       "┼─",
 		BT:          "┴─",
-		Corner:      "□ ",
-		CornerR:     " □",
+		TableTL:     "╭─",
+		TableTR:     "─╮",
+		TableBL:     "╰─",
+		TableBR:     "─╯",
 		BackVert:    "██",
 		BackHoriz:   "████",
 		Bullet:      "◇ ",
@@ -184,7 +192,7 @@ func narrowGlyphSet() GlyphSet {
 // isAmbiguousBoxRune reports whether r is one of QKMJ's East Asian Ambiguous box/block/symbol runes.
 func isAmbiguousBoxRune(r rune) bool {
 	switch r {
-	case '─', '│', '┌', '┐', '└', '┘', '├', '┤', '┼', '┴', '□', '▉', '▇', '█', '◇', '★', '▂', '▊', '▄', '▎':
+	case '─', '│', '┌', '┐', '└', '┘', '╭', '╮', '╰', '╯', '├', '┤', '┼', '┴', '□', '▉', '▇', '█', '◇', '★', '▂', '▊', '▄', '▎':
 		return true
 	default:
 		return false
