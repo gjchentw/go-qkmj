@@ -411,7 +411,7 @@ func renderLeftSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 			drawHorizontalBack(c, row, 2, gs, state.Palette)
 		}
 		if isRiichi {
-			c.WriteString(row, 6, gs.RiichiLeft, state.Palette.RiichiInvStyle())
+			drawLeftRiichiStick(c, row, gs, state.Palette)
 		}
 	}
 	if hasNew {
@@ -421,6 +421,17 @@ func renderLeftSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 			drawHorizontalBack(c, 17, 2, gs, state.Palette)
 		}
 	}
+}
+
+func drawLeftRiichiStick(c *Canvas, row int, gs GlyphSet, pal Palette) {
+	if gs.Mode == GlyphModeNarrow {
+		// Keep col 6 transparent so the red/reverse background applies only to col 7 ('▎'),
+		// mirroring Right's "▊ " as a single 0.75-col vertical bar.
+		c.SetRune(row, 6, ' ', CellStyle{})
+		c.SetRune(row, 7, '▎', pal.RiichiInvStyle())
+		return
+	}
+	c.WriteString(row, 6, gs.RiichiLeft, pal.RiichiInvStyle())
 }
 
 func renderLeftMeld(c *Canvas, k int, m rules.PublicMeld, revealed bool, gs GlyphSet, pal Palette) {

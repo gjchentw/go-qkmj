@@ -753,6 +753,13 @@ func TestRenderTableCanvas_FourSeatRiichiSticksAndPersistentTing(t *testing.T) {
 					t.Fatalf("mode=%s right stick row %d = (%q, %+v), want (%q, %+v)",
 						mode, row, cell.Rune, cell.Style, wantRightRune, state.Palette.RiichiBarStyle())
 				}
+				if mode == GlyphModeNarrow {
+					pad := canvas.CellAt(row, 51)
+					if pad.Rune != ' ' || pad.Style.BG != "" || pad.Style.Reverse {
+						t.Fatalf("mode=%s right stick padding (row %d, col 51) = (%q, %+v), want unstyled transparent space",
+							mode, row, pad.Rune, pad.Style)
+					}
+				}
 			}
 			if canvas.CellAt(15, 50).Rune != firstRune(gs.TL) {
 				t.Fatalf("mode=%s right meld bracket at (15,50) overwritten: got %q", mode, canvas.CellAt(15, 50).Rune)
@@ -771,6 +778,19 @@ func TestRenderTableCanvas_FourSeatRiichiSticksAndPersistentTing(t *testing.T) {
 			wantLeftRune := firstRune(gs.RiichiLeft)
 			for i := range 13 {
 				row := 16 - 13 + i
+				if mode == GlyphModeNarrow {
+					pad := canvas.CellAt(row, 6)
+					if pad.Rune != ' ' || pad.Style != (CellStyle{}) {
+						t.Fatalf("mode=%s left stick padding (row %d, col 6) = (%q, %+v), want plain space with empty CellStyle",
+							mode, row, pad.Rune, pad.Style)
+					}
+					bar := canvas.CellAt(row, 7)
+					if bar.Rune != '▎' || bar.Style != state.Palette.RiichiInvStyle() {
+						t.Fatalf("mode=%s left stick bar (row %d, col 7) = (%q, %+v), want ('▎', %+v)",
+							mode, row, bar.Rune, bar.Style, state.Palette.RiichiInvStyle())
+					}
+					continue
+				}
 				cell := canvas.CellAt(row, 6)
 				if cell.Rune != wantLeftRune || cell.Style != state.Palette.RiichiInvStyle() {
 					t.Fatalf("mode=%s left stick row %d = (%q, %+v), want (%q, %+v)",
@@ -787,6 +807,19 @@ func TestRenderTableCanvas_FourSeatRiichiSticksAndPersistentTing(t *testing.T) {
 			for i := range 5 {
 				if canvas.CellAt(14, 59+3*i).Style.Reverse {
 					t.Fatalf("mode=%s expected inactive action %d non-reversed while waiting", mode, i)
+				}
+			}
+
+			if mode == GlyphModeNarrow {
+				state.Palette = NewPalette(ColorLevelNone, lobby.TileColorPrefs{})
+				monoCanvas, _, _ := RenderTableCanvas(state)
+				pad := monoCanvas.CellAt(3, 6)
+				bar := monoCanvas.CellAt(3, 7)
+				if pad.Rune != ' ' || pad.Style != (CellStyle{}) {
+					t.Fatalf("ColorLevelNone left stick padding (3,6) = (%q, %+v), want plain space with empty CellStyle", pad.Rune, pad.Style)
+				}
+				if bar.Rune != '▎' || bar.Style != (CellStyle{Reverse: true, Bold: true}) {
+					t.Fatalf("ColorLevelNone left stick bar (3,7) = (%q, %+v), want ('▎', Reverse+Bold)", bar.Rune, bar.Style)
 				}
 			}
 		})
