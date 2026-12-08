@@ -120,6 +120,7 @@ const (
 	InputModePlay
 	InputModeAction
 	InputModeChow
+	InputModeContinue
 	InputModePrompt
 )
 
@@ -146,6 +147,7 @@ const (
 	OverlayWin
 	OverlaySettle
 	OverlayDraw
+	OverlayCycleStats
 	OverlayPager
 )
 

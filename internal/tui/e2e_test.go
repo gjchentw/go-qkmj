@@ -427,7 +427,7 @@ func TestTUI_EndToEndFullHandThroughRealLobbyAndTable(t *testing.T) {
 		case InputModePlay:
 			// Enter draws (WaitDraw) or discards rightmost selected tile (WaitThrow)!
 			drv.send(keyCode(tea.KeyEnter))
-		case InputModeUnknown, InputModeTalk, InputModePrompt:
+		case InputModeUnknown, InputModeTalk, InputModeContinue, InputModePrompt:
 			// Handled by drainUntil loop; nothing actionable in this tick.
 		}
 	}

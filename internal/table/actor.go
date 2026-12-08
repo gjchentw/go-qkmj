@@ -61,6 +61,7 @@ type Table struct {
 	handSeq          uint64
 	handID           string
 	turnStartedAt    time.Time
+	cycleStartedAt   time.Time
 	pendingSlowSeats []rules.Seat
 	autoPlayTimer    *time.Timer
 	autoPlayCh       <-chan time.Time
@@ -791,6 +792,7 @@ func (t *Table) handleRemoveSeat(actorCtx context.Context, seat rules.Seat, reas
 	t.seats[seat] = nil
 	if wasPlaying {
 		t.state = StateOpen
+		t.cycleStartedAt = time.Time{}
 	}
 
 	leftEv := SeatLeftEvent{
@@ -820,7 +822,9 @@ func (t *Table) startMatchLocked(actorCtx context.Context) error {
 	}
 	t.state = StatePlaying
 	t.advanceHand()
-	t.turnStartedAt = t.clock()
+	now := t.clock()
+	t.turnStartedAt = now
+	t.cycleStartedAt = now
 	t.processMatchEvents(actorCtx, events)
 	t.reconcileAutoPlay(actorCtx)
 	return nil
@@ -831,6 +835,7 @@ func (t *Table) dissolveInternal(reason LeaveReason) {
 		return
 	}
 	t.stopAutoPlayTimer()
+	t.cycleStartedAt = time.Time{}
 	t.state = StateDissolved
 	t.broadcastEvent(DissolvedEvent{
 		Reason:       reason,

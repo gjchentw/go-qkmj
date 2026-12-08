@@ -1053,3 +1053,264 @@ func TestModel_RiichiEventsPassedWinNoticesAndLockedPlayInput(t *testing.T) {
 		t.Fatalf("expected Riichi 相公 error notice, got %+v", msg)
 	}
 }
+
+func TestModel_FourRoundCycleStatsContinueModeAndCleanup(t *testing.T) {
+	t.Parallel()
+
+	if !InputModeContinue.Valid() {
+		t.Fatal("InputModeContinue.Valid() = false, want true")
+	}
+
+	newCycleModel := func(t *testing.T) (*Model, *stubLobbyClient, *[]rules.PlayerAction) {
+		t.Helper()
+		stub := newStubLobbyClient()
+		var submitted []rules.PlayerAction
+		m, err := NewModel(stub, WithGlyphMode(GlyphModeNarrow))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.submitActionFn = func(_ context.Context, a rules.PlayerAction) error {
+			submitted = append(submitted, a)
+			return nil
+		}
+		m.phase = PhasePlaying
+		m.viewerSeat = rules.Seat1
+		m.tableID = "t1"
+		m.sessionID = "s1"
+		m.inputMode = InputModeTalk
+		m.savedGameMode = InputModePlay
+		m.tableSummary = table.Summary{
+			TableID: "t1",
+			State:   table.StatePlaying,
+			Seats: []table.SeatSummary{
+				{Seat: rules.Seat1, Username: "Alice"},
+				{Seat: rules.Seat2, Username: "Bob"},
+				{Seat: rules.Seat3, Username: "Carol"},
+				{Seat: rules.Seat4, Username: "Dave"},
+			},
+		}
+		return m, stub, &submitted
+	}
+
+	settledEv := rules.HandSettledEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:   rules.Seat2,
+			Payer:    rules.Seat4,
+			WinKind:  rules.WinDiscard,
+			TotalFan: 3,
+		},
+		Balances: map[rules.Seat]rules.SeatBalanceChange{
+			rules.Seat1: {Before: 10000, Delta: 0, After: 10000},
+			rules.Seat2: {Before: 10000, Delta: 600, After: 10600},
+			rules.Seat3: {Before: 10000, Delta: 0, After: 10000},
+			rules.Seat4: {Before: 10000, Delta: -600, After: 9400},
+		},
+	}
+	cycleEv := rules.RoundCycleCompletedEvent{
+		CycleNumber: 1,
+		Elapsed:     5025 * time.Second,
+		Stats: map[rules.Seat]rules.SeatCycleStats{
+			rules.Seat1: {NetDelta: 1200, DealIns: 1, DiscardWins: 2, SelfDrawWins: 1},
+			rules.Seat2: {NetDelta: -400, DealIns: 2, DiscardWins: 1, SelfDrawWins: 0},
+			rules.Seat3: {NetDelta: 0, DealIns: 0, DiscardWins: 0, SelfDrawWins: 0},
+			rules.Seat4: {NetDelta: -800, DealIns: 3, DiscardWins: 0, SelfDrawWins: 0},
+		},
+	}
+
+	t.Run("full_flow_with_space_confirm_and_hand_started_cleanup", func(t *testing.T) {
+		t.Parallel()
+		m, stub, submitted := newCycleModel(t)
+		m.talkEditor.Insert("辛苦了", TableInputW, GlyphModeNarrow)
+
+		// Deliver HandSettledEvent then RoundCycleCompletedEvent (same order as rules engine).
+		m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+			table.RulesEvent{Event: settledEv},
+			table.RulesEvent{Event: cycleEv},
+		}})
+		if m.overlay != OverlayWin || m.waitEnterPrompt == "" {
+			t.Fatalf("after settlement overlay=%v prompt=%q, want OverlayWin with waitEnterPrompt", m.overlay, m.waitEnterPrompt)
+		}
+
+		// 1st Enter: Win -> Settle.
+		if _, cmd := m.Update(keyCode(tea.KeyEnter)); cmd != nil {
+			_ = cmd()
+		}
+		if m.overlay != OverlaySettle || len(*submitted) != 0 {
+			t.Fatalf("after 1st Enter overlay=%v submitted=%d, want OverlaySettle and 0 actions", m.overlay, len(*submitted))
+		}
+
+		// 2nd Enter: Settle -> OverlayCycleStats (Talk mode, savedGameMode=Continue, draft preserved, NO ActionReady).
+		if _, cmd := m.Update(keyCode(tea.KeyEnter)); cmd != nil {
+			_ = cmd()
+		}
+		if m.overlay != OverlayCycleStats || m.waitEnterPrompt != "" {
+			t.Fatalf("after 2nd Enter overlay=%v prompt=%q, want OverlayCycleStats and empty prompt", m.overlay, m.waitEnterPrompt)
+		}
+		if m.InputMode() != InputModeTalk || m.savedGameMode != InputModeContinue {
+			t.Fatalf("mode=(%v, saved=%v), want (InputModeTalk, InputModeContinue)", m.InputMode(), m.savedGameMode)
+		}
+		if m.talkEditor.Value() != "辛苦了" || len(*submitted) != 0 {
+			t.Fatalf("draft=%q submitted=%d, want preserved draft and 0 actions", m.talkEditor.Value(), len(*submitted))
+		}
+
+		// Paste in Talk mode during OverlayCycleStats is allowed, then Enter sends chat (not ActionReady).
+		m.Update(tea.PasteMsg{Content: "!"})
+		if m.talkEditor.Value() != "辛苦了!" {
+			t.Fatalf("paste during OverlayCycleStats draft = %q, want %q", m.talkEditor.Value(), "辛苦了!")
+		}
+		if _, cmd := m.Update(keyCode(tea.KeyEnter)); cmd != nil {
+			_ = cmd()
+		}
+		if len(stub.executedLines) != 1 || stub.executedLines[0] != "辛苦了!" || len(*submitted) != 0 {
+			t.Fatalf("executedLines=%v submitted=%d, want chat sent and no ActionReady", stub.executedLines, len(*submitted))
+		}
+
+		// Empty Enter in Talk mode does NOT confirm stats.
+		if _, cmd := m.Update(keyCode(tea.KeyEnter)); cmd != nil {
+			_ = cmd()
+		}
+		if len(*submitted) != 0 || m.overlay != OverlayCycleStats {
+			t.Fatalf("empty Enter in Talk mode should not submit ActionReady")
+		}
+
+		// TAB enters InputModeContinue with cursor at (21, 16).
+		m.Update(keyCode(tea.KeyTab))
+		if m.InputMode() != InputModeContinue {
+			t.Fatalf("after TAB mode = %v, want InputModeContinue", m.InputMode())
+		}
+		_, cx, cy := m.RenderCanvas()
+		if cx != 21 || cy != 16 {
+			t.Fatalf("Continue mode cursor = (%d,%d), want (21,16)", cx, cy)
+		}
+
+		// Unrelated keys and paste are ignored in InputModeContinue.
+		for _, msg := range []tea.Msg{
+			keyText("a"),
+			keyCode(tea.KeyLeft),
+			keyCode(tea.KeyRight),
+			keyCode(tea.KeyEsc),
+			tea.PasteMsg{Content: "ignored"},
+		} {
+			if _, cmd := m.Update(msg); cmd != nil {
+				_ = cmd()
+			}
+		}
+		if m.InputMode() != InputModeContinue || len(*submitted) != 0 || m.talkEditor.Value() != "" {
+			t.Fatalf("unrelated keys mutated state: mode=%v submitted=%d draft=%q", m.InputMode(), len(*submitted), m.talkEditor.Value())
+		}
+
+		// Ctrl-L redraws while staying in InputModeContinue at (21, 16).
+		_, redrawCmd := m.Update(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
+		if redrawCmd == nil || m.InputMode() != InputModeContinue {
+			t.Fatalf("Ctrl-L should return ClearScreen cmd and keep InputModeContinue, mode=%v cmdNil=%v", m.InputMode(), redrawCmd == nil)
+		}
+		_, cx, cy = m.RenderCanvas()
+		if cx != 21 || cy != 16 {
+			t.Fatalf("after Ctrl-L cursor = (%d,%d), want (21,16)", cx, cy)
+		}
+
+		// TAB returns to InputModeTalk without confirming, then TAB returns to InputModeContinue.
+		m.Update(keyCode(tea.KeyTab))
+		if m.InputMode() != InputModeTalk || m.savedGameMode != InputModeContinue || len(*submitted) != 0 {
+			t.Fatalf("TAB back to Talk failed: mode=%v saved=%v submitted=%d", m.InputMode(), m.savedGameMode, len(*submitted))
+		}
+		m.Update(keyCode(tea.KeyTab))
+		if m.InputMode() != InputModeContinue {
+			t.Fatalf("TAB back to Continue failed: mode=%v", m.InputMode())
+		}
+
+		// Space confirms -> submits ActionReady, shows 開始新的牌局..., switches to Talk with savedGameMode=Play.
+		_, confirmCmd := m.Update(keyCode(tea.KeySpace))
+		if confirmCmd == nil {
+			t.Fatal("Space in InputModeContinue returned nil cmd, want ActionReady cmd")
+		}
+		_ = confirmCmd()
+		if len(*submitted) != 1 || (*submitted)[0].Kind != rules.ActionReady || (*submitted)[0].Seat != rules.Seat1 {
+			t.Fatalf("submitted = %+v, want [ActionReady for Seat1]", *submitted)
+		}
+		if m.overlay != OverlayCycleStats || m.InputMode() != InputModeTalk || m.savedGameMode != InputModePlay {
+			t.Fatalf("post-confirm state = (overlay=%v, mode=%v, saved=%v), want (OverlayCycleStats, InputModeTalk, InputModePlay)",
+				m.overlay, m.InputMode(), m.savedGameMode)
+		}
+		canvas, _, _ := m.RenderCanvas()
+		if !strings.Contains(canvas.PlainRow(16, FrameCols), "開始新的牌局...") ||
+			!strings.Contains(canvas.PlainRow(2, FrameCols), "以下是這四圈的統計資料") {
+			t.Fatalf("post-confirm canvas missing expected content: row2=%q row16=%q",
+				canvas.PlainRow(2, FrameCols), canvas.PlainRow(16, FrameCols))
+		}
+
+		// TAB after confirm switches to InputModePlay (never dead InputModeContinue).
+		m.Update(keyCode(tea.KeyTab))
+		if m.InputMode() != InputModePlay {
+			t.Fatalf("TAB after confirm mode = %v, want InputModePlay", m.InputMode())
+		}
+
+		// HandStartedEvent clears OverlayCycleStats and cached cycleStats.
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.HandStartedEvent{}}})
+		if m.overlay != OverlayNone || m.cycleStats != nil || m.cycleConfirmed {
+			t.Fatalf("HandStartedEvent did not clean up cycle stats: overlay=%v statsNil=%v confirmed=%v",
+				m.overlay, m.cycleStats == nil, m.cycleConfirmed)
+		}
+	})
+
+	t.Run("confirm_with_enter_key", func(t *testing.T) {
+		t.Parallel()
+		m, _, submitted := newCycleModel(t)
+		m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+			table.RulesEvent{Event: settledEv},
+			table.RulesEvent{Event: cycleEv},
+		}})
+		m.Update(keyCode(tea.KeyEnter)) // Win -> Settle
+		m.Update(keyCode(tea.KeyEnter)) // Settle -> CycleStats
+		m.Update(keyCode(tea.KeyTab))   // Talk -> Continue
+		_, cmd := m.Update(keyCode(tea.KeyEnter))
+		if cmd == nil {
+			t.Fatal("Enter in InputModeContinue returned nil cmd")
+		}
+		_ = cmd()
+		if len(*submitted) != 1 || (*submitted)[0].Kind != rules.ActionReady {
+			t.Fatalf("submitted = %+v, want [ActionReady]", *submitted)
+		}
+		if !m.cycleConfirmed || m.InputMode() != InputModeTalk || m.savedGameMode != InputModePlay {
+			t.Fatalf("post-Enter confirm state mismatch: confirmed=%v mode=%v saved=%v",
+				m.cycleConfirmed, m.InputMode(), m.savedGameMode)
+		}
+	})
+
+	t.Run("cleanup_on_abort_leave_settlement_fail_and_detach", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			ev   table.Event
+		}{
+			{name: "match_aborted", ev: table.RulesEvent{Event: rules.MatchAbortedEvent{}}},
+			{name: "seat_left", ev: table.SeatLeftEvent{Seat: rules.Seat4, Username: "Dave", SeatedCount: 3}},
+			{name: "settlement_failed", ev: table.SettlementFailedEvent{Err: errors.New("db write failed")}},
+			{name: "dissolved", ev: table.DissolvedEvent{}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m, _, _ := newCycleModel(t)
+				m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+					table.RulesEvent{Event: settledEv},
+					table.RulesEvent{Event: cycleEv},
+				}})
+				m.Update(keyCode(tea.KeyEnter)) // Win -> Settle
+				m.Update(keyCode(tea.KeyEnter)) // Settle -> CycleStats
+				m.Update(keyCode(tea.KeyTab))   // Talk -> Continue
+
+				m.Update(tableEventMsg{tableID: "t1", ev: tc.ev})
+				if m.overlay != OverlayNone || m.cycleStats != nil || m.cycleConfirmed {
+					t.Fatalf("%s did not clean up cycle stats: overlay=%v statsNil=%v confirmed=%v",
+						tc.name, m.overlay, m.cycleStats == nil, m.cycleConfirmed)
+				}
+				if m.InputMode() == InputModeContinue || m.savedGameMode == InputModeContinue {
+					t.Fatalf("%s left stale InputModeContinue: mode=%v saved=%v",
+						tc.name, m.InputMode(), m.savedGameMode)
+				}
+			})
+		}
+	})
+}

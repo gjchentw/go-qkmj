@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
@@ -116,8 +117,16 @@ func (t *Table) processMatchEvents(actorCtx context.Context, events []rules.Even
 			t.applySettledBalances(typed)
 			t.routeSingleRulesEvent(ev)
 			t.broadcastLevelUps(res)
+		case rules.RoundCycleCompletedEvent:
+			if !t.cycleStartedAt.IsZero() {
+				typed.Elapsed = max(time.Duration(0), t.clock().Sub(t.cycleStartedAt)).Truncate(time.Second)
+			}
+			t.routeSingleRulesEvent(typed)
 		case rules.MatchProgressedEvent:
 			t.advanceHand()
+			if typed.RoundWind == rules.WindEast && typed.Dealer == rules.Seat1 && typed.DealerStreak == 0 {
+				t.cycleStartedAt = t.clock()
+			}
 			t.routeSingleRulesEvent(ev)
 		default:
 			t.routeSingleRulesEvent(ev)
@@ -174,6 +183,7 @@ func (t *Table) handleSettlementFailure(actorCtx context.Context, handID string,
 		"error", err,
 	)
 	t.state = StateOpen
+	t.cycleStartedAt = time.Time{}
 	if fresh, mErr := rules.NewMatchEngine(t.rng, t.matchOpts...); mErr == nil {
 		t.match = fresh
 	}

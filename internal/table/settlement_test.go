@@ -965,3 +965,262 @@ func TestTable_CustomStakesAndImmediateLevelUpEvent(t *testing.T) {
 		t.Fatalf("recorded settlement EXP deltas = %+v", reqs)
 	}
 }
+
+func buildEightFlowerCycleWall(t *testing.T, dealer, winner rules.Seat) *rules.Wall {
+	t.Helper()
+	var used [rules.TileMax + 1]int
+	var tiles []rules.Tile
+	push := func(ts ...rules.Tile) {
+		for _, tile := range ts {
+			used[tile]++
+			tiles = append(tiles, tile)
+		}
+	}
+	nonFlowers := make([]rules.Tile, 0, 136)
+	for _, tile := range rules.FullDeck() {
+		if !tile.IsFlower() {
+			nonFlowers = append(nonFlowers, tile)
+		}
+	}
+	nfIdx := 0
+	nextNonFlower := func() rules.Tile {
+		for used[nonFlowers[nfIdx]] >= 4 {
+			nfIdx++
+		}
+		tile := nonFlowers[nfIdx]
+		nfIdx++
+		return tile
+	}
+	flowers := []rules.Tile{
+		rules.FlowerSpring, rules.FlowerSummer, rules.FlowerAutumn, rules.FlowerWinter,
+		rules.FlowerPlum, rules.FlowerOrchid, rules.FlowerChrysanthemum, rules.FlowerBamboo,
+	}
+	s := dealer
+	for range 4 {
+		if s == winner {
+			push(flowers...)
+			for range 8 {
+				push(nextNonFlower())
+			}
+		} else {
+			for range 16 {
+				push(nextNonFlower())
+			}
+		}
+		s = s.Next()
+	}
+	push(nextNonFlower()) // dealer extra
+	for _, tile := range rules.FullDeck() {
+		maxCount := 4
+		if tile.IsFlower() {
+			maxCount = 1
+		}
+		if used[tile] < maxCount {
+			used[tile]++
+			tiles = append(tiles, tile)
+		}
+	}
+	w, err := rules.NewWallFromTiles(tiles)
+	if err != nil {
+		t.Fatalf("NewWallFromTiles: %v", err)
+	}
+	return w
+}
+
+func TestTable_FourRoundCycleWallClockElapsedAndSettlementFailureGuard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("injects wall-clock elapsed identically to all 4 seats and resets on cycle 2", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		var clockMu sync.Mutex
+		now := time.Date(2026, 1, 1, 20, 0, 0, 0, time.UTC)
+		clockFn := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		setClock := func(ts time.Time) {
+			clockMu.Lock()
+			now = ts
+			clockMu.Unlock()
+		}
+
+		curDealer := rules.Seat1
+		wallFactory := func(rand.Source) (*rules.Wall, error) {
+			winner := curDealer.Next()
+			w := buildEightFlowerCycleWall(t, curDealer, winner)
+			curDealer = winner
+			return w, nil
+		}
+
+		settler := &fakeHandSettler{}
+		tbl, hostSess, err := table.NewTable(
+			ctx,
+			"tbl-cycle-clock",
+			table.PlayerIdentity{Username: "Alice", Balance: 20000},
+			rand.NewPCG(91, 92),
+			table.WithClock(clockFn),
+			table.WithEventBuffer(512),
+			table.WithHandSettler(settler),
+			table.WithMatchOptions(
+				rules.WithWallFactory(wallFactory),
+				rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewTable: %v", err)
+		}
+		defer tbl.Close()
+		sessions := seatFourPlayers(t, tbl, hostSess)
+
+		playCycle := func(winAt time.Time, afterReadyAt time.Time) map[rules.Seat]rules.RoundCycleCompletedEvent {
+			t.Helper()
+			dealer := rules.Seat1
+			for i := range 16 {
+				if i == 15 {
+					setClock(winAt)
+				}
+				winner := dealer.Next()
+				if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+					Seat:  winner,
+					Kind:  rules.ActionClaim,
+					Claim: rules.ClaimWin,
+				}); err != nil {
+					t.Fatalf("rotation %d win (%v): %v", i, winner, err)
+				}
+				dealer = winner
+				if i < 15 {
+					for _, s := range rules.AllSeats {
+						if err := tbl.SubmitAction(ctx, rules.PlayerAction{Seat: s, Kind: rules.ActionReady}); err != nil {
+							t.Fatalf("rotation %d ready %v: %v", i, s, err)
+						}
+					}
+					for _, s := range rules.AllSeats {
+						drainSessionEvents(sessions[s].Events())
+					}
+				}
+			}
+
+			got := make(map[rules.Seat]rules.RoundCycleCompletedEvent, 4)
+			for _, s := range rules.AllSeats {
+				ev, _ := waitForRulesEvent(t, sessions[s].Events(), func(rules.RoundCycleCompletedEvent) bool { return true })
+				got[s] = ev
+			}
+
+			// Confirm all 4 seats at afterReadyAt to start the next cycle.
+			setClock(afterReadyAt)
+			for _, s := range rules.AllSeats {
+				if err := tbl.SubmitAction(ctx, rules.PlayerAction{Seat: s, Kind: rules.ActionReady}); err != nil {
+					t.Fatalf("cycle wrap ready %v: %v", s, err)
+				}
+			}
+			for _, s := range rules.AllSeats {
+				drainSessionEvents(sessions[s].Events())
+			}
+			return got
+		}
+
+		// Cycle 1: 20:00:00 -> 21:23:45 (5025s = 1h23m45s), with sub-second remainder truncated.
+		c1 := playCycle(
+			time.Date(2026, 1, 1, 21, 23, 45, 750_000_000, time.UTC),
+			time.Date(2026, 1, 1, 21, 25, 0, 0, time.UTC),
+		)
+		for _, s := range rules.AllSeats {
+			if c1[s].CycleNumber != 1 || c1[s].Elapsed != 5025*time.Second {
+				t.Fatalf("seat %v Cycle 1 = (num=%d, elapsed=%v), want (1, 1h23m45s)", s, c1[s].CycleNumber, c1[s].Elapsed)
+			}
+		}
+
+		// Cycle 2: starts at 21:25:00 -> ends at 21:27:05 (125s = 2m5s).
+		c2 := playCycle(
+			time.Date(2026, 1, 1, 21, 27, 5, 0, time.UTC),
+			time.Date(2026, 1, 1, 21, 28, 0, 0, time.UTC),
+		)
+		for _, s := range rules.AllSeats {
+			if c2[s].CycleNumber != 2 || c2[s].Elapsed != 125*time.Second {
+				t.Fatalf("seat %v Cycle 2 = (num=%d, elapsed=%v), want (2, 2m5s)", s, c2[s].CycleNumber, c2[s].Elapsed)
+			}
+		}
+	})
+
+	t.Run("settlement failure on North-4 win aborts without emitting RoundCycleCompletedEvent", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		curDealer := rules.Seat1
+		wallFactory := func(rand.Source) (*rules.Wall, error) {
+			winner := curDealer.Next()
+			w := buildEightFlowerCycleWall(t, curDealer, winner)
+			curDealer = winner
+			return w, nil
+		}
+
+		settler := &fakeHandSettler{}
+		tbl, hostSess, err := table.NewTable(
+			ctx,
+			"tbl-cycle-fail",
+			table.PlayerIdentity{Username: "Alice", Balance: 20000},
+			rand.NewPCG(93, 94),
+			table.WithEventBuffer(512),
+			table.WithHandSettler(settler),
+			table.WithMatchOptions(
+				rules.WithWallFactory(wallFactory),
+				rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+			),
+		)
+		if err != nil {
+			t.Fatalf("NewTable: %v", err)
+		}
+		defer tbl.Close()
+		sessions := seatFourPlayers(t, tbl, hostSess)
+
+		dealer := rules.Seat1
+		for i := range 16 {
+			if i == 15 {
+				settler.mu.Lock()
+				settler.settleErr = errors.New("db unavailable")
+				settler.mu.Unlock()
+			}
+			winner := dealer.Next()
+			if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+				Seat:  winner,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimWin,
+			}); err != nil {
+				t.Fatalf("rotation %d win: %v", i, err)
+			}
+			dealer = winner
+			if i < 15 {
+				for _, s := range rules.AllSeats {
+					if err := tbl.SubmitAction(ctx, rules.PlayerAction{Seat: s, Kind: rules.ActionReady}); err != nil {
+						t.Fatalf("rotation %d ready: %v", i, err)
+					}
+				}
+				for _, s := range rules.AllSeats {
+					drainSessionEvents(sessions[s].Events())
+				}
+			}
+		}
+
+		// Wait for SettlementFailedEvent and verify zero RoundCycleCompletedEvent leaked.
+		deadline := time.After(2 * time.Second)
+		sawFailed := false
+		for !sawFailed {
+			select {
+			case ev := <-hostSess.Events():
+				if re, ok := ev.(table.RulesEvent); ok {
+					if _, isCycle := re.Event.(rules.RoundCycleCompletedEvent); isCycle {
+						t.Fatal("RoundCycleCompletedEvent must not be broadcast when settlement fails")
+					}
+				}
+				if _, ok := ev.(table.SettlementFailedEvent); ok {
+					sawFailed = true
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for SettlementFailedEvent")
+			}
+		}
+	})
+}

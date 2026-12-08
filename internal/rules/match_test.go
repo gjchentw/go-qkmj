@@ -731,32 +731,43 @@ func TestMatchEngine_SpecialDraw_DealerStreakAndRoundCycleStats(t *testing.T) {
 	}
 
 	// Complete remaining 15 rotations of Cycle 1 (1s each).
-	var cycle1WrapEvs []rules.Event
+	var cycle1SettleEvs []rules.Event
 	for i := range 15 {
 		winner := m.Dealer().Next()
-		if _, err := m.Apply(rules.PlayerAction{Seat: winner, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, time.Second); err != nil {
+		winEvs, err := m.Apply(rules.PlayerAction{Seat: winner, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, time.Second)
+		if err != nil {
 			t.Fatalf("Cycle 1 rotation %d (%v): %v", i, winner, err)
 		}
-		evs := readyAllSeats(t, m)
 		if i < 14 {
-			for _, ev := range evs {
+			for _, ev := range winEvs {
 				if _, ok := ev.(rules.RoundCycleCompletedEvent); ok {
 					t.Fatalf("unexpected early RoundCycleCompletedEvent at rotation %d", i)
 				}
 			}
 		} else {
-			cycle1WrapEvs = evs
+			cycle1SettleEvs = winEvs
+		}
+		readyEvs := readyAllSeats(t, m)
+		for _, ev := range readyEvs {
+			if _, ok := ev.(rules.RoundCycleCompletedEvent); ok {
+				t.Fatalf("RoundCycleCompletedEvent must not be emitted on ActionReady at rotation %d", i)
+			}
 		}
 	}
 
-	// Verify RoundCycleCompletedEvent appears immediately before MatchProgressedEvent.
-	c1, cycleIdx := findRoundCycleCompleted(t, cycle1WrapEvs)
-	progIdx := slices.IndexFunc(cycle1WrapEvs, func(ev rules.Event) bool {
-		_, ok := ev.(rules.MatchProgressedEvent)
+	// Verify RoundCycleCompletedEvent appears AFTER HandSettledEvent and BEFORE WaitReadyEvent.
+	c1, cycleIdx := findRoundCycleCompleted(t, cycle1SettleEvs)
+	settledIdx := slices.IndexFunc(cycle1SettleEvs, func(ev rules.Event) bool {
+		_, ok := ev.(rules.HandSettledEvent)
 		return ok
 	})
-	if progIdx < 0 || cycleIdx >= progIdx {
-		t.Fatalf("expected RoundCycleCompletedEvent before MatchProgressedEvent, got cycleIdx=%d progIdx=%d evs=%+v", cycleIdx, progIdx, cycle1WrapEvs)
+	waitReadyIdx := slices.IndexFunc(cycle1SettleEvs, func(ev rules.Event) bool {
+		_, ok := ev.(rules.WaitReadyEvent)
+		return ok
+	})
+	if settledIdx < 0 || waitReadyIdx < 0 || cycleIdx <= settledIdx || cycleIdx >= waitReadyIdx {
+		t.Fatalf("expected HandSettledEvent < RoundCycleCompletedEvent < WaitReadyEvent, got settled=%d cycle=%d waitReady=%d",
+			settledIdx, cycleIdx, waitReadyIdx)
 	}
 	// Elapsed = 2s + 4s + 1s + 3s + 15*1s = 25s
 	if c1.CycleNumber != 1 || c1.Elapsed != 25*time.Second {
@@ -791,16 +802,24 @@ func TestMatchEngine_SpecialDraw_DealerStreakAndRoundCycleStats(t *testing.T) {
 		t.Errorf("Cycle 1 Seat3/Seat4 SelfDrawWins = (%d, %d), want (4, 4)", c1.Stats[rules.Seat3].SelfDrawWins, c1.Stats[rules.Seat4].SelfDrawWins)
 	}
 
-	// Cycle 2: 16 rotations (2s each) -> stats reset and CycleNumber == 2.
-	var cycle2WrapEvs []rules.Event
+	// Cycle 2: 16 rotations (2s each); passing non-zero thinkElapsed on ActionReady MUST NOT inflate cycle Elapsed.
+	var cycle2SettleEvs []rules.Event
 	for i := range 16 {
 		winner := m.Dealer().Next()
-		if _, err := m.Apply(rules.PlayerAction{Seat: winner, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, 2*time.Second); err != nil {
+		winEvs, err := m.Apply(rules.PlayerAction{Seat: winner, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, 2*time.Second)
+		if err != nil {
 			t.Fatalf("Cycle 2 rotation %d: %v", i, err)
 		}
-		cycle2WrapEvs = readyAllSeats(t, m)
+		if i == 15 {
+			cycle2SettleEvs = winEvs
+		}
+		for _, s := range rules.AllSeats {
+			if _, err := m.Apply(rules.PlayerAction{Seat: s, Kind: rules.ActionReady}, 10*time.Second); err != nil {
+				t.Fatalf("Cycle 2 rotation %d ready %v: %v", i, s, err)
+			}
+		}
 	}
-	c2, _ := findRoundCycleCompleted(t, cycle2WrapEvs)
+	c2, _ := findRoundCycleCompleted(t, cycle2SettleEvs)
 	if c2.CycleNumber != 2 || c2.Elapsed != 32*time.Second {
 		t.Fatalf("Cycle 2 header = (num=%d, elapsed=%v), want (2, 32s)", c2.CycleNumber, c2.Elapsed)
 	}
@@ -811,7 +830,7 @@ func TestMatchEngine_SpecialDraw_DealerStreakAndRoundCycleStats(t *testing.T) {
 		}
 	}
 
-	// PlayerLeft + fresh StartMatch resets CycleNumber back to 1.
+	// PlayerLeft during WaitReady (or mid-cycle) + fresh StartMatch resets CycleNumber back to 1.
 	if _, err := m.PlayerLeft(rules.Seat3); err != nil {
 		t.Fatalf("PlayerLeft: %v", err)
 	}
@@ -819,15 +838,24 @@ func TestMatchEngine_SpecialDraw_DealerStreakAndRoundCycleStats(t *testing.T) {
 	if _, err := m.StartMatch(defaultBalances()); err != nil {
 		t.Fatalf("restart StartMatch: %v", err)
 	}
-	var restartedWrapEvs []rules.Event
+	var restartedSettleEvs []rules.Event
 	for i := range 16 {
 		winner := m.Dealer().Next()
-		if _, err := m.Apply(rules.PlayerAction{Seat: winner, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, time.Second); err != nil {
+		winEvs, err := m.Apply(rules.PlayerAction{Seat: winner, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, time.Second)
+		if err != nil {
 			t.Fatalf("restarted rotation %d: %v", i, err)
 		}
-		restartedWrapEvs = readyAllSeats(t, m)
+		if i == 15 {
+			restartedSettleEvs = winEvs
+			// Abort while waiting on CycleStats WaitReady -> must cleanly reset for next match.
+			if _, err := m.PlayerLeft(rules.Seat4); err != nil {
+				t.Fatalf("PlayerLeft during CycleStats WaitReady: %v", err)
+			}
+			break
+		}
+		readyAllSeats(t, m)
 	}
-	rc, _ := findRoundCycleCompleted(t, restartedWrapEvs)
+	rc, _ := findRoundCycleCompleted(t, restartedSettleEvs)
 	if rc.CycleNumber != 1 || rc.Elapsed != 16*time.Second {
 		t.Fatalf("restarted cycle = (num=%d, elapsed=%v), want (1, 16s)", rc.CycleNumber, rc.Elapsed)
 	}

@@ -107,6 +107,10 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 			"TableTR":     gs.TableTR,
 			"TableBL":     gs.TableBL,
 			"TableBR":     gs.TableBR,
+			"DoubleH":     gs.DoubleH,
+			"DoubleLT":    gs.DoubleLT,
+			"DoubleTT":    gs.DoubleTT,
+			"DoubleRT":    gs.DoubleRT,
 			"BackVert":    gs.BackVert,
 			"Bullet":      gs.Bullet,
 			"Star":        gs.Star,
@@ -144,6 +148,9 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 		narrow.TableTL != "╭─" || narrow.TableTR != "─╮" || narrow.TableBL != "╰─" || narrow.TableBR != "─╯" {
 		t.Fatalf("narrow right-aligned / rounded table corner glyphs mismatch: %+v", narrow)
 	}
+	if narrow.DoubleH != "══" || narrow.DoubleLT != "╞═" || narrow.DoubleTT != "╤═" || narrow.DoubleRT != "═╡" {
+		t.Fatalf("narrow double-line table glyphs mismatch: %+v", narrow)
+	}
 	if narrow.RiichiSelf != "▂▂" || narrow.RiichiRight != "▊ " || narrow.RiichiTop != "▄▄" || narrow.RiichiLeft != " ▎" {
 		t.Fatalf("narrow riichi stick glyphs mismatch: %+v", narrow)
 	}
@@ -151,12 +158,18 @@ func TestGlyphSet_ThreeModesExactLogicalWidth(t *testing.T) {
 	if wide.VR != wide.V || wide.TableTL != "╭" || wide.TableTR != "╮" || wide.TableBL != "╰" || wide.TableBR != "╯" {
 		t.Fatalf("wide mode VR/rounded table corners mismatch: %+v", wide)
 	}
+	if wide.DoubleH != "═" || wide.DoubleLT != "╞" || wide.DoubleTT != "╤" || wide.DoubleRT != "╡" {
+		t.Fatalf("wide double-line table glyphs mismatch: %+v", wide)
+	}
 	if wide.RiichiSelf != "▂" || wide.RiichiRight != "▊" || wide.RiichiTop != "▄" || wide.RiichiLeft != "▎" {
 		t.Fatalf("wide riichi stick glyphs mismatch: %+v", wide)
 	}
 	ascii := GlyphSetFor(GlyphModeASCII)
 	if ascii.VR != ascii.V || ascii.TableTL != "++" || ascii.TableTR != "++" || ascii.TableBL != "++" || ascii.TableBR != "++" {
 		t.Fatalf("ascii mode VR/table corners mismatch: %+v", ascii)
+	}
+	if ascii.DoubleH != "==" || ascii.DoubleLT != "++" || ascii.DoubleTT != "++" || ascii.DoubleRT != "++" {
+		t.Fatalf("ascii double-line table glyphs mismatch: %+v", ascii)
 	}
 	if ascii.RiichiSelf != "==" || ascii.RiichiRight != "||" || ascii.RiichiTop != "==" || ascii.RiichiLeft != "||" {
 		t.Fatalf("ascii riichi stick glyphs mismatch: %+v", ascii)
@@ -202,6 +215,18 @@ func TestColorLevel_PaletteAndPreferencesOverride(t *testing.T) {
 	if st := nonePal.RiichiBarStyle(); st.FG != "" || st.BG != "" || !st.Bold {
 		t.Fatalf("ColorLevelNone RiichiBarStyle = %+v, want Bold with empty FG/BG", st)
 	}
+	for name, st := range map[string]CellStyle{
+		"CycleTitle":  nonePal.CycleTitleStyle(),
+		"CycleTime":   nonePal.CycleTimeStyle(),
+		"CycleHeader": nonePal.CycleHeaderStyle(),
+		"CycleSeat":   nonePal.CycleSeatStyle(),
+		"CycleName":   nonePal.CycleNameStyle(),
+		"CycleNum":    nonePal.CycleNumStyle(),
+	} {
+		if st.FG != "" || st.BG != "" || !st.Bold {
+			t.Fatalf("ColorLevelNone %s = %+v, want Bold with empty FG/BG", name, st)
+		}
+	}
 
 	tcPal := NewPalette(ColorLevelTrueColor, lobby.TileColorPrefs{Wan: "#ff1122", Back: "#00aa44"})
 	if style := tcPal.TileStyle(rules.Wan1); style.FG != "#ff1122" || !style.Bold {
@@ -215,6 +240,21 @@ func TestColorLevel_PaletteAndPreferencesOverride(t *testing.T) {
 	}
 	if st := tcPal.RiichiBarStyle(); st.FG == "" || st.BG != "" {
 		t.Fatalf("TrueColor RiichiBarStyle = %+v, want non-empty red FG and empty BG", st)
+	}
+	if tcPal.CycleNumStyle().FG == "#ff1122" || tcPal.CycleNumStyle().FG == "" || !tcPal.CycleNumStyle().Bold {
+		t.Fatalf("CycleNumStyle must be bold red and independent of TileColorPrefs.Wan override, got %+v", tcPal.CycleNumStyle())
+	}
+	for name, st := range map[string]CellStyle{
+		"CycleTitle":  tcPal.CycleTitleStyle(),
+		"CycleTime":   tcPal.CycleTimeStyle(),
+		"CycleHeader": tcPal.CycleHeaderStyle(),
+		"CycleSeat":   tcPal.CycleSeatStyle(),
+		"CycleName":   tcPal.CycleNameStyle(),
+		"CycleNum":    tcPal.CycleNumStyle(),
+	} {
+		if st.FG == "" || !st.Bold {
+			t.Fatalf("TrueColor %s = %+v, want non-empty FG and Bold", name, st)
+		}
 	}
 	// Ensure each suit has a distinct default color in color mode.
 	defPal := NewPalette(ColorLevel16, lobby.TileColorPrefs{})
@@ -235,6 +275,9 @@ func TestColorLevel_PaletteAndPreferencesOverride(t *testing.T) {
 	}
 	if st := defPal.RiichiBarStyle(); st.FG == "" {
 		t.Fatalf("ANSI16 RiichiBarStyle = %+v, want non-empty FG", st)
+	}
+	if defPal.CycleSeatStyle().FG == "" || defPal.CycleTimeStyle().FG == "" {
+		t.Fatalf("ANSI16 CycleSeat/CycleTime styles must have non-empty FG: seat=%+v time=%+v", defPal.CycleSeatStyle(), defPal.CycleTimeStyle())
 	}
 }
 

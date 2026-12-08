@@ -86,6 +86,10 @@ type GlyphSet struct {
 	TableTR     string // top-right rounded river box corner ╮ (2 cols)
 	TableBL     string // bottom-left rounded river box corner ╰ (2 cols)
 	TableBR     string // bottom-right rounded river box corner ╯ (2 cols)
+	DoubleH     string // double horizontal line ═ (2 cols)
+	DoubleLT    string // double left tee ╞ (2 cols)
+	DoubleTT    string // double top tee ╤ (2 cols)
+	DoubleRT    string // double right closing tee ╡ (2 cols)
 	BackVert    string // one row of vertical card back (2 cols; stacked 2 rows = 2x2)
 	BackHoriz   string // horizontal card back (4 cols x 1 row)
 	Bullet      string // server notice bullet ◇ (2 cols)
@@ -117,6 +121,10 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			TableTR:     "╮",
 			TableBL:     "╰",
 			TableBR:     "╯",
+			DoubleH:     "═",
+			DoubleLT:    "╞",
+			DoubleTT:    "╤",
+			DoubleRT:    "╡",
 			BackVert:    "▉",
 			BackHoriz:   "▇▇",
 			Bullet:      "◇",
@@ -144,6 +152,10 @@ func GlyphSetFor(mode GlyphMode) GlyphSet {
 			TableTR:     "++",
 			TableBL:     "++",
 			TableBR:     "++",
+			DoubleH:     "==",
+			DoubleLT:    "++",
+			DoubleTT:    "++",
+			DoubleRT:    "++",
 			BackVert:    "##",
 			BackHoriz:   "####",
 			Bullet:      "<>",
@@ -178,6 +190,10 @@ func narrowGlyphSet() GlyphSet {
 		TableTR:     "─╮",
 		TableBL:     "╰─",
 		TableBR:     "─╯",
+		DoubleH:     "══",
+		DoubleLT:    "╞═",
+		DoubleTT:    "╤═",
+		DoubleRT:    "═╡",
 		BackVert:    "██",
 		BackHoriz:   "████",
 		Bullet:      "◇ ",
@@ -192,7 +208,7 @@ func narrowGlyphSet() GlyphSet {
 // isAmbiguousBoxRune reports whether r is one of QKMJ's East Asian Ambiguous box/block/symbol runes.
 func isAmbiguousBoxRune(r rune) bool {
 	switch r {
-	case '─', '│', '┌', '┐', '└', '┘', '╭', '╮', '╰', '╯', '├', '┤', '┼', '┴', '□', '▉', '▇', '█', '◇', '★', '▂', '▊', '▄', '▎':
+	case '─', '│', '┌', '┐', '└', '┘', '╭', '╮', '╰', '╯', '├', '┤', '┼', '┴', '═', '╞', '╤', '╡', '□', '▉', '▇', '█', '◇', '★', '▂', '▊', '▄', '▎':
 		return true
 	default:
 		return false
@@ -276,6 +292,8 @@ type Palette struct {
 	HintFG      string
 	RiichiRed   string
 	RiichiBlack string
+	CycleSeatFG string
+	CycleTimeFG string
 }
 
 // NewPalette builds a Palette for level with optional TileColorPrefs overrides.
@@ -298,6 +316,8 @@ func NewPalette(level ColorLevel, overrides lobby.TileColorPrefs) Palette {
 		HintFG:      "14", // cyan system highlight
 		RiichiRed:   "1",  // classic QKMJ red Riichi stick
 		RiichiBlack: "0",  // black foreground for inverted Riichi stick
+		CycleSeatFG: "13", // magenta seat name in 4-round stats
+		CycleTimeFG: "15", // bright white elapsed time in 4-round stats
 	}
 	if level == ColorLevelTrueColor {
 		p.Wan = cmp.Or(strings.TrimSpace(overrides.Wan), "#ff5f5f")
@@ -313,6 +333,8 @@ func NewPalette(level ColorLevel, overrides lobby.TileColorPrefs) Palette {
 		p.HintFG = "#5fd7ff"
 		p.RiichiRed = "#e03e3e"
 		p.RiichiBlack = "#000000"
+		p.CycleSeatFG = "#ff77ff"
+		p.CycleTimeFG = "#ffffff"
 		return p
 	}
 	p.Wan = cmp.Or(strings.TrimSpace(overrides.Wan), p.Wan)
@@ -374,3 +396,28 @@ func (p Palette) RiichiBarStyle() CellStyle {
 	}
 	return CellStyle{FG: p.RiichiRed}
 }
+
+func (p Palette) cycleBoldStyle(fg string) CellStyle {
+	if p.Level == ColorLevelNone {
+		return CellStyle{Bold: true}
+	}
+	return CellStyle{FG: fg, Bold: true}
+}
+
+// CycleTitleStyle returns bold yellow for the 4-round stats title (Bold without color in ColorLevelNone).
+func (p Palette) CycleTitleStyle() CellStyle { return p.cycleBoldStyle(p.Fan) }
+
+// CycleTimeStyle returns bold white for the 4-round stats elapsed time (Bold without color in ColorLevelNone).
+func (p Palette) CycleTimeStyle() CellStyle { return p.cycleBoldStyle(p.CycleTimeFG) }
+
+// CycleHeaderStyle returns bold cyan for the 4-round stats column headers (Bold without color in ColorLevelNone).
+func (p Palette) CycleHeaderStyle() CellStyle { return p.cycleBoldStyle(p.HintFG) }
+
+// CycleSeatStyle returns bold magenta for the 4-round stats seat names (Bold without color in ColorLevelNone).
+func (p Palette) CycleSeatStyle() CellStyle { return p.cycleBoldStyle(p.CycleSeatFG) }
+
+// CycleNameStyle returns bold green for the 4-round stats player names (Bold without color in ColorLevelNone).
+func (p Palette) CycleNameStyle() CellStyle { return p.cycleBoldStyle(p.Win) }
+
+// CycleNumStyle returns bold red for the 4-round stats net delta and counts (Bold without color in ColorLevelNone).
+func (p Palette) CycleNumStyle() CellStyle { return p.cycleBoldStyle(p.Total) }

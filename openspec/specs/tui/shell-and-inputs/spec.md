@@ -14,14 +14,15 @@
 - **THEN** 密碼輸入全程以 `*` 遮蔽，回答 `y` 後以 `forceKickDuplicate=true` 完成登入並載入個人偏好與大廳畫面；`/passwd` 依序完成舊密碼與新密碼驗證且不凍結大廳事件
 
 ### Requirement: 五種單一焦點輸入模式、TAB 記憶與打字不搶焦點
-打牌畫面 SHALL 嚴格維持五種單一焦點輸入模式（同一時間僅一種接收按鍵）：`ModeTalk`（對話與指令）、`ModePlay`（摸牌與選牌出牌）、`ModeAction`（宣告動作選擇）、`ModeChow`（吃法／多槓／立直棄牌子選擇）、`ModePrompt`（問答與按 Enter 繼續）。
-- **TAB 切換**：僅於打牌畫面生效，在 `ModeTalk` 與目前遊戲模式（`ModePlay`/`ModeAction`/`ModeChow`）之間切換並記憶切換前的遊戲模式；大廳與等桌狀態僅有 `ModeTalk`，TAB 無作用。
-- **打字不搶焦點**：玩家處於 `ModeTalk` 時，若新局開始、輪到摸牌或收到可宣告提示，系統 MUST 維持在 `ModeTalk`（保留輸入列內容與游標），同時更新畫面反白提示、發出提醒並把記憶模式更新為對應遊戲模式，待玩家按 TAB 才切回操作。
-- **預設關閉滑鼠攔截**：`tea.View` 預設不啟用終端滑鼠事件攔截，確保使用者在各終端可正常選字複製。
+打牌畫面 SHALL 嚴格維持六種單一焦點輸入模式：`ModeTalk`、`ModePlay`、`ModeAction`、`ModeChow`、`ModeContinue`（四圈統計「在此按鍵繼續」確認）與 `ModePrompt`。`TAB` 僅於打牌畫面在 `ModeTalk` 與記憶之遊戲模式間切換；處於 `ModeTalk` 時收到新局、摸牌、可宣告或四圈統計出現皆 MUST 保留輸入列不搶焦點並更新記憶模式；`tea.View` 預設不攔截滑鼠事件。
 
 #### Scenario: 對話模式中出現可碰提示絕不搶焦點
 - **WHEN** 玩家正在打牌畫面 `ModeTalk` 輸入「等等」，此時對家打出可碰之牌
 - **THEN** 輸入列仍保留「等等」且游標停於輸入列，右側動作列反白「無」與「碰」；玩家按 TAB 後立即進入 `ModeAction` 且原本選項完整保留
+
+#### Scenario: 四圈統計畫面出現與繼續模式 TAB 切換及按鍵規則
+- **WHEN** 打完北風北局後玩家在胡牌畫面與金額統計各按一次 Enter 進入四圈統計畫面：先直接按 Enter（輸入列為空），再輸入一句聊天送出，接著按 TAB 進入繼續模式按 A／Ctrl-L／TAB，最後再按 TAB 後按 Space（或 Enter）確認
+- **THEN** 統計出現時焦點為 `ModeTalk` 且保留輸入列，直接按 Enter 不送出確認、聊天正常送出；按 TAB 進入 `ModeContinue` 時游標停於 `(16,21)`，按 A 無作用、按 `Ctrl-L` 重繪且仍留於 `ModeContinue`（游標 `(16,21)`）、按 TAB 回 `ModeTalk`；於 `ModeContinue` 按 Space（或 Enter）送出 `ActionReady`、畫面改顯示 `開始新的牌局...`、焦點回 `ModeTalk` 且記憶模式設為 `ModePlay`
 
 ### Requirement: 宣告視窗結束自動歸位與焦點清理
 當他家完成吃／碰／槓宣告、牌局胡牌／流局結算、牌局中止、結算寫入失敗或他家進入摸牌導致現有宣告視窗關閉時，系統 MUST 清除所有宣告與子選擇狀態，並將殘留之 `ModeAction`/`ModeChow`（含 `TAB` 記憶模式）歸位回 `ModePlay`，同時絕不搶奪使用中的 `ModeTalk` 或 `ModePrompt` 焦點；收到 `SettlementFailedEvent` 時 MUST 額外清除覆蓋層、停止思考計時、將牌桌狀態同步回 `Open`，並以不暴露底層錯誤鏈之友善正體中文訊息提示玩家。
@@ -35,18 +36,19 @@
 - **THEN** 系統向玩家顯示不暴露原始技術錯誤細節的友善正體中文提示、清除覆蓋層與宣告提示列（不搶走使用中之 `ModeTalk` 焦點）、停止思考計時並將牌桌狀態重設為 `Open`
 
 ### Requirement: 完整純鍵盤打牌、95p3+ 擴充宣告與雙重游標指示
-系統 SHALL 支援全部經典純鍵盤操作並以「反白高亮＋硬體游標」雙重標示選中項：
-- **摸牌與出牌（`ModePlay`）**：未宣告聽牌時，`WaitDraw` 按 `Enter`/`Space` 摸牌，`WaitThrow` 以方向鍵／`,`／`.`＋`Enter`/`Space` 或 `a`–`q`／`A`–`Q` 出牌；**已宣告聽牌後**由系統自動摸打，不進入 `WaitDraw`／`WaitThrow`，手牌按鍵無效且游標停於 `(15, 45)`（`TAB` 仍可切至 `ModeTalk`）。
-- **動作與子選擇（`ModeAction`／`ModeChow`）**：主動作列 `0`–`5`（`col = 59 + 3*i`）對應無／吃／碰／槓／胡／聽，`6`（子框 `(16, 61)`）對應九么九和；多組選項於列 15–17 子框選取，單一組合直接送出。
-- **局間 Enter 節奏**：胡牌採兩段 `Enter` 送出 `ActionReadyNextHand`；流局單次 `Enter` 送出。
+系統 SHALL 支援純鍵盤操作與「反白高亮＋硬體游標」雙重指示：`ModePlay` 未宣告聽牌時按鍵摸切，已宣告聽牌後由系統自動摸打、鎖定手牌鍵並停游標於 `(15,45)`；`ModeAction` 主動作列 `0`–`5`（`col=59+3i`）對應無／吃／碰／槓／胡／聽、`6` 對應九么九和；局間一般胡牌兩段 `Enter`、流局單次 `Enter` 送 `ActionReady`，打完一將則於金額統計 `Enter` 後轉入四圈統計並於 `ModeContinue` 按 `Enter`/`Space` 送 `ActionReady`。
 
 #### Scenario: 代號大小寫出牌、多組吃法選擇與胡牌兩段 Enter 節奏
-- **WHEN** 玩家於出牌階段按 `Shift+C` 出牌，隨後在兩種吃法（`234`、`345`）時按 `3` 選吃，最後於胡牌畫面按 `Space` 再連按兩次 `Enter`
-- **THEN** `Shift+C` 立即送出第 3 張手牌的 `ActionDiscard`；按 `3` 立即送出 `345` 的 `ActionChooseChow`；胡牌畫面按 `Space` 無效，第一次 `Enter` 切至金額統計，第二次 `Enter` 送出 `ActionReadyNextHand`
+- **WHEN** 玩家於出牌階段按 `Shift+C` 出牌，隨後在兩種吃法（`234`、`345`）時按 `3` 選吃，最後於一般胡牌畫面按 `Space` 再連按兩次 `Enter`
+- **THEN** `Shift+C` 立即送出第 3 張手牌的 `ActionDiscard`；按 `3` 立即送出 `345` 的 `ActionChooseChow`；胡牌畫面按 `Space` 無效，第一次 `Enter` 切至金額統計，第二次 `Enter` 送出 `ActionReady`
 
 #### Scenario: 六項動作列選聽與已宣告聽牌期間鎖定手動摸切
 - **WHEN** 玩家於可聽牌時在 `ModeAction` 選 `5`（硬體游標位於 `(13, 74)`）完成宣告聽牌，隨後在 `ModePlay` 按 `Enter`、`Space` 或 `a`–`q`，再按 `TAB` 對話，最後摸到可自摸之牌
 - **THEN** 選 `5` 觸發立直棄牌選單或直接送出 `SelfDeclareRiichi`；已宣告期間 `ModePlay` 手動摸切鍵皆無效且不顯示「摸牌」徽章，`TAB` 正常切換對話，摸到可自摸牌時進入 `ModeAction` 提供「無」與「胡」
+
+#### Scenario: 打完一將時金額統計 Enter 銜接四圈統計而非立即送出 ActionReady
+- **WHEN** 北風北局閒家胡牌使會話收到 `HandSettledEvent` 與 `RoundCycleCompletedEvent`，玩家依序於胡牌畫面按 `Enter`、於金額統計按 `Enter`
+- **THEN** 第二次 `Enter` 尚不送出 `ActionReady`，而是清除輸入列提示並切至四圈統計畫面（`ModeTalk`，記憶模式 `ModeContinue`），待玩家按 `TAB` 再按 `Enter`/`Space` 方送出 `ActionReady`
 
 ### Requirement: 字素感知輸入列編輯、輸入歷史、功能鍵與全域按鍵
 在 `ModeTalk` 中，輸入列 SHALL 以字素／rune 為單位編輯並依顯示寬度限制長度（大廳 63 欄、打牌 43 欄），支援游標處插入中英文、`←`/`→` 移動、`Backspace`/`Ctrl-H`、`Ctrl-D`、`Ctrl-A`、`Ctrl-E`、`Ctrl-U` 與 `Enter` 送出（以 `/` 開頭或一般文字皆透過 `Lobby.ExecuteLine` 交由後端處理），MUST NOT 切斷多位元組 UTF-8 中文字。系統 SHALL 保存至少 50 筆輸入歷史（`↑`/`Ctrl-P` 往前、`↓`/`Ctrl-N` 往後），並支援個人偏好之 `F1`–`F4` 功能鍵快捷執行指令。任意狀態下皆 SHALL 支援 `Ctrl-L` 完整重繪與 `Ctrl-C` 乾淨呼叫 `Lobby.Disconnect` 後退出。

@@ -54,6 +54,8 @@ type TableRenderState struct {
 	Summary         table.Summary
 	Snapshot        *rules.HandSnapshot
 	Settled         *rules.HandSettledEvent
+	CycleStats      *rules.RoundCycleCompletedEvent
+	CycleConfirmed  bool
 	InputMode       InputMode
 	PlaySub         PlaySubState
 	Overlay         OverlayKind
@@ -87,7 +89,7 @@ func RenderTableCanvas(state TableRenderState) (canvas *Canvas, cx, cy int) {
 	actionX, actionY := renderActionBar(c, state)
 	subX := renderRightSubBox(c, state, gs)
 	renderCompassAndTimers(c, state, gs)
-	renderHandOverlay(c, state)
+	renderHandOverlay(c, state, gs)
 
 	renderWrappedMessages(c, 19, 2, TableMsgH, TableMsgW, state.Messages, state.Palette, state.GlyphMode)
 	inputX := renderTableInputLine(c, state)
@@ -422,7 +424,7 @@ func formatTimerLeft(d time.Duration) string {
 	return fmt.Sprintf("%-5s", fmt.Sprintf("%d:%02d", mins, sec%60))
 }
 
-func renderHandOverlay(c *Canvas, state TableRenderState) {
+func renderHandOverlay(c *Canvas, state TableRenderState, gs GlyphSet) {
 	switch state.Overlay {
 	case OverlayWin:
 		renderWinOverlay(c, state)
@@ -431,6 +433,8 @@ func renderHandOverlay(c *Canvas, state TableRenderState) {
 	case OverlayDraw:
 		c.ClearRect(5, 12, 8, 34)
 		c.WriteString(8, 24, "海 底 流 局", CellStyle{Bold: true})
+	case OverlayCycleStats:
+		renderCycleStatsScreen(c, state, gs)
 	case OverlayNone, OverlayPager:
 	}
 }
@@ -538,6 +542,8 @@ func resolveTableCursor(
 		return actionX, actionY
 	case InputModeChow:
 		return subX, subY
+	case InputModeContinue:
+		return 21, 16
 	case InputModePrompt, InputModeUnknown:
 		return inputX, inputY
 	default:

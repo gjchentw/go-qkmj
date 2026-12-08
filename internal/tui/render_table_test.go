@@ -835,3 +835,151 @@ func TestRenderTableCanvas_FourSeatKongMarkersUse095Glyph(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderTableCanvas_FourRoundCycleStatsScreen(t *testing.T) {
+	t.Parallel()
+
+	cycleStats := &rules.RoundCycleCompletedEvent{
+		CycleNumber: 1,
+		Elapsed:     5025 * time.Second, // 1:23:45
+		Stats: map[rules.Seat]rules.SeatCycleStats{
+			rules.Seat1: {NetDelta: 12300, DealIns: 3, DiscardWins: 5, SelfDrawWins: 2},
+			rules.Seat2: {NetDelta: -4500, DealIns: 5, DiscardWins: 3, SelfDrawWins: 1},
+			rules.Seat3: {NetDelta: 0, DealIns: 2, DiscardWins: 4, SelfDrawWins: 0},
+			rules.Seat4: {NetDelta: -7800, DealIns: 4, DiscardWins: 12, SelfDrawWins: 0},
+		},
+	}
+
+	for _, mode := range []GlyphMode{GlyphModeNarrow, GlyphModeWide, GlyphModeASCII} {
+		t.Run(mode.String(), func(t *testing.T) {
+			t.Parallel()
+
+			state := sampleTableRenderState()
+			state.GlyphMode = mode
+			state.ViewerSeat = rules.Seat3 // Seated at West -> table must STILL list East/South/West/North in fixed order.
+			state.Overlay = OverlayCycleStats
+			state.InputMode = InputModeContinue
+			state.CycleStats = cycleStats
+			state.CycleConfirmed = false
+
+			canvas, cx, cy := RenderTableCanvas(state)
+			for row := range ScreenRows {
+				if w := canvas.RowWidth(row, FrameCols); w != FrameCols {
+					t.Fatalf("mode=%s row %d width = %d, want %d", mode, row, w, FrameCols)
+				}
+			}
+			// Continue mode cursor sits inside "[ ]" at (16, 21).
+			if cx != 21 || cy != 16 {
+				t.Fatalf("mode=%s InputModeContinue cursor = (%d,%d), want (21,16)", mode, cx, cy)
+			}
+			// Table area cleared of hand/river tiles (e.g., row 0 col 12 had opponent hand back).
+			if canvas.CellAt(0, 12).Rune != ' ' {
+				t.Fatalf("mode=%s expected cleared table area at (0,12), got %q", mode, canvas.CellAt(0, 12).Rune)
+			}
+			// Right panel preserved.
+			if !strings.Contains(canvas.PlainRow(0, FrameCols), "東風南局") {
+				t.Fatalf("mode=%s right info panel lost: %q", mode, canvas.PlainRow(0, FrameCols))
+			}
+
+			// Title at (2,9) yellow bold and elapsed "1:23:45" at (2,43) white bold.
+			if row2 := canvas.PlainRow(2, FrameCols); !strings.Contains(row2, "以下是這四圈的統計資料,所花時間為 1:23:45") {
+				t.Fatalf("mode=%s row 2 title/time mismatch: %q", mode, row2)
+			}
+			if canvas.CellAt(2, 9).Style != state.Palette.CycleTitleStyle() {
+				t.Fatalf("mode=%s title style = %+v, want %+v", mode, canvas.CellAt(2, 9).Style, state.Palette.CycleTitleStyle())
+			}
+			if canvas.CellAt(2, 43).Rune != '1' || canvas.CellAt(2, 43).Style != state.Palette.CycleTimeStyle() {
+				t.Fatalf("mode=%s time cell (2,43) = (%q, %+v), want ('1', %+v)", mode, canvas.CellAt(2, 43).Rune, canvas.CellAt(2, 43).Style, state.Palette.CycleTimeStyle())
+			}
+
+			// Row 5 column headers at exact columns, no inner vertical dividers.
+			for _, col := range []int{11, 23, 33, 39, 45} {
+				if canvas.CellAt(5, col).Rune != ' ' {
+					t.Fatalf("mode=%s row 5 col %d should have no vertical divider, got %q", mode, col, canvas.CellAt(5, col).Rune)
+				}
+			}
+			if canvas.CellAt(5, 7).Rune != '座' || canvas.CellAt(5, 7).Style != state.Palette.CycleHeaderStyle() {
+				t.Fatalf("mode=%s header (5,7) = (%q, %+v)", mode, canvas.CellAt(5, 7).Rune, canvas.CellAt(5, 7).Style)
+			}
+
+			// Row 6 double-line divider exact ASCII/Narrow check.
+			if mode == GlyphModeASCII {
+				wantRow6 := "++====++==========++========++====++====++====++"
+				if !strings.Contains(canvas.PlainRow(6, FrameCols), wantRow6) {
+					t.Fatalf("ASCII row 6 = %q, want substring %q", canvas.PlainRow(6, FrameCols), wantRow6)
+				}
+			}
+			if mode == GlyphModeNarrow {
+				if canvas.CellAt(6, 5).Rune != '╞' || canvas.CellAt(6, 11).Rune != '╤' || canvas.CellAt(6, 52).Rune != '╡' {
+					t.Fatalf("Narrow row 6 seams = (%q, %q, %q), want (╞, ╤, ╡)",
+						canvas.CellAt(6, 5).Rune, canvas.CellAt(6, 11).Rune, canvas.CellAt(6, 52).Rune)
+				}
+			}
+
+			// Fixed seat rows 7, 9, 11, 13 (East, South, West, North).
+			if canvas.CellAt(7, 7).Rune != '東' || canvas.CellAt(9, 7).Rune != '南' ||
+				canvas.CellAt(11, 7).Rune != '西' || canvas.CellAt(13, 7).Rune != '北' {
+				t.Fatalf("mode=%s seat order not fixed East/South/West/North", mode)
+			}
+			if canvas.CellAt(7, 7).Style != state.Palette.CycleSeatStyle() ||
+				canvas.CellAt(7, 13).Style != state.Palette.CycleNameStyle() ||
+				canvas.CellAt(7, 26).Style != state.Palette.CycleNumStyle() {
+				t.Fatalf("mode=%s data row styles mismatch", mode)
+			}
+			// Net delta formatting: +12300, " -4500", "    +0", " -7800".
+			if canvas.CellAt(7, 26).Rune != '+' || canvas.CellAt(7, 31).Rune != '0' {
+				t.Fatalf("mode=%s Seat1 +12300 misaligned: row7=%q", mode, canvas.PlainRow(7, FrameCols))
+			}
+			if canvas.CellAt(9, 26).Rune != ' ' || canvas.CellAt(9, 27).Rune != '-' {
+				t.Fatalf("mode=%s Seat2 -4500 misaligned: row9=%q", mode, canvas.PlainRow(9, FrameCols))
+			}
+			if canvas.CellAt(11, 30).Rune != '+' || canvas.CellAt(11, 31).Rune != '0' {
+				t.Fatalf("mode=%s Seat3 +0 misaligned: row11=%q", mode, canvas.PlainRow(11, FrameCols))
+			}
+			// Seat4 counts: dealIns=4 (col 37), discardWins=12 (cols 42..43), selfDraw=0 (col 49).
+			if canvas.CellAt(13, 37).Rune != '4' || canvas.CellAt(13, 42).Rune != '1' ||
+				canvas.CellAt(13, 43).Rune != '2' || canvas.CellAt(13, 49).Rune != '0' {
+				t.Fatalf("mode=%s Seat4 counts misaligned: row13=%q", mode, canvas.PlainRow(13, FrameCols))
+			}
+
+			// Row 16 unconfirmed prompt at (16, 20).
+			if canvas.CellAt(16, 20).Rune != '[' || canvas.CellAt(16, 22).Rune != ']' ||
+				!strings.Contains(canvas.PlainRow(16, FrameCols), "[ ] <- 在此按鍵繼續") {
+				t.Fatalf("mode=%s row 16 prompt mismatch: %q", mode, canvas.PlainRow(16, FrameCols))
+			}
+
+			// Confirmed state replaces prompt with "開始新的牌局..." at (16, 22) and keeps table.
+			state.CycleConfirmed = true
+			state.InputMode = InputModeTalk
+			confCanvas, _, confY := RenderTableCanvas(state)
+			if confY != 23 {
+				t.Fatalf("mode=%s confirmed Talk cursor row = %d, want 23", mode, confY)
+			}
+			row16Conf := confCanvas.PlainRow(16, FrameCols)
+			if strings.Contains(row16Conf, "在此按鍵繼續") || !strings.Contains(row16Conf, "開始新的牌局...") || confCanvas.CellAt(16, 22).Rune != '開' {
+				t.Fatalf("mode=%s confirmed row 16 = %q, want 開始新的牌局... at col 22", mode, row16Conf)
+			}
+			if !strings.Contains(confCanvas.PlainRow(2, FrameCols), "以下是這四圈的統計資料") {
+				t.Fatalf("mode=%s confirmed state must keep stats table", mode)
+			}
+		})
+	}
+
+	// Sub-hour duration (754s -> "0:12:34") and ColorLevelNone zero-ANSI check.
+	monoState := sampleTableRenderState()
+	monoState.Palette = NewPalette(ColorLevelNone, lobby.TileColorPrefs{})
+	monoState.Overlay = OverlayCycleStats
+	monoState.CycleStats = &rules.RoundCycleCompletedEvent{
+		CycleNumber: 1,
+		Elapsed:     754 * time.Second,
+		Stats:       cycleStats.Stats,
+	}
+	monoCanvas, _, _ := RenderTableCanvas(monoState)
+	if !strings.Contains(monoCanvas.PlainRow(2, FrameCols), "0:12:34") {
+		t.Fatalf("sub-hour elapsed mismatch: %q", monoCanvas.PlainRow(2, FrameCols))
+	}
+	rendered, _, _ := monoCanvas.Render(ColorLevelNone, ScreenCols, ScreenRows)
+	if strings.Contains(rendered, "\x1b[3") || strings.Contains(rendered, "\x1b[4") || strings.Contains(rendered, "\x1b[9") {
+		t.Fatalf("ColorLevelNone rendered ANSI foreground/background color codes")
+	}
+}

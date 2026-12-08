@@ -74,6 +74,8 @@ type Model struct {
 	snapshot        *rules.HandSnapshot
 	snapshotSeq     uint64
 	settled         *rules.HandSettledEvent
+	cycleStats      *rules.RoundCycleCompletedEvent
+	cycleConfirmed  bool
 	lastDiscard     *LastDiscardDisplay
 	selectedTileIdx int
 	actionOpts      ActionBarState
@@ -225,6 +227,8 @@ func (m *Model) RenderCanvas() (canvas *Canvas, cx, cy int) {
 			Summary:         m.tableSummary,
 			Snapshot:        m.snapshot,
 			Settled:         m.settled,
+			CycleStats:      m.cycleStats,
+			CycleConfirmed:  m.cycleConfirmed,
 			InputMode:       m.inputMode,
 			PlaySub:         m.playSub,
 			Overlay:         m.overlay,
@@ -569,6 +573,7 @@ func (m *Model) attachTable(e lobby.TableAttachedEvent) tea.Cmd {
 	m.tableSummary = e.Summary
 	m.snapshot = nil
 	m.settled = nil
+	m.clearCycleStats()
 	m.lastDiscard = nil
 	m.overlay = OverlayNone
 	m.waitEnterPrompt = ""
@@ -625,6 +630,7 @@ func (m *Model) detachTable(reason string) {
 	m.snapshot = nil
 	m.snapshotSeq++
 	m.settled = nil
+	m.clearCycleStats()
 	m.lastDiscard = nil
 	m.selfRiichi = false
 	m.overlay = OverlayNone
@@ -757,6 +763,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 			m.inputMode = InputModeTalk
 			m.savedGameMode = InputModePlay
 			m.selfRiichi = false
+			m.clearCycleStats()
 			m.overlay = OverlayNone
 			m.waitEnterPrompt = ""
 			m.clearActionPrompts()
@@ -778,6 +785,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 	case table.DissolvedEvent:
 		m.detachTable("牌桌已解散，已返回大廳")
 	case table.SettlementFailedEvent:
+		m.clearCycleStats()
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
@@ -814,6 +822,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.enterPlayingScreen()
 	case rules.HandStartedEvent:
 		m.settled = nil
+		m.clearCycleStats()
 		m.lastDiscard = nil
 		m.selfRiichi = false
 		m.overlay = OverlayNone
@@ -826,8 +835,14 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.savedGameMode = InputModePlay
 	case rules.HandSettledEvent:
 		m.handleHandSettled(e)
+	case rules.RoundCycleCompletedEvent:
+		cp := e
+		cp.Stats = maps.Clone(e.Stats)
+		m.cycleStats = &cp
+		m.cycleConfirmed = false
 	case rules.MatchAbortedEvent:
 		m.selfRiichi = false
+		m.clearCycleStats()
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
@@ -1005,9 +1020,22 @@ func (m *Model) activateChowChoice(choices []rules.ChowOption) {
 	m.setGameModeWithoutStealingTalk(InputModeChow)
 }
 
+func (m *Model) clearCycleStats() {
+	m.cycleStats = nil
+	m.cycleConfirmed = false
+	if m.inputMode == InputModeContinue {
+		m.inputMode = InputModePlay
+	}
+	if m.savedGameMode == InputModeContinue {
+		m.savedGameMode = InputModePlay
+	}
+}
+
 func (m *Model) handleHandSettled(e rules.HandSettledEvent) {
 	cp := e
 	m.settled = &cp
+	m.cycleStats = nil
+	m.cycleConfirmed = false
 	m.clearActionPrompts()
 	m.playSub = PlaySubWait
 	m.waitEnterPrompt = "請按 <ENTER> 繼續......"

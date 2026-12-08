@@ -82,15 +82,17 @@ type MatchEngine struct {
 }
 
 type roundCycleTracker struct {
-	cycleNumber int
-	elapsed     time.Duration
-	stats       [5]SeatCycleStats
+	cycleNumber  int
+	elapsed      time.Duration
+	stats        [5]SeatCycleStats
+	pendingReset bool
 }
 
 func (t *roundCycleTracker) resetAll() {
 	t.cycleNumber = 1
 	t.elapsed = 0
 	t.stats = [5]SeatCycleStats{}
+	t.pendingReset = false
 }
 
 func (t *roundCycleTracker) addThinkTime(d time.Duration) {
@@ -127,20 +129,26 @@ func (t *roundCycleTracker) recordSettlement(reason HandEndReason, score *ScoreR
 	}
 }
 
-func (t *roundCycleTracker) completeCycle() RoundCycleCompletedEvent {
+func (t *roundCycleTracker) snapshotCompletedEvent() RoundCycleCompletedEvent {
 	statsMap := make(map[Seat]SeatCycleStats, len(AllSeats))
 	for _, s := range AllSeats {
 		statsMap[s] = t.stats[s]
 	}
-	ev := RoundCycleCompletedEvent{
+	return RoundCycleCompletedEvent{
 		CycleNumber: t.cycleNumber,
 		Elapsed:     t.elapsed,
 		Stats:       statsMap,
 	}
+}
+
+func (t *roundCycleTracker) finishPendingReset() {
+	if !t.pendingReset {
+		return
+	}
 	t.cycleNumber++
 	t.elapsed = 0
 	t.stats = [5]SeatCycleStats{}
-	return ev
+	t.pendingReset = false
 }
 
 // NewMatchEngine validates rng and opts, returning a MatchEngine in MatchPhaseGathering.
@@ -211,9 +219,11 @@ func (m *MatchEngine) StartMatch(balances map[Seat]int) ([]Event, error) {
 }
 
 // Apply delegates one player action to the active hand.
-// When a hand settles, balances and 4-round cycle statistics are updated immediately before WaitReady finishes.
-// When all four seats confirm ActionReady, the match advances dealer/streak/round wind (emitting
-// RoundCycleCompletedEvent before MatchProgressedEvent on North->East wrap) and starts the next hand.
+// When a hand settles, balances and 4-round cycle statistics are updated immediately; if the
+// North-4 non-dealer win completes a 4-round cycle (North->East wrap), RoundCycleCompletedEvent
+// is emitted immediately after HandSettledEvent and before WaitReadyEvent so clients can display
+// the 4-round stats screen prior to confirming ActionReady.
+// When all four seats confirm ActionReady, pending cycle stats reset and the next hand starts.
 func (m *MatchEngine) Apply(action PlayerAction, thinkElapsed time.Duration) ([]Event, error) {
 	if m.phase != MatchPhaseInHand || m.hand == nil {
 		return nil, fmt.Errorf("match phase %d: %w", m.phase, ErrInvalidPhase)
@@ -225,12 +235,21 @@ func (m *MatchEngine) Apply(action PlayerAction, thinkElapsed time.Duration) ([]
 		return nil, err
 	}
 
+	if !wasSettled {
+		m.cycle.addThinkTime(thinkElapsed)
+	}
+
 	if !wasSettled && m.hand.Settled() {
 		for _, s := range AllSeats {
 			m.balances[s] = m.hand.balancesAfter[s]
 		}
 		reason, score := m.hand.HandResult()
 		m.cycle.recordSettlement(reason, score)
+		nextWind, _, _ := advanceMatchProgress(m.roundWind, m.dealer, m.dealerStreak, reason, score)
+		if m.roundWind == WindNorth && nextWind == WindEast {
+			m.cycle.pendingReset = true
+			events = insertBeforeWaitReady(events, m.cycle.snapshotCompletedEvent())
+		}
 	}
 
 	if m.hand.Phase() == HandPhaseFinished {
@@ -242,16 +261,12 @@ func (m *MatchEngine) Apply(action PlayerAction, thinkElapsed time.Duration) ([]
 			m.hand.phase = HandPhaseWaitReady
 			return nil, err
 		}
-		m.cycle.addThinkTime(thinkElapsed)
-		completedCycle := m.roundWind == WindNorth && nextWind == WindEast
 		m.roundWind = nextWind
 		m.dealer = nextDealer
 		m.dealerStreak = nextStreak
 		m.hand = nextHand
+		m.cycle.finishPendingReset()
 
-		if completedCycle {
-			events = append(events, m.cycle.completeCycle())
-		}
 		events = append(events, MatchProgressedEvent{
 			RoundWind:    nextWind,
 			Dealer:       nextDealer,
@@ -261,8 +276,21 @@ func (m *MatchEngine) Apply(action PlayerAction, thinkElapsed time.Duration) ([]
 		return events, nil
 	}
 
-	m.cycle.addThinkTime(thinkElapsed)
 	return events, nil
+}
+
+func insertBeforeWaitReady(events []Event, extra Event) []Event {
+	for i, ev := range events {
+		if _, ok := ev.(WaitReadyEvent); !ok {
+			continue
+		}
+		out := make([]Event, 0, len(events)+1)
+		out = append(out, events[:i]...)
+		out = append(out, extra)
+		out = append(out, events[i:]...)
+		return out
+	}
+	return append(events, extra)
 }
 
 // PlayerLeft aborts an active match when any seated player leaves (either mid-hand or during WaitReady),

@@ -14,7 +14,7 @@ import (
 )
 
 func (m *Model) handlePaste(content string) {
-	if m.overlay != OverlayNone || m.waitEnterPrompt != "" || m.authBusy {
+	if (m.overlay != OverlayNone && m.overlay != OverlayCycleStats) || m.waitEnterPrompt != "" || m.authBusy {
 		return
 	}
 	if m.isPromptActive() {
@@ -70,11 +70,29 @@ func (m *Model) handleKeyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return m.handleActionKey(key)
 	case InputModeChow:
 		return m.handleSubChoiceKey(key)
+	case InputModeContinue:
+		return m.handleContinueKey(key)
 	case InputModePrompt, InputModeUnknown:
 		return nil
 	default:
 		return nil
 	}
+}
+
+func (m *Model) handleContinueKey(key tea.Key) tea.Cmd {
+	if m.cycleConfirmed {
+		return nil
+	}
+	if key.Code != tea.KeyEnter && key.Code != tea.KeySpace && key.Text != " " {
+		return nil
+	}
+	m.cycleConfirmed = true
+	m.inputMode = InputModeTalk
+	m.savedGameMode = InputModePlay
+	return m.submitActionCmd(rules.PlayerAction{
+		Seat: m.viewerSeat,
+		Kind: rules.ActionReady,
+	})
 }
 
 func (m *Model) handlePagerKey(key tea.Key) {
@@ -131,6 +149,14 @@ func (m *Model) handleWaitEnterKey(key tea.Key) tea.Cmd {
 	}
 	if m.overlay == OverlayWin {
 		m.overlay = OverlaySettle
+		return nil
+	}
+	if m.overlay == OverlaySettle && m.cycleStats != nil {
+		m.overlay = OverlayCycleStats
+		m.waitEnterPrompt = ""
+		m.cycleConfirmed = false
+		m.inputMode = InputModeTalk
+		m.savedGameMode = InputModeContinue
 		return nil
 	}
 	m.overlay = OverlayNone
