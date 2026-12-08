@@ -1314,3 +1314,237 @@ func TestModel_FourRoundCycleStatsContinueModeAndCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestModel_OpeningCursorRightmostAndMeldClearsLastDiscard(t *testing.T) {
+	t.Parallel()
+
+	newDealerModel := func(t *testing.T) (*Model, *[]rules.PlayerAction, *rules.HandSnapshot) {
+		t.Helper()
+		var submitted []rules.PlayerAction
+		m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.submitActionFn = func(_ context.Context, a rules.PlayerAction) error {
+			submitted = append(submitted, a)
+			return nil
+		}
+		summary := table.Summary{
+			TableID: "t1",
+			State:   table.StatePlaying,
+			Seats: []table.SeatSummary{
+				{Seat: rules.Seat1, Username: "Dealer"},
+				{Seat: rules.Seat2, Username: "South"},
+				{Seat: rules.Seat3, Username: "West"},
+				{Seat: rules.Seat4, Username: "North"},
+			},
+		}
+		m.phase = PhaseLobby
+		m.inputMode = InputModeTalk
+		m.attachTable(lobby.TableAttachedEvent{
+			TableID:      "t1",
+			HostUsername: "Dealer",
+			Seat:         rules.Seat1,
+			Summary:      summary,
+		})
+		// 16 sorted base tiles (Wan1..Wan9, Suo1..Suo7) + 17th drawn tile GreenDragon.
+		concealed := []rules.Tile{
+			rules.Wan1, rules.Wan2, rules.Wan3, rules.Wan4, rules.Wan5, rules.Wan6, rules.Wan7, rules.Wan8, rules.Wan9,
+			rules.Suo1, rules.Suo2, rules.Suo3, rules.Suo4, rules.Suo5, rules.Suo6, rules.Suo7,
+			rules.GreenDragon,
+		}
+		snap := &rules.HandSnapshot{
+			Dealer:      rules.Seat1,
+			CurrentTurn: rules.Seat1,
+			TurnPhase:   rules.PhaseWaitDiscard,
+			Riichi:      map[rules.Seat]bool{},
+			Seats: map[rules.Seat]rules.SeatPublicView{
+				rules.Seat1: {Seat: rules.Seat1, SeatWind: rules.WindEast, ConcealedCount: 17},
+				rules.Seat2: {Seat: rules.Seat2, SeatWind: rules.WindSouth, ConcealedCount: 16},
+				rules.Seat3: {Seat: rules.Seat3, SeatWind: rules.WindWest, ConcealedCount: 16},
+				rules.Seat4: {Seat: rules.Seat4, SeatWind: rules.WindNorth, ConcealedCount: 16},
+			},
+			Private: rules.PlayerPrivateView{
+				Seat:      rules.Seat1,
+				Concealed: concealed,
+				LastDrawn: rules.GreenDragon,
+			},
+		}
+		return m, &submitted, snap
+	}
+
+	t.Run("dealer_opening_without_flowers_defaults_cursor_to_Q_and_discards_drawn_tile", func(t *testing.T) {
+		t.Parallel()
+		m, submitted, snap := newDealerModel(t)
+
+		// Opening deal with zero flowers: HandStartedEvent + snapshot, NO TileDrawnEvent.
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.HandStartedEvent{
+			Dealer: rules.Seat1,
+		}}})
+		m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+			Table: m.tableSummary,
+			Hand:  snap,
+		}})
+
+		if m.playSub != PlaySubWaitThrow {
+			t.Fatalf("playSub = %v, want PlaySubWaitThrow", m.playSub)
+		}
+		_, cx, cy := m.RenderCanvas()
+		if cx != 45 || cy != 15 {
+			t.Fatalf("opening dealer cursor = (%d,%d), want (45,15) [Q]", cx, cy)
+		}
+
+		_, cmd := m.Update(keyCode(tea.KeyEnter))
+		if cmd == nil {
+			t.Fatal("Enter on dealer opening returned nil cmd")
+		}
+		_ = cmd()
+		if len(*submitted) != 1 || (*submitted)[0].Kind != rules.ActionDiscard || (*submitted)[0].Tile != rules.GreenDragon {
+			t.Fatalf("submitted = %+v, want [ActionDiscard(GreenDragon)]", *submitted)
+		}
+	})
+
+	t.Run("manual_cursor_move_preserved_across_background_snapshot_and_resets_next_hand", func(t *testing.T) {
+		t.Parallel()
+		m, submitted, snap := newDealerModel(t)
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.HandStartedEvent{Dealer: rules.Seat1}}})
+		m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+			Table: m.tableSummary,
+			Hand:  snap,
+		}})
+
+		// Move left once from Q (idx 16, col 45) to P (idx 15, col 42).
+		m.Update(keyCode(tea.KeyLeft))
+		_, cx, cy := m.RenderCanvas()
+		if cx != 42 || cy != 15 {
+			t.Fatalf("after Left cursor = (%d,%d), want (42,15) [P]", cx, cy)
+		}
+
+		// Background snapshot arrives while still in PlaySubWaitThrow: must preserve P!
+		m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+			Table: m.tableSummary,
+			Hand:  snap,
+		}})
+		_, cx, cy = m.RenderCanvas()
+		if cx != 42 || cy != 15 {
+			t.Fatalf("after background snapshot cursor = (%d,%d), want preserved (42,15) [P]", cx, cy)
+		}
+
+		// Enter discards P (Suo7, sorted index 15), not GreenDragon (Q).
+		_, cmd := m.Update(keyCode(tea.KeyEnter))
+		if cmd == nil {
+			t.Fatal("Enter after Left returned nil cmd")
+		}
+		_ = cmd()
+		if len(*submitted) != 1 || (*submitted)[0].Tile != rules.Suo7 {
+			t.Fatalf("submitted = %+v, want [ActionDiscard(Suo7)]", *submitted)
+		}
+
+		// Next hand starts (again no opening flowers): cursor must reset back to Q (45,15).
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.HandStartedEvent{Dealer: rules.Seat1}}})
+		m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+			Table: m.tableSummary,
+			Hand:  snap,
+		}})
+		_, cx, cy = m.RenderCanvas()
+		if cx != 45 || cy != 15 {
+			t.Fatalf("next hand opening cursor = (%d,%d), want (45,15) [Q]", cx, cy)
+		}
+	})
+
+	t.Run("self_declare_pass_enters_wait_throw_at_rightmost_Q", func(t *testing.T) {
+		t.Parallel()
+		m, submitted, snap := newDealerModel(t)
+		snap.TurnPhase = rules.PhaseWaitSelfDeclare
+		m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+			Table: m.tableSummary,
+			Hand:  snap,
+		}})
+		// Force stale left index prior to self-declare pass.
+		m.selectedTileIdx = 2
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.SelfDeclarePromptEvent{
+			Seat:               rules.Seat1,
+			ConcealedKongTiles: []rules.Tile{rules.Wan1},
+		}}})
+
+		_, cmd := m.Update(keyText("0"))
+		if cmd == nil {
+			t.Fatal("pressing 0 on SelfDeclarePrompt returned nil cmd")
+		}
+		_ = cmd()
+		if len(*submitted) != 1 || (*submitted)[0].SelfDeclare != rules.SelfDeclarePass {
+			t.Fatalf("submitted = %+v, want [SelfDeclarePass]", *submitted)
+		}
+		if m.playSub != PlaySubWaitThrow {
+			t.Fatalf("playSub after pass = %v, want PlaySubWaitThrow", m.playSub)
+		}
+		_, cx, cy := m.RenderCanvas()
+		if cx != 45 || cy != 15 {
+			t.Fatalf("cursor after SelfDeclarePass = (%d,%d), want (45,15) [Q]", cx, cy)
+		}
+		// Pressing Left immediately (while selectedTileIdx is still rightmost sentinel) must step to P (42,15).
+		m.Update(keyCode(tea.KeyLeft))
+		_, cx, cy = m.RenderCanvas()
+		if cx != 42 || cy != 15 {
+			t.Fatalf("cursor after immediate Left post-SelfDeclarePass = (%d,%d), want (42,15) [P]", cx, cy)
+		}
+	})
+
+	t.Run("meld_declared_clears_last_discard_subbox", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			ev   rules.MeldDeclaredEvent
+		}{
+			{
+				name: "opponent_pong",
+				ev: rules.MeldDeclaredEvent{
+					Seat: rules.Seat3,
+					Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.Wan4, rules.Wan4, rules.Wan4}, FromSeat: rules.Seat4},
+				},
+			},
+			{
+				name: "self_chow",
+				ev: rules.MeldDeclaredEvent{
+					Seat: rules.Seat1,
+					Meld: rules.PublicMeld{Kind: rules.MeldChow, Tiles: []rules.Tile{rules.Wan5, rules.Wan4, rules.Wan6}, FromSeat: rules.Seat4},
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m, _, snap := newDealerModel(t)
+				snap.CurrentTurn = rules.Seat4
+				m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+					Table: m.tableSummary,
+					Hand:  snap,
+				}})
+
+				m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.DiscardedEvent{
+					Seat: rules.Seat4,
+					Tile: rules.Wan4,
+				}}})
+				if m.lastDiscard == nil {
+					t.Fatal("expected lastDiscard set after DiscardedEvent")
+				}
+				cBefore, _, _ := m.RenderCanvas()
+				rowBefore := cBefore.PlainRow(16, ScreenCols)
+				if !strings.Contains(rowBefore, "上家打") {
+					t.Fatalf("before meld row 16 = %q, want 上家打", rowBefore)
+				}
+
+				m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: tc.ev}})
+				if m.lastDiscard != nil {
+					t.Fatalf("after %s MeldDeclaredEvent lastDiscard = %+v, want nil", tc.name, m.lastDiscard)
+				}
+				cAfter, _, _ := m.RenderCanvas()
+				rowAfter := cAfter.PlainRow(16, ScreenCols)
+				if strings.Contains(rowAfter, "上家打") || strings.Contains(rowAfter, "打〔") {
+					t.Fatalf("after %s MeldDeclaredEvent row 16 still contains discard box: %q", tc.name, rowAfter)
+				}
+			})
+		}
+	})
+}

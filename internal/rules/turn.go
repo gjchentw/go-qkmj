@@ -652,7 +652,7 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 				e.concealed[res.Winner] = removeTiles(e.concealed[res.Winner], ct, 1)
 			}
 		}
-		meld := Meld{Kind: MeldChow, Tiles: slices.Clone(res.Chow.Tiles[:]), FromSeat: triggerSeat}
+		meld := Meld{Kind: MeldChow, Tiles: orderChowTiles(res.Chow.Tiles, tile), FromSeat: triggerSeat}
 		e.melds[res.Winner] = append(e.melds[res.Winner], meld)
 		e.anyMeldDeclared = true
 		e.afterSupplement = false
@@ -662,6 +662,21 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 	default:
 		return e.advanceAfterNoClaim(triggerSeat)
 	}
+}
+
+func orderChowTiles(chow [3]Tile, claimed Tile) []Tile {
+	var o0, o1 Tile
+	for _, ct := range chow {
+		if ct == claimed {
+			continue
+		}
+		if o0 == TileInvalid {
+			o0 = ct
+		} else {
+			o1 = ct
+		}
+	}
+	return []Tile{min(o0, o1), claimed, max(o0, o1)}
 }
 
 func prependEvent(first Event, rest []Event) []Event {

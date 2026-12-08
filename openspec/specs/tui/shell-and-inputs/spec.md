@@ -36,7 +36,7 @@
 - **THEN** 系統向玩家顯示不暴露原始技術錯誤細節的友善正體中文提示、清除覆蓋層與宣告提示列（不搶走使用中之 `ModeTalk` 焦點）、停止思考計時並將牌桌狀態重設為 `Open`
 
 ### Requirement: 完整純鍵盤打牌、95p3+ 擴充宣告與雙重游標指示
-系統 SHALL 支援純鍵盤操作與「反白高亮＋硬體游標」雙重指示：`ModePlay` 未宣告聽牌時按鍵摸切，已宣告聽牌後由系統自動摸打、鎖定手牌鍵並停游標於 `(15,45)`；`ModeAction` 主動作列 `0`–`5`（`col=59+3i`）對應無／吃／碰／槓／胡／聽、`6` 對應九么九和；局間一般胡牌兩段 `Enter`、流局單次 `Enter` 送 `ActionReady`，打完一將則於金額統計 `Enter` 後轉入四圈統計並於 `ModeContinue` 按 `Enter`/`Space` 送 `ActionReady`。
+系統 SHALL 支援純鍵盤操作與「反白高亮＋硬體游標」雙重指示：`ModePlay` 未宣告聽牌時按鍵摸切，每次進入出牌階段（含莊家開局第 17 張、摸牌後、吃碰後、放棄自摸宣告與出牌後）選牌焦點預設停於最右端新牌位 `(15,45)`，出牌期間背景快照刷新 MUST 保留玩家手動移動之游標；已宣告聽牌後由系統自動摸打並停游標於 `(15,45)`；`ModeAction` 支援 `0`–`5` 與 `6` 九么九和；局間一般胡牌兩段 `Enter`、流局單次 `Enter`、一將完成銜接四圈統計與 `ModeContinue`。
 
 #### Scenario: 代號大小寫出牌、多組吃法選擇與胡牌兩段 Enter 節奏
 - **WHEN** 玩家於出牌階段按 `Shift+C` 出牌，隨後在兩種吃法（`234`、`345`）時按 `3` 選吃，最後於一般胡牌畫面按 `Space` 再連按兩次 `Enter`
@@ -49,6 +49,10 @@
 #### Scenario: 打完一將時金額統計 Enter 銜接四圈統計而非立即送出 ActionReady
 - **WHEN** 北風北局閒家胡牌使會話收到 `HandSettledEvent` 與 `RoundCycleCompletedEvent`，玩家依序於胡牌畫面按 `Enter`、於金額統計按 `Enter`
 - **THEN** 第二次 `Enter` 尚不送出 `ActionReady`，而是清除輸入列提示並切至四圈統計畫面（`ModeTalk`，記憶模式 `ModeContinue`），待玩家按 `TAB` 再按 `Enter`/`Space` 方送出 `ActionReady`
+
+#### Scenario: 莊家開局未補花與新局進牌游標預設停於 Q，出牌中快照刷新保留手動選牌
+- **WHEN** 玩家坐 1 號位做莊開局拿到 17 張牌（未觸發開局補花）進入出牌階段直接按 `Enter`；另於下一手先按 `←` 移至 `P` 後收到一次背景快照刷新再按 `Enter`
+- **THEN** 開局游標預設位於最右端 `Q`（`(15,45)`）並直接打出第 17 張進牌；手動移至 `P` 後之背景快照不重置游標，按 `Enter` 打出 `P` 對應之手牌
 
 ### Requirement: 字素感知輸入列編輯、輸入歷史、功能鍵與全域按鍵
 在 `ModeTalk` 中，輸入列 SHALL 以字素／rune 為單位編輯並依顯示寬度限制長度（大廳 63 欄、打牌 43 欄），支援游標處插入中英文、`←`/`→` 移動、`Backspace`/`Ctrl-H`、`Ctrl-D`、`Ctrl-A`、`Ctrl-E`、`Ctrl-U` 與 `Enter` 送出（以 `/` 開頭或一般文字皆透過 `Lobby.ExecuteLine` 交由後端處理），MUST NOT 切斷多位元組 UTF-8 中文字。系統 SHALL 保存至少 50 筆輸入歷史（`↑`/`Ctrl-P` 往前、`↓`/`Ctrl-N` 往後），並支援個人偏好之 `F1`–`F4` 功能鍵快捷執行指令。任意狀態下皆 SHALL 支援 `Ctrl-L` 完整重繪與 `Ctrl-C` 乾淨呼叫 `Lobby.Disconnect` 後退出。

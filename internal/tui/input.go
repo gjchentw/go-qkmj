@@ -482,17 +482,18 @@ func (m *Model) handlePlayKey(key tea.Key) tea.Cmd {
 		return m.discardAtIndex(tiles, idx)
 	}
 
+	cur := m.selectedTileIdx
+	if cur < 0 || cur >= len(tiles) {
+		cur = len(tiles) - 1
+	}
+
 	switch {
 	case key.Code == tea.KeyLeft || key.Text == ",":
-		m.selectedTileIdx = (m.selectedTileIdx - 1 + len(tiles)) % len(tiles)
+		m.selectedTileIdx = (cur - 1 + len(tiles)) % len(tiles)
 	case key.Code == tea.KeyRight || key.Text == ".":
-		m.selectedTileIdx = (m.selectedTileIdx + 1) % len(tiles)
+		m.selectedTileIdx = (cur + 1) % len(tiles)
 	case key.Code == tea.KeyEnter || key.Code == tea.KeySpace:
-		idx := m.selectedTileIdx
-		if idx < 0 || idx >= len(tiles) {
-			idx = len(tiles) - 1
-		}
-		return m.discardAtIndex(tiles, idx)
+		return m.discardAtIndex(tiles, cur)
 	}
 	return nil
 }
@@ -539,7 +540,7 @@ func (m *Model) selectableSelfTiles() []rules.Tile {
 func (m *Model) discardAtIndex(tiles []rules.Tile, idx int) tea.Cmd {
 	tile := tiles[idx]
 	m.playSub = PlaySubWait
-	m.selectedTileIdx = max(0, len(tiles)-2)
+	m.resetTileSelectionToRightmost()
 	return m.submitActionCmd(rules.PlayerAction{
 		Seat: m.viewerSeat,
 		Kind: rules.ActionDiscard,
@@ -630,6 +631,7 @@ func (m *Model) executeSelfDeclareChoice(choice int) tea.Cmd {
 			m.playSub = PlaySubWait
 		} else {
 			m.playSub = PlaySubWaitThrow
+			m.resetTileSelectionToRightmost()
 		}
 		return m.submitActionCmd(rules.PlayerAction{
 			Seat:        m.viewerSeat,

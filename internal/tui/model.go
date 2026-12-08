@@ -101,6 +101,8 @@ type Model struct {
 
 var _ tea.Model = (*Model)(nil)
 
+const rightmostTileSlot = 99
+
 // NewModel validates client and options and constructs a fresh Bubble Tea v2 Model starting at login.
 func NewModel(client LobbyClient, opts ...Option) (*Model, error) {
 	if client == nil {
@@ -112,26 +114,27 @@ func NewModel(client LobbyClient, opts ...Option) (*Model, error) {
 	}
 
 	m := &Model{
-		client:        client,
-		version:       cfg.version,
-		colorLevel:    cfg.colorLevel,
-		colorOverride: cfg.colorOverride,
-		noColor:       cfg.noColor,
-		glyphMode:     cfg.glyphMode,
-		glyphOverride: cfg.glyphOverride,
-		palette:       NewPalette(cfg.colorLevel, lobby.TileColorPrefs{}),
-		termWidth:     cfg.termWidth,
-		termHeight:    cfg.termHeight,
-		clock:         cfg.clock,
-		logger:        cfg.logger,
-		opTimeout:     cfg.opTimeout,
-		phase:         PhaseWaitName,
-		inputMode:     InputModePrompt,
-		savedGameMode: InputModePlay,
-		playSub:       PlaySubWait,
-		overlay:       OverlayNone,
-		talkEditor:    NewLineEditor(DefaultMaxHistory),
-		promptEditor:  NewLineEditor(10),
+		client:          client,
+		version:         cfg.version,
+		colorLevel:      cfg.colorLevel,
+		colorOverride:   cfg.colorOverride,
+		noColor:         cfg.noColor,
+		glyphMode:       cfg.glyphMode,
+		glyphOverride:   cfg.glyphOverride,
+		palette:         NewPalette(cfg.colorLevel, lobby.TileColorPrefs{}),
+		termWidth:       cfg.termWidth,
+		termHeight:      cfg.termHeight,
+		clock:           cfg.clock,
+		logger:          cfg.logger,
+		opTimeout:       cfg.opTimeout,
+		phase:           PhaseWaitName,
+		inputMode:       InputModePrompt,
+		savedGameMode:   InputModePlay,
+		playSub:         PlaySubWait,
+		selectedTileIdx: rightmostTileSlot,
+		overlay:         OverlayNone,
+		talkEditor:      NewLineEditor(DefaultMaxHistory),
+		promptEditor:    NewLineEditor(10),
 		prefs: lobby.UserPreferences{
 			Beep: lobby.BeepPrefs{Turn: true, Chat: true, Invite: true, Prompt: true},
 			FunctionKeys: map[string]string{
@@ -578,6 +581,7 @@ func (m *Model) attachTable(e lobby.TableAttachedEvent) tea.Cmd {
 	m.overlay = OverlayNone
 	m.waitEnterPrompt = ""
 	m.clearActionPrompts()
+	m.resetTileSelectionToRightmost()
 
 	if e.Summary.State == table.StatePlaying || len(e.Summary.Seats) == table.MaxSeats {
 		m.enterPlayingScreen()
@@ -665,35 +669,47 @@ func (m *Model) handleTableSnapshotMsg(msg tableSnapshotMsg) tea.Cmd {
 	return nil
 }
 
-func (m *Model) syncFromSnapshot(snap *rules.HandSnapshot) {
-	if snap.CurrentTurn.Valid() && snap.CurrentTurn != m.turnSeat {
-		m.turnSeat = snap.CurrentTurn
-		m.turnStartedAt = m.clock()
-	}
+func (m *Model) resetTileSelectionToRightmost() {
+	m.selectedTileIdx = rightmostTileSlot
+}
+
+func (m *Model) syncSelectedTileIdx(snap *rules.HandSnapshot, wasWaitThrow bool) {
 	hand, _, hasExtra := splitSelfHand(snap.Private.Concealed, snap.Private.LastDrawn)
 	total := len(hand)
 	if hasExtra {
 		total++
 	}
-	if total > 0 && (m.selectedTileIdx < 0 || m.selectedTileIdx >= total) {
+	if total == 0 {
+		return
+	}
+	if (!wasWaitThrow && m.playSub == PlaySubWaitThrow) || m.selectedTileIdx < 0 || m.selectedTileIdx >= total {
 		m.selectedTileIdx = total - 1
 	}
+}
+
+func (m *Model) syncFromSnapshot(snap *rules.HandSnapshot) {
+	if snap.CurrentTurn.Valid() && snap.CurrentTurn != m.turnSeat {
+		m.turnSeat = snap.CurrentTurn
+		m.turnStartedAt = m.clock()
+	}
+	wasWaitThrow := m.playSub == PlaySubWaitThrow
 	m.selfRiichi = snap.Riichi[m.viewerSeat]
 	if m.overlay == OverlayNone {
 		m.syncPromptsFromSnapshot(snap)
 	}
 	if m.selfRiichi {
 		m.playSub = PlaySubWait
-		return
+	} else {
+		switch {
+		case snap.Private.WaitingDraw:
+			m.playSub = PlaySubWaitDraw
+		case snap.CurrentTurn == m.viewerSeat && snap.TurnPhase == rules.PhaseWaitDiscard:
+			m.playSub = PlaySubWaitThrow
+		case snap.TurnPhase != rules.PhaseWaitSelfDeclare:
+			m.playSub = PlaySubWait
+		}
 	}
-	switch {
-	case snap.Private.WaitingDraw:
-		m.playSub = PlaySubWaitDraw
-	case snap.CurrentTurn == m.viewerSeat && snap.TurnPhase == rules.PhaseWaitDiscard:
-		m.playSub = PlaySubWaitThrow
-	case snap.TurnPhase != rules.PhaseWaitSelfDeclare:
-		m.playSub = PlaySubWait
-	}
+	m.syncSelectedTileIdx(snap, wasWaitThrow)
 }
 
 func (m *Model) isSelfRiichi() bool {
@@ -829,6 +845,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
 		m.playSub = PlaySubWait
+		m.resetTileSelectionToRightmost()
 		if m.inputMode != InputModeTalk && m.inputMode != InputModePrompt {
 			m.inputMode = InputModePlay
 		}
@@ -871,13 +888,14 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 		m.lastDiscard = &LastDiscardDisplay{Seat: e.Seat, Tile: e.Tile}
 		if e.Seat == m.viewerSeat {
 			m.playSub = PlaySubWait
-			m.selectedTileIdx = 99
+			m.resetTileSelectionToRightmost()
 		}
 	case rules.MeldDeclaredEvent:
+		m.lastDiscard = nil
 		m.clearActionPrompts()
 		if e.Seat == m.viewerSeat && !e.Meld.Kind.IsKong() {
 			m.playSub = PlaySubWaitThrow
-			m.selectedTileIdx = 99
+			m.resetTileSelectionToRightmost()
 			m.setGameModeWithoutStealingTalk(InputModePlay)
 		}
 	case rules.RiichiDeclaredEvent:
@@ -904,7 +922,7 @@ func (m *Model) handleTileDrawn(e rules.TileDrawnEvent) {
 		return
 	}
 	m.playSub = PlaySubWaitThrow
-	m.selectedTileIdx = 99 // clamped to rightmost new-tile slot on snapshot sync
+	m.resetTileSelectionToRightmost() // clamped to rightmost new-tile slot on snapshot sync
 }
 
 func (m *Model) handleRiichiDeclared(e rules.RiichiDeclaredEvent) {

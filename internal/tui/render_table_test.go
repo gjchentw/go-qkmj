@@ -1016,3 +1016,183 @@ func TestRenderTableCanvas_FourRoundCycleStatsScreen(t *testing.T) {
 		t.Fatalf("ColorLevelNone rendered ANSI foreground/background color codes")
 	}
 }
+
+func TestRenderTableCanvas_FourSeatChowCenterAndWinRevealSlot(t *testing.T) {
+	t.Parallel()
+
+	t.Run("four_seat_chow_claimed_tile_centered", func(t *testing.T) {
+		t.Parallel()
+		state := sampleTableRenderState()
+		chow := rules.PublicMeld{
+			Kind:     rules.MeldChow,
+			Tiles:    []rules.Tile{rules.Suo5, rules.Suo4, rules.Suo6}, // claimed Suo4 in center
+			FromSeat: rules.Seat1,
+		}
+		self := state.ViewerSeat
+		right := self.Next()
+		top := self.Opposite()
+		left := self.Prev()
+
+		for _, s := range []rules.Seat{self, right, top, left} {
+			sv := state.Snapshot.Seats[s]
+			sv.Melds = []rules.PublicMeld{chow}
+			sv.ConcealedCount = 13
+			state.Snapshot.Seats[s] = sv
+		}
+		state.Snapshot.Private.Concealed = state.Snapshot.Private.Concealed[:13]
+		state.Snapshot.Private.LastDrawn = rules.TileInvalid
+
+		canvas, _, _ := RenderTableCanvas(state)
+
+		// Self: cols 10, 12, 14 -> 五 四 六
+		if canvas.CellAt(16, 10).Rune != '五' || canvas.CellAt(16, 12).Rune != '四' || canvas.CellAt(16, 14).Rune != '六' {
+			t.Fatalf("self chow top runes = (%q,%q,%q), want (五,四,六)",
+				canvas.CellAt(16, 10).Rune, canvas.CellAt(16, 12).Rune, canvas.CellAt(16, 14).Rune)
+		}
+		// Right: rows 17, 16, 15 col 52 -> bottom 五索, mid 四索, top 六索
+		if canvas.CellAt(17, 52).Rune != '五' || canvas.CellAt(16, 52).Rune != '四' || canvas.CellAt(15, 52).Rune != '六' {
+			t.Fatalf("right chow runes (rows 17,16,15) = (%q,%q,%q), want (五,四,六)",
+				canvas.CellAt(17, 52).Rune, canvas.CellAt(16, 52).Rune, canvas.CellAt(15, 52).Rune)
+		}
+		// Top: cols 46, 44, 42 -> right 五索, mid 四索, left 六索
+		if canvas.CellAt(0, 46).Rune != '五' || canvas.CellAt(0, 44).Rune != '四' || canvas.CellAt(0, 42).Rune != '六' {
+			t.Fatalf("top chow runes (cols 46,44,42) = (%q,%q,%q), want (五,四,六)",
+				canvas.CellAt(0, 46).Rune, canvas.CellAt(0, 44).Rune, canvas.CellAt(0, 42).Rune)
+		}
+		// Left: rows 0, 1, 2 col 2 -> top 五索, mid 四索, bottom 六索
+		if canvas.CellAt(0, 2).Rune != '五' || canvas.CellAt(1, 2).Rune != '四' || canvas.CellAt(2, 2).Rune != '六' {
+			t.Fatalf("left chow runes (rows 0,1,2) = (%q,%q,%q), want (五,四,六)",
+				canvas.CellAt(0, 2).Rune, canvas.CellAt(1, 2).Rune, canvas.CellAt(2, 2).Rune)
+		}
+	})
+
+	hand16 := []rules.Tile{
+		rules.Wan2, rules.Wan3, rules.Wan4,
+		rules.Wan5, rules.Wan6, rules.Wan7,
+		rules.Suo1, rules.Suo2, rules.Suo3,
+		rules.Suo4, rules.Suo5, rules.Suo6,
+		rules.Tong5, rules.Tong6,
+		rules.EastWind, rules.EastWind,
+	}
+
+	t.Run("top_discard_win_shows_win_tile_at_new_slot", func(t *testing.T) {
+		t.Parallel()
+		state := sampleTableRenderState()
+		top := state.ViewerSeat.Opposite()
+		state.Overlay = OverlayWin
+		state.Snapshot.Revealed = map[rules.Seat]rules.SeatReveal{
+			top: {Concealed: hand16},
+		}
+		state.Settled = &rules.HandSettledEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:  top,
+				Payer:   state.ViewerSeat,
+				WinKind: rules.WinDiscard,
+				WinTile: rules.Wan7,
+			},
+		}
+
+		canvas, _, _ := RenderTableCanvas(state)
+		if canvas.CellAt(0, 11).Rune != '七' || canvas.CellAt(1, 11).Rune != '萬' {
+			t.Fatalf("top discard-win new slot (0..1,11) = (%q,%q), want (七,萬)",
+				canvas.CellAt(0, 11).Rune, canvas.CellAt(1, 11).Rune)
+		}
+	})
+
+	t.Run("right_self_draw_win_shows_exact_win_tile_not_max_tile", func(t *testing.T) {
+		t.Parallel()
+		state := sampleTableRenderState()
+		right := state.ViewerSeat.Next()
+		state.Overlay = OverlayWin
+		hand17 := append(append([]rules.Tile(nil), hand16...), rules.Wan1) // Wan1 is lowest, EastWind is highest
+		state.Snapshot.Revealed = map[rules.Seat]rules.SeatReveal{
+			right: {Concealed: hand17},
+		}
+		state.Settled = &rules.HandSettledEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:  right,
+				WinKind: rules.WinSelfDraw,
+				WinTile: rules.Wan1,
+			},
+		}
+
+		canvas, _, _ := RenderTableCanvas(state)
+		if canvas.CellAt(0, 52).Rune != '一' || canvas.CellAt(0, 54).Rune != '萬' {
+			t.Fatalf("right self-draw new slot (0,52..54) = (%q,%q), want (一,萬)",
+				canvas.CellAt(0, 52).Rune, canvas.CellAt(0, 54).Rune)
+		}
+	})
+
+	t.Run("left_discard_win_shows_win_tile_at_new_slot", func(t *testing.T) {
+		t.Parallel()
+		state := sampleTableRenderState()
+		left := state.ViewerSeat.Prev()
+		state.Overlay = OverlayWin
+		state.Snapshot.Revealed = map[rules.Seat]rules.SeatReveal{
+			left: {Concealed: hand16},
+		}
+		state.Settled = &rules.HandSettledEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:  left,
+				Payer:   state.ViewerSeat,
+				WinKind: rules.WinDiscard,
+				WinTile: rules.RedDragon,
+			},
+		}
+
+		canvas, _, _ := RenderTableCanvas(state)
+		if canvas.CellAt(17, 2).Rune != '紅' || canvas.CellAt(17, 4).Rune != '中' {
+			t.Fatalf("left discard-win new slot (17,2..4) = (%q,%q), want (紅,中)",
+				canvas.CellAt(17, 2).Rune, canvas.CellAt(17, 4).Rune)
+		}
+	})
+
+	t.Run("self_discard_win_shows_win_tile_at_new_slot", func(t *testing.T) {
+		t.Parallel()
+		state := sampleTableRenderState()
+		state.Overlay = OverlayWin
+		state.Snapshot.Private.Concealed = hand16
+		state.Snapshot.Private.LastDrawn = rules.TileInvalid
+		state.Settled = &rules.HandSettledEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:  state.ViewerSeat,
+				Payer:   state.ViewerSeat.Next(),
+				WinKind: rules.WinDiscard,
+				WinTile: rules.Suo3,
+			},
+		}
+
+		canvas, _, _ := RenderTableCanvas(state)
+		if canvas.CellAt(16, 45).Rune != '三' || canvas.CellAt(17, 45).Rune != '索' {
+			t.Fatalf("self discard-win new slot (16..17,45) = (%q,%q), want (三,索)",
+				canvas.CellAt(16, 45).Rune, canvas.CellAt(17, 45).Rune)
+		}
+	})
+
+	t.Run("flower_win_does_not_inject_flower_into_new_slot", func(t *testing.T) {
+		t.Parallel()
+		state := sampleTableRenderState()
+		top := state.ViewerSeat.Opposite()
+		state.Overlay = OverlayWin
+		state.Snapshot.Revealed = map[rules.Seat]rules.SeatReveal{
+			top: {Concealed: hand16},
+		}
+		state.Settled = &rules.HandSettledEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:  top,
+				WinKind: rules.WinEightImmortals,
+				WinTile: rules.FlowerBamboo,
+			},
+		}
+
+		canvas, _, _ := RenderTableCanvas(state)
+		if canvas.CellAt(0, 11).Rune != ' ' {
+			t.Fatalf("flower win must not put flower in new-tile slot (0,11), got %q", canvas.CellAt(0, 11).Rune)
+		}
+	})
+}

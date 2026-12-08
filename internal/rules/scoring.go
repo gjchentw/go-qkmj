@@ -153,6 +153,7 @@ type ScoreContext struct {
 type ScoreResult struct {
 	Winner         Seat
 	WinKind        WinKind
+	WinTile        Tile
 	Payer          Seat
 	Fans           []Fan
 	TotalFan       int
@@ -796,6 +797,7 @@ func buildScoreResult(ctx ScoreContext, fans []Fan, decomp *Decomposition) Score
 	return ScoreResult{
 		Winner:         ctx.Winner,
 		WinKind:        ctx.WinKind,
+		WinTile:        ctx.WinTile,
 		Payer:          payer,
 		Fans:           fans,
 		TotalFan:       totalFan,

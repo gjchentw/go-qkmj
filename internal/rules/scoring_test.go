@@ -476,3 +476,78 @@ func TestScore_RiichiAndTianTing(t *testing.T) {
 		}
 	})
 }
+
+func TestScore_PopulatesWinTile(t *testing.T) {
+	t.Parallel()
+
+	baseConcealed := []rules.Tile{
+		rules.Wan1, rules.Wan2, rules.Wan3,
+		rules.Wan4, rules.Wan5, rules.Wan6,
+		rules.Suo1, rules.Suo2, rules.Suo3,
+		rules.Suo4, rules.Suo5, rules.Suo6,
+		rules.Tong5, rules.Tong6,
+		rules.EastWind, rules.EastWind,
+	}
+
+	cases := []struct {
+		name      string
+		winKind   rules.WinKind
+		winTile   rules.Tile
+		payer     rules.Seat
+		concealed []rules.Tile
+		flowers   []rules.Tile
+	}{
+		{
+			name:      "discard_win",
+			winKind:   rules.WinDiscard,
+			winTile:   rules.Tong7,
+			payer:     rules.Seat3,
+			concealed: baseConcealed,
+		},
+		{
+			name:      "self_draw_win",
+			winKind:   rules.WinSelfDraw,
+			winTile:   rules.Tong4,
+			concealed: baseConcealed,
+		},
+		{
+			name:      "rob_kong_win",
+			winKind:   rules.WinRobKong,
+			winTile:   rules.Tong7,
+			payer:     rules.Seat4,
+			concealed: baseConcealed,
+		},
+		{
+			name:    "flower_win_preserves_flower_tile",
+			winKind: rules.WinEightImmortals,
+			winTile: rules.FlowerBamboo,
+			flowers: []rules.Tile{
+				rules.FlowerSpring, rules.FlowerSummer, rules.FlowerAutumn, rules.FlowerWinter,
+				rules.FlowerPlum, rules.FlowerOrchid, rules.FlowerChrysanthemum, rules.FlowerBamboo,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, err := rules.Score(rules.ScoreContext{
+				Concealed: tc.concealed,
+				Flowers:   tc.flowers,
+				WinTile:   tc.winTile,
+				WinKind:   tc.winKind,
+				Winner:    rules.Seat2,
+				Payer:     tc.payer,
+				Dealer:    rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindSouth,
+			})
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			if res.WinTile != tc.winTile {
+				t.Fatalf("res.WinTile = %v, want %v", res.WinTile, tc.winTile)
+			}
+		})
+	}
+}

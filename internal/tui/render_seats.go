@@ -106,6 +106,20 @@ func renderSeatFlowers(c *Canvas, flowers []rules.Tile, baseRow, baseCol, dRow, 
 	}
 }
 
+func winnerRevealTile(state TableRenderState, seat rules.Seat) rules.Tile {
+	if state.Settled == nil || state.Settled.Reason != rules.HandEndWin || state.Settled.Score == nil {
+		return rules.TileInvalid
+	}
+	if state.Settled.Score.Winner != seat {
+		return rules.TileInvalid
+	}
+	t := state.Settled.Score.WinTile
+	if !t.Valid() || t.IsFlower() {
+		return rules.TileInvalid
+	}
+	return t
+}
+
 func renderSelfSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs GlyphSet) (cursorX, cursorY int) {
 	snap := state.Snapshot
 	pub := snap.Seats[seat]
@@ -117,7 +131,16 @@ func renderSelfSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 		renderSelfMeld(c, k, m, gs, state.Palette)
 	}
 
-	hand, extra, hasExtra := splitSelfHand(snap.Private.Concealed, snap.Private.LastDrawn)
+	winTile := winnerRevealTile(state, seat)
+	lastDrawn := snap.Private.LastDrawn
+	if winTile.Valid() {
+		lastDrawn = winTile
+	}
+	hand, extra, hasExtra := splitSelfHand(snap.Private.Concealed, lastDrawn)
+	if winTile.Valid() && !hasExtra {
+		extra = winTile
+		hasExtra = true
+	}
 	if len(hand) > 16 {
 		hand = hand[:16]
 	}
@@ -239,9 +262,19 @@ func renderSelfMeld(c *Canvas, k int, m rules.PublicMeld, gs GlyphSet, pal Palet
 	}
 }
 
-func opponentHandCounts(snap *rules.HandSnapshot, seat rules.Seat) (revealed []rules.Tile, mainCount int, hasNew bool) {
+func opponentHandCounts(snap *rules.HandSnapshot, seat rules.Seat, winTile rules.Tile) (revealed []rules.Tile, mainCount int, hasNew bool) {
 	if rev, ok := snap.Revealed[seat]; ok {
 		tiles := slices.Clone(rev.Concealed)
+		if winTile.Valid() {
+			if len(tiles)%3 == 2 {
+				if idx := slices.Index(tiles, winTile); idx >= 0 {
+					tiles = slices.Delete(tiles, idx, idx+1)
+				}
+			}
+			slices.Sort(tiles)
+			tiles = append(tiles, winTile)
+			return tiles, len(tiles) - 1, true
+		}
 		slices.Sort(tiles)
 		if len(tiles)%3 == 2 {
 			return tiles, len(tiles) - 1, true
@@ -267,7 +300,7 @@ func renderTopSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs GlyphS
 		renderTopMeld(c, k, m, revealed, gs, state.Palette)
 	}
 
-	tiles, n, hasNew := opponentHandCounts(snap, seat)
+	tiles, n, hasNew := opponentHandCounts(snap, seat, winnerRevealTile(state, seat))
 	if n > 16 {
 		n = 16
 	}
@@ -333,7 +366,7 @@ func renderRightSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyp
 		renderRightMeld(c, k, m, revealed, gs, state.Palette)
 	}
 
-	tiles, n, hasNew := opponentHandCounts(snap, seat)
+	tiles, n, hasNew := opponentHandCounts(snap, seat, winnerRevealTile(state, seat))
 	if n > 16 {
 		n = 16
 	}
@@ -398,7 +431,7 @@ func renderLeftSeat(c *Canvas, state TableRenderState, seat rules.Seat, gs Glyph
 		renderLeftMeld(c, k, m, revealed, gs, state.Palette)
 	}
 
-	tiles, n, hasNew := opponentHandCounts(snap, seat)
+	tiles, n, hasNew := opponentHandCounts(snap, seat, winnerRevealTile(state, seat))
 	if n > 16 {
 		n = 16
 	}

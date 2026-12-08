@@ -1173,3 +1173,99 @@ func findHandEndedEvent(t *testing.T, events []rules.Event) rules.HandEndedEvent
 	t.Fatalf("HandEndedEvent not found in %+v", events)
 	return rules.HandEndedEvent{}
 }
+
+func TestTurnEngine_ClaimChow_PlacesClaimedTileInCenter(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		discard   rules.Tile
+		seat2Hand string
+		chow      rules.ChowOption
+		wantTiles []rules.Tile
+	}{
+		{
+			name:      "eat_low_tile",
+			discard:   rules.Suo4,
+			seat2Hand: "一萬 二萬 三萬 五索 六索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風 紅中 白板",
+			chow:      rules.ChowOption{Tiles: [3]rules.Tile{rules.Suo4, rules.Suo5, rules.Suo6}},
+			wantTiles: []rules.Tile{rules.Suo5, rules.Suo4, rules.Suo6},
+		},
+		{
+			name:      "eat_middle_tile",
+			discard:   rules.Suo5,
+			seat2Hand: "一萬 二萬 三萬 四索 六索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風 紅中 白板",
+			chow:      rules.ChowOption{Tiles: [3]rules.Tile{rules.Suo4, rules.Suo5, rules.Suo6}},
+			wantTiles: []rules.Tile{rules.Suo4, rules.Suo5, rules.Suo6},
+		},
+		{
+			name:      "eat_high_tile",
+			discard:   rules.Suo6,
+			seat2Hand: "一萬 二萬 三萬 四索 五索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風 紅中 白板",
+			chow:      rules.ChowOption{Tiles: [3]rules.Tile{rules.Suo4, rules.Suo5, rules.Suo6}},
+			wantTiles: []rules.Tile{rules.Suo4, rules.Suo6, rules.Suo5},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hands := defaultTurnHands(t)
+			hands[rules.Seat1] = append(mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風"), tc.discard)
+			hands[rules.Seat2] = mustTiles(t, tc.seat2Hand)
+			hands[rules.Seat3] = mustTiles(t, "七萬 八萬 九萬 七萬 八萬 九萬 一索 二索 三索 七筒 八筒 九筒 西風 北風 青發 青發")
+			hands[rules.Seat4] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七索 八索 九索 一筒 五筒 八筒 東風 南風 白板 白板")
+			wall := makePreparedWall(t, hands, nil, []rules.Tile{rules.GreenDragon})
+
+			eng, err := rules.NewTurnEngine(rules.TurnConfig{
+				Wall:      wall,
+				RoundWind: rules.WindEast,
+				SeatWinds: defaultSeatWinds(),
+				Dealer:    rules.Seat1,
+				Hands:     hands,
+			})
+			if err != nil {
+				t.Fatalf("NewTurnEngine: %v", err)
+			}
+			eng.Start()
+
+			if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: tc.discard}, 0); err != nil {
+				t.Fatalf("Seat1 discard %v: %v", tc.discard, err)
+			}
+			events, err := eng.Apply(rules.PlayerAction{
+				Seat:  rules.Seat2,
+				Kind:  rules.ActionClaim,
+				Claim: rules.ClaimChow,
+				Chow:  tc.chow,
+			}, 0)
+			if err != nil {
+				t.Fatalf("Seat2 ClaimChow: %v", err)
+			}
+
+			var declared *rules.MeldDeclaredEvent
+			for _, ev := range events {
+				if md, ok := ev.(rules.MeldDeclaredEvent); ok {
+					declared = &md
+					break
+				}
+			}
+			if declared == nil {
+				t.Fatalf("expected MeldDeclaredEvent in %+v", events)
+			}
+			if !slices.Equal(declared.Meld.Tiles, tc.wantTiles) {
+				t.Fatalf("declared.Meld.Tiles = %v, want %v", declared.Meld.Tiles, tc.wantTiles)
+			}
+
+			melds := eng.Melds(rules.Seat2)
+			if len(melds) != 1 || !slices.Equal(melds[0].Tiles, tc.wantTiles) {
+				t.Fatalf("eng.Melds(Seat2) = %+v, want Tiles=%v", melds, tc.wantTiles)
+			}
+			if melds[0].BaseTile() != rules.Suo4 {
+				t.Fatalf("BaseTile() = %v, want Suo4", melds[0].BaseTile())
+			}
+			if err := melds[0].Validate(); err != nil {
+				t.Fatalf("Validate() unexpected err: %v", err)
+			}
+		})
+	}
+}

@@ -129,3 +129,10 @@ stateDiagram-v2
 #### Scenario: 對家宣告碰即時早裁並取消下家選吃
 - **WHEN** 1 號出牌，2 號可吃（兩種吃法）已先送出吃進入 `WaitChowChoice`，3 號可碰（全桌無人可胡或槓）隨後送出碰
 - **THEN** 系統立即仲裁 3 號碰成立並結束視窗，不再等待 2 號選擇吃法
+
+### Requirement: 吃牌副露吃進牌置中排列
+當吃牌（`ClaimChow`）仲裁成立建立 `MeldChow` 時，系統 SHALL 將三張牌依 `[較小自家手牌, 吃進之牌, 較大自家手牌]` 順序存入 `Meld.Tiles`（吃最小張為 `[X+1, X, X+2]`、吃中間張為 `[X-1, X, X+1]`、吃最大張為 `[X-2, X, X-1]`），並原樣呈現於 `MeldDeclaredEvent` 與 `HandSnapshot`；`Meld.BaseTile()`、`Meld.Validate()` 與拆牌計台 MUST 維持不變。
+
+#### Scenario: 吃最小張、中間張與最大張皆將吃進之牌置於索引 1
+- **WHEN** 玩家分別以（A）五索、六索吃上家四索，（B）四索、六索吃上家五索，（C）四索、五索吃上家六索
+- **THEN** 成立之 `MeldChow.Tiles` 依序為（A）`[五索, 四索, 六索]`、（B）`[四索, 五索, 六索]`、（C）`[四索, 六索, 五索]`，三者之 `BaseTile()` 皆為四索且皆通過 `Validate()`
