@@ -58,15 +58,14 @@ func TestEvents_AudienceAndTargetSeat(t *testing.T) {
 		{name: "DrawPromptEvent", ev: rules.DrawPromptEvent{Seat: rules.Seat1}, wantSeat: rules.Seat1},
 		{name: "TileDrawnEvent", ev: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.Tong7}, wantSeat: rules.Seat2},
 		{name: "SelfDeclarePromptEvent", ev: rules.SelfDeclarePromptEvent{
-			Seat:               rules.Seat3,
-			CanSelfWin:         true,
-			CanNineTerminals:   true,
-			CanRiichi:          true,
-			RiichiDiscardTiles: []rules.Tile{rules.Wan1},
+			Seat:             rules.Seat3,
+			CanSelfWin:       true,
+			CanNineTerminals: true,
 		}, wantSeat: rules.Seat3},
 		{name: "ClaimPromptEvent", ev: rules.ClaimPromptEvent{Seat: rules.Seat4, WindowKind: rules.ClaimWindowDiscard, Options: []rules.ClaimKind{rules.ClaimPong}}, wantSeat: rules.Seat4},
 		{name: "ChowChoicePromptEvent", ev: rules.ChowChoicePromptEvent{Seat: rules.Seat2}, wantSeat: rules.Seat2},
 		{name: "PassedWinChangedEvent", ev: rules.PassedWinChangedEvent{Seat: rules.Seat3, Passed: true}, wantSeat: rules.Seat3},
+		{name: "RiichiRejectedEvent", ev: rules.RiichiRejectedEvent{Seat: rules.Seat2}, wantSeat: rules.Seat2},
 		{name: "HandDealtEvent", ev: rules.HandDealtEvent{Seat: rules.Seat1, Tiles: []rules.Tile{rules.Wan1}}, wantSeat: rules.Seat1},
 	}
 

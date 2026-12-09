@@ -104,34 +104,23 @@ func canWinCounts(counts *[NonFlowerMax + 1]int, needGroups int) bool {
 	return false
 }
 
+// IsTenpai reports whether a waiting-size (16-tile equivalent) concealed hand plus melds
+// can form a winning hand with at least one valid tile (not already held in 4 copies).
+func IsTenpai(concealed []Tile, melds []Meld) bool {
+	counts, total, ok := countHandAndMelds(concealed, melds, WaitingHandSize)
+	if !ok {
+		return false
+	}
+	return hasAnyWinningTile(&counts, &total, 5-len(melds))
+}
+
 // FindRiichiDiscardTiles returns the sorted, deduplicated non-flower tiles in concealed whose
 // discard leaves a tenpai hand waiting on at least one valid tile (matching QKMJ 0.95 behavior
 // where open melds may still declare ready, while scoring only awards FanRiichi when concealed).
 func FindRiichiDiscardTiles(concealed []Tile, melds []Meld) []Tile {
-	if len(melds) > 5 || len(concealed)+len(melds)*MeldEquivalentSize != DrawnHandSize {
+	counts, total, ok := countHandAndMelds(concealed, melds, DrawnHandSize)
+	if !ok {
 		return nil
-	}
-	var counts, total [NonFlowerMax + 1]int
-	for _, m := range melds {
-		if m.Validate() != nil {
-			return nil
-		}
-		for _, t := range m.Tiles {
-			total[t]++
-			if total[t] > 4 {
-				return nil
-			}
-		}
-	}
-	for _, t := range concealed {
-		if !t.Valid() || t.IsFlower() {
-			return nil
-		}
-		counts[t]++
-		total[t]++
-		if total[t] > 4 {
-			return nil
-		}
 	}
 
 	needGroups := 5 - len(melds)
@@ -149,6 +138,34 @@ func FindRiichiDiscardTiles(concealed []Tile, melds []Meld) []Tile {
 		total[discard]++
 	}
 	return out
+}
+
+func countHandAndMelds(concealed []Tile, melds []Meld, wantSize int) (counts, total [NonFlowerMax + 1]int, ok bool) {
+	if len(melds) > 5 || len(concealed)+len(melds)*MeldEquivalentSize != wantSize {
+		return counts, total, false
+	}
+	for _, m := range melds {
+		if m.Validate() != nil {
+			return counts, total, false
+		}
+		for _, t := range m.Tiles {
+			total[t]++
+			if total[t] > 4 {
+				return counts, total, false
+			}
+		}
+	}
+	for _, t := range concealed {
+		if !t.Valid() || t.IsFlower() {
+			return counts, total, false
+		}
+		counts[t]++
+		total[t]++
+		if total[t] > 4 {
+			return counts, total, false
+		}
+	}
+	return counts, total, true
 }
 
 func hasAnyWinningTile(counts, total *[NonFlowerMax + 1]int, needGroups int) bool {

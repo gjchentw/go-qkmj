@@ -140,21 +140,21 @@ func TestTable_RiichiSystemAutoPlay_FlowerSupplementSelfWinPassAndManualGuard(t 
 	defer tbl.Close()
 	sessions := seatFourPlayers(t, tbl, hostSess)
 
-	// Seat1 declares Riichi discarding EastWind.
-	waitForRulesEvent(t, sessions[rules.Seat1].Events(), func(sp rules.SelfDeclarePromptEvent) bool {
-		return sp.Seat == rules.Seat1 && sp.CanRiichi
+	// Seat1 declares Riichi discarding EastWind directly in WaitDiscard.
+	waitForRulesEvent(t, sessions[rules.Seat1].Events(), func(hs rules.HandStartedEvent) bool {
+		return hs.Dealer == rules.Seat1
 	})
 	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
-		Seat:        rules.Seat1,
-		Kind:        rules.ActionSelfDeclare,
-		SelfDeclare: rules.SelfDeclareRiichi,
-		Tile:        rules.EastWind,
+		Seat:          rules.Seat1,
+		Kind:          rules.ActionDiscard,
+		Tile:          rules.EastWind,
+		DeclareRiichi: true,
 	}); err != nil {
 		t.Fatalf("Seat1 Riichi: %v", err)
 	}
-	// Drain Seat1 events up through its own discard so we can verify no DrawPromptEvent arrives later.
-	waitForRulesEvent(t, sessions[rules.Seat1].Events(), func(de rules.DiscardedEvent) bool {
-		return de.Seat == rules.Seat1 && de.Tile == rules.EastWind
+	// Drain Seat1 events up through RiichiDeclaredEvent so we can verify no DrawPromptEvent arrives later.
+	waitForRulesEvent(t, sessions[rules.Seat1].Events(), func(re rules.RiichiDeclaredEvent) bool {
+		return re.Seat == rules.Seat1
 	})
 
 	// Round 1: Seat2, Seat3, Seat4 draw and discard their drawn tiles.
@@ -295,14 +295,14 @@ func TestTable_RiichiAutoPlay_NonBlockingDelayAllowsChatAndCleanClose(t *testing
 	}
 	sessions := seatFourPlayers(t, tbl, hostSess)
 
-	waitForRulesEvent(t, sessions[rules.Seat1].Events(), func(sp rules.SelfDeclarePromptEvent) bool {
-		return sp.Seat == rules.Seat1 && sp.CanRiichi
+	waitForRulesEvent(t, sessions[rules.Seat1].Events(), func(hs rules.HandStartedEvent) bool {
+		return hs.Dealer == rules.Seat1
 	})
 	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
-		Seat:        rules.Seat1,
-		Kind:        rules.ActionSelfDeclare,
-		SelfDeclare: rules.SelfDeclareRiichi,
-		Tile:        rules.EastWind,
+		Seat:          rules.Seat1,
+		Kind:          rules.ActionDiscard,
+		Tile:          rules.EastWind,
+		DeclareRiichi: true,
 	}); err != nil {
 		t.Fatalf("Seat1 Riichi: %v", err)
 	}
@@ -449,10 +449,10 @@ func TestTable_RiichiAutoPlay_FourPlayersAutoPlayToExhaustedDraw(t *testing.T) {
 
 	// Seat1 declares Riichi discarding EastWind.
 	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
-		Seat:        rules.Seat1,
-		Kind:        rules.ActionSelfDeclare,
-		SelfDeclare: rules.SelfDeclareRiichi,
-		Tile:        rules.EastWind,
+		Seat:          rules.Seat1,
+		Kind:          rules.ActionDiscard,
+		Tile:          rules.EastWind,
+		DeclareRiichi: true,
 	}); err != nil {
 		t.Fatalf("Seat1 Riichi: %v", err)
 	}
@@ -469,10 +469,10 @@ func TestTable_RiichiAutoPlay_FourPlayersAutoPlayToExhaustedDraw(t *testing.T) {
 			t.Fatalf("%v draw: %v", step.seat, err)
 		}
 		if err := tbl.SubmitAction(ctx, rules.PlayerAction{
-			Seat:        step.seat,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
-			Tile:        step.tile,
+			Seat:          step.seat,
+			Kind:          rules.ActionDiscard,
+			Tile:          step.tile,
+			DeclareRiichi: true,
 		}); err != nil {
 			t.Fatalf("%v Riichi: %v", step.seat, err)
 		}

@@ -86,6 +86,7 @@ type Model struct {
 	turnSeat        rules.Seat
 	timerRunning    bool
 	selfRiichi      bool
+	pendingRiichi   bool
 
 	// UI buffers
 	messages        []ChatLine
@@ -236,6 +237,7 @@ func (m *Model) RenderCanvas() (canvas *Canvas, cx, cy int) {
 			PlaySub:         m.playSub,
 			Overlay:         m.overlay,
 			SelectedTileIdx: m.selectedTileIdx,
+			PendingRiichi:   m.pendingRiichi,
 			ActionOptions:   m.actionOpts,
 			SubChoice:       m.subChoice,
 			LastDiscard:     m.lastDiscard,
@@ -578,6 +580,7 @@ func (m *Model) attachTable(e lobby.TableAttachedEvent) tea.Cmd {
 	m.settled = nil
 	m.clearCycleStats()
 	m.lastDiscard = nil
+	m.pendingRiichi = false
 	m.overlay = OverlayNone
 	m.waitEnterPrompt = ""
 	m.clearActionPrompts()
@@ -637,6 +640,7 @@ func (m *Model) detachTable(reason string) {
 	m.clearCycleStats()
 	m.lastDiscard = nil
 	m.selfRiichi = false
+	m.pendingRiichi = false
 	m.overlay = OverlayNone
 	m.waitEnterPrompt = ""
 	m.clearActionPrompts()
@@ -709,6 +713,9 @@ func (m *Model) syncFromSnapshot(snap *rules.HandSnapshot) {
 			m.playSub = PlaySubWait
 		}
 	}
+	if m.playSub != PlaySubWaitThrow {
+		m.pendingRiichi = false
+	}
 	m.syncSelectedTileIdx(snap, wasWaitThrow)
 }
 
@@ -779,6 +786,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 			m.inputMode = InputModeTalk
 			m.savedGameMode = InputModePlay
 			m.selfRiichi = false
+			m.pendingRiichi = false
 			m.clearCycleStats()
 			m.overlay = OverlayNone
 			m.waitEnterPrompt = ""
@@ -801,6 +809,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 	case table.DissolvedEvent:
 		m.detachTable("牌桌已解散，已返回大廳")
 	case table.SettlementFailedEvent:
+		m.pendingRiichi = false
 		m.clearCycleStats()
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
@@ -841,6 +850,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.clearCycleStats()
 		m.lastDiscard = nil
 		m.selfRiichi = false
+		m.pendingRiichi = false
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
@@ -859,6 +869,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.cycleConfirmed = false
 	case rules.MatchAbortedEvent:
 		m.selfRiichi = false
+		m.pendingRiichi = false
 		m.clearCycleStats()
 		m.overlay = OverlayNone
 		m.waitEnterPrompt = ""
@@ -887,6 +898,7 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 	case rules.DiscardedEvent:
 		m.lastDiscard = &LastDiscardDisplay{Seat: e.Seat, Tile: e.Tile}
 		if e.Seat == m.viewerSeat {
+			m.pendingRiichi = false
 			m.playSub = PlaySubWait
 			m.resetTileSelectionToRightmost()
 		}
@@ -900,6 +912,8 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 		}
 	case rules.RiichiDeclaredEvent:
 		m.handleRiichiDeclared(e)
+	case rules.RiichiRejectedEvent:
+		m.handleRiichiRejected(e)
 	case rules.PassedWinChangedEvent:
 		m.handlePassedWinChanged(e)
 	}
@@ -933,9 +947,18 @@ func (m *Model) handleRiichiDeclared(e rules.RiichiDeclaredEvent) {
 	m.appendMessage(fmt.Sprintf("%s 宣告%s！", seatUsername(m.tableSummary, e.Seat), label), false, true)
 	if e.Seat == m.viewerSeat {
 		m.selfRiichi = true
+		m.pendingRiichi = false
 		m.playSub = PlaySubWait
 		m.clearActionPrompts()
 	}
+}
+
+func (m *Model) handleRiichiRejected(e rules.RiichiRejectedEvent) {
+	if e.Seat != m.viewerSeat {
+		return
+	}
+	m.pendingRiichi = false
+	m.appendMessage("你目前沒有聽牌，聽牌宣告無效。", true, false)
 }
 
 func (m *Model) handlePassedWinChanged(e rules.PassedWinChangedEvent) {
@@ -1001,7 +1024,6 @@ func (m *Model) activateSelfDeclarePrompt(e rules.SelfDeclarePromptEvent) {
 		Active:           true,
 		CanKong:          len(e.ConcealedKongTiles) > 0 || len(e.AddedKongTiles) > 0,
 		CanWin:           e.CanSelfWin,
-		CanRiichi:        e.CanRiichi,
 		CanNineTerminals: e.CanNineTerminals,
 		Selected:         0,
 	}
@@ -1052,6 +1074,7 @@ func (m *Model) clearCycleStats() {
 func (m *Model) handleHandSettled(e rules.HandSettledEvent) {
 	cp := e
 	m.settled = &cp
+	m.pendingRiichi = false
 	m.cycleStats = nil
 	m.cycleConfirmed = false
 	m.clearActionPrompts()

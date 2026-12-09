@@ -645,9 +645,9 @@ func TestBot_ActionPromptsAndFallback(t *testing.T) {
 	player.events <- table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.GreenDragon}}
 	player.events <- table.RulesEvent{Event: rules.SelfDeclarePromptEvent{
 		Seat:               rules.Seat2,
-		RiichiDiscardTiles: []rules.Tile{rules.GreenDragon},
+		ConcealedKongTiles: []rules.Tile{rules.GreenDragon},
 	}}
-	// We expect either Riichi or Pass+Discard; drain first action and verify valid.
+	// We expect either Kong or Pass+Discard; drain first action and verify valid.
 	select {
 	case act := <-client.actions:
 		if act.Kind != rules.ActionSelfDeclare && act.Kind != rules.ActionDiscard {

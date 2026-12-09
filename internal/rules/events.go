@@ -133,8 +133,6 @@ type SelfDeclarePromptEvent struct {
 	ConcealedKongTiles []Tile
 	AddedKongTiles     []Tile
 	CanNineTerminals   bool
-	CanRiichi          bool
-	RiichiDiscardTiles []Tile
 }
 
 // Audience returns AudiencePrivate.
@@ -416,6 +414,18 @@ func (RiichiDeclaredEvent) Audience() EventAudience { return AudiencePublic }
 // TargetSeat returns SeatUnknown for public events.
 func (RiichiDeclaredEvent) TargetSeat() Seat { return SeatUnknown }
 func (RiichiDeclaredEvent) rulesEvent()      {}
+
+// RiichiRejectedEvent privately informs the discarding seat that their attached ready declaration was invalid.
+type RiichiRejectedEvent struct {
+	Seat Seat
+}
+
+// Audience returns AudiencePrivate.
+func (RiichiRejectedEvent) Audience() EventAudience { return AudiencePrivate }
+
+// TargetSeat returns the discarding seat.
+func (e RiichiRejectedEvent) TargetSeat() Seat { return e.Seat }
+func (RiichiRejectedEvent) rulesEvent()        {}
 
 // SeatCycleStats aggregates one seat's statistics over a completed 4-round cycle (East through North).
 type SeatCycleStats struct {

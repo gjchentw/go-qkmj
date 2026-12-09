@@ -315,17 +315,15 @@ func TestModel_FiveInputModesTabMemoryTypingNoStealAnd95p3SubChoice(t *testing.T
 		t.Fatalf("chow '3' submitted = %+v", submitted)
 	}
 
-	// 3. 95p3+ SelfDeclarePrompt with CanRiichi (2 discard choices) + 2 Kong tiles + CanNineTerminals.
+	// 3. 95p3+ SelfDeclarePrompt with 2 Kong tiles + CanNineTerminals.
 	m.inputMode = InputModePlay
 	_, _ = m.Update(tableEventMsg{ev: table.RulesEvent{Event: rules.SelfDeclarePromptEvent{
 		Seat:               rules.Seat2,
 		CanSelfWin:         true,
 		ConcealedKongTiles: []rules.Tile{rules.Wan1, rules.RedDragon},
-		CanRiichi:          true,
-		RiichiDiscardTiles: []rules.Tile{rules.Wan5, rules.Suo2},
 		CanNineTerminals:   true,
 	}}})
-	if m.InputMode() != InputModeAction || !m.actionOpts.CanRiichi || !m.actionOpts.CanNineTerminals {
+	if m.InputMode() != InputModeAction || !m.actionOpts.CanKong || !m.actionOpts.CanNineTerminals {
 		t.Fatalf("expected ModeAction with 95p3+ options, got mode=%v opts=%+v", m.InputMode(), m.actionOpts)
 	}
 	// Press '3' (Kong) with 2 tiles -> enters ModeChow(SubChoiceKong) -> press '2' selects RedDragon!

@@ -214,7 +214,7 @@ func TestHeuristicPolicy_SelfDeclareAndClaims(t *testing.T) {
 			t.Fatalf("nine terminals = (%+v, %v)", act, err)
 		}
 
-		// 2. Tenpai hand with >=4 waits declares Riichi.
+		// 2. Tenpai concealed hand with >=4 waits declares Riichi during DecisionDiscard.
 		tenpaiHand := []rules.Tile{
 			rules.Wan1, rules.Wan2, rules.Wan3,
 			rules.Wan4, rules.Wan5, rules.Wan6,
@@ -223,16 +223,12 @@ func TestHeuristicPolicy_SelfDeclareAndClaims(t *testing.T) {
 			rules.RedDragon, rules.RedDragon, rules.RedDragon,
 			rules.EastWind, rules.EastWind, rules.WhiteDragon,
 		}
-		reqR := BuildSelfDeclareRequest(BoardView{Seat: rules.Seat1, Concealed: tenpaiHand}, rules.SelfDeclarePromptEvent{
-			Seat:               rules.Seat1,
-			CanRiichi:          true,
-			RiichiDiscardTiles: []rules.Tile{rules.WhiteDragon},
-		}, true)
-		if act, err := policy.Decide(t.Context(), reqR); err != nil || act.SelfDeclare != rules.SelfDeclareRiichi {
-			t.Fatalf("riichi = (%+v, %v)", act, err)
+		reqR := BuildDiscardRequest(BoardView{Seat: rules.Seat1, Concealed: tenpaiHand, DrawableRemaining: 20}, true)
+		if act, err := policy.Decide(t.Context(), reqR); err != nil || act.Kind != rules.ActionDiscard || !act.DeclareRiichi || act.Tile != rules.WhiteDragon {
+			t.Fatalf("riichi discard = (%+v, %v), want ActionDiscard(WhiteDragon, DeclareRiichi=true)", act, err)
 		}
 
-		// Open-meld ready declaration gives 0 extra fan -> heuristic skips Riichi and passes.
+		// Open-meld ready declaration gives 0 extra fan -> BuildDiscardRequest skips Riichi option; normal discard chosen.
 		openTenpaiHand := []rules.Tile{
 			rules.Wan1, rules.Wan2, rules.Wan3,
 			rules.Wan4, rules.Wan5, rules.Wan6,
@@ -244,17 +240,22 @@ func TestHeuristicPolicy_SelfDeclareAndClaims(t *testing.T) {
 			Kind:  rules.MeldPong,
 			Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon},
 		}}
-		reqOpenR := BuildSelfDeclareRequest(BoardView{
-			Seat:      rules.Seat1,
-			Concealed: openTenpaiHand,
-			OwnMelds:  openMeld,
-		}, rules.SelfDeclarePromptEvent{
-			Seat:               rules.Seat1,
-			CanRiichi:          true,
-			RiichiDiscardTiles: []rules.Tile{rules.WhiteDragon},
+		reqOpenR := BuildDiscardRequest(BoardView{
+			Seat:              rules.Seat1,
+			Concealed:         openTenpaiHand,
+			OwnMelds:          openMeld,
+			DrawableRemaining: 20,
 		}, true)
-		if act, err := policy.Decide(t.Context(), reqOpenR); err != nil || act.SelfDeclare != rules.SelfDeclarePass {
-			t.Fatalf("open-meld riichi = (%+v, %v), want SelfDeclarePass", act, err)
+		if act, err := policy.Decide(t.Context(), reqOpenR); err != nil || act.Kind != rules.ActionDiscard || act.DeclareRiichi {
+			t.Fatalf("open-meld discard = (%+v, %v), want normal ActionDiscard without DeclareRiichi", act, err)
+		}
+
+		// PassedWin or DrawableRemaining==0 must not offer DeclareRiichi options.
+		reqPassed := BuildDiscardRequest(BoardView{Seat: rules.Seat1, Concealed: tenpaiHand, DrawableRemaining: 20, PassedWin: true}, true)
+		for _, opt := range reqPassed.Options {
+			if opt.Action.DeclareRiichi {
+				t.Fatalf("passed-win BuildDiscardRequest must not include DeclareRiichi option: %+v", opt)
+			}
 		}
 
 		// 3. Safe concealed kong (does not worsen shanten) and added kong (no opponent riichi).

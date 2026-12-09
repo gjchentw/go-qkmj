@@ -2,7 +2,6 @@ package rules_test
 
 import (
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -418,16 +417,15 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 		if err != nil {
 			t.Fatalf("Seat2 draw: %v", err)
 		}
-		prompt := findSelfDeclarePrompt(t, drawEvs, rules.Seat2)
-		if !prompt.CanRiichi || !slices.Contains(prompt.RiichiDiscardTiles, rules.NorthWind) {
-			t.Fatalf("expected CanRiichi with NorthWind, got %+v", prompt)
+		if eng.Phase() != rules.PhaseWaitDiscard {
+			t.Fatalf("tenpai draw without win/kong/nine must enter PhaseWaitDiscard, got %v (evs=%+v)", eng.Phase(), drawEvs)
 		}
 
 		riichiEvs, err := eng.Apply(rules.PlayerAction{
-			Seat:        rules.Seat2,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
-			Tile:        rules.NorthWind,
+			Seat:          rules.Seat2,
+			Kind:          rules.ActionDiscard,
+			Tile:          rules.NorthWind,
+			DeclareRiichi: true,
 		}, 3*time.Second)
 		if err != nil {
 			t.Fatalf("Seat2 Riichi: %v", err)
@@ -524,10 +522,29 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 		}
 		eng.Start()
 
-		// Round 1: Seat1 discards SouthWind; Seats 2,3,4 draw & discard their newly drawn tiles.
-		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.SouthWind}, 0); err != nil {
-			t.Fatalf("Seat1 turn1 discard: %v", err)
+		// Round 1: Seat1 discards SouthWind with bogus DeclareRiichi -> discard succeeds, RiichiRejectedEvent emitted!
+		rejEvs, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.SouthWind, DeclareRiichi: true}, 0)
+		if err != nil {
+			t.Fatalf("Seat1 turn1 discard with invalid Riichi: %v", err)
 		}
+		if eng.Riichi(rules.Seat1) {
+			t.Fatal("non-tenpai discard with DeclareRiichi must NOT set Riichi=true")
+		}
+		foundRejected := false
+		for _, ev := range rejEvs {
+			switch e := ev.(type) {
+			case rules.RiichiRejectedEvent:
+				if e.Seat == rules.Seat1 {
+					foundRejected = true
+				}
+			case rules.RiichiDeclaredEvent:
+				t.Fatalf("non-tenpai discard must NOT emit RiichiDeclaredEvent: %+v", rejEvs)
+			}
+		}
+		if !foundRejected {
+			t.Fatalf("expected private RiichiRejectedEvent(Seat1), got %+v", rejEvs)
+		}
+
 		for _, pair := range []struct {
 			seat rules.Seat
 			tile rules.Tile
@@ -549,10 +566,10 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 			t.Fatalf("Seat1 turn2 draw: %v", err)
 		}
 		if _, err := eng.Apply(rules.PlayerAction{
-			Seat:        rules.Seat1,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
-			Tile:        rules.EastWind,
+			Seat:          rules.Seat1,
+			Kind:          rules.ActionDiscard,
+			Tile:          rules.EastWind,
+			DeclareRiichi: true,
 		}, 0); err != nil {
 			t.Fatalf("Seat1 Riichi: %v", err)
 		}
@@ -600,6 +617,10 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 		}
 		if !eng.PassedWin(rules.Seat1) {
 			t.Fatal("passed-win MUST stay permanent in Riichi even after drawing non-winning non-flower tile")
+		}
+		// Seat1 tries to declare Riichi a second time -> ErrAlreadyRiichi!
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Suo1, DeclareRiichi: true}, 0); !errors.Is(err, rules.ErrAlreadyRiichi) {
+			t.Fatalf("duplicate DeclareRiichi err = %v, want ErrAlreadyRiichi", err)
 		}
 		// Seat1 tries to discard Wan1 instead of newly drawn Suo1 -> ErrRiichiLocked!
 		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan1}, 0); !errors.Is(err, rules.ErrRiichiLocked) {
@@ -695,15 +716,15 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 			}
 		}
 
-		// Round 2: Seat1 declares mid-hand Riichi
+		// Round 2: Seat1 declares mid-hand Riichi directly via ActionDiscard{DeclareRiichi: true}.
 		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDraw}, 0); err != nil {
 			t.Fatalf("Seat1 turn2 draw: %v", err)
 		}
 		riichiEvs, err := eng.Apply(rules.PlayerAction{
-			Seat:        rules.Seat1,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
-			Tile:        rules.EastWind,
+			Seat:          rules.Seat1,
+			Kind:          rules.ActionDiscard,
+			Tile:          rules.EastWind,
+			DeclareRiichi: true,
 		}, 0)
 		if err != nil {
 			t.Fatalf("Seat1 Riichi: %v", err)
@@ -785,11 +806,9 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 		}
 	})
 
-	t.Run("post-pong ready declaration is prompted, locks discard, and scores no FanRiichi", func(t *testing.T) {
+	t.Run("post-pong enters PhaseWaitDiscard directly and accepts discard-attached ready declaration", func(t *testing.T) {
 		t.Parallel()
-		// Seat2 has two RedDragons + 3 complete groups + pair WhiteDragon + Suo5, Suo6 + junk EastWind (16 tiles).
-		// Seat1 discards RedDragon -> Seat2 pongs RedDragon -> enters PhaseWaitSelfDeclare with CanRiichi ([EastWind])!
-		// Seat2 declares Riichi discarding EastWind -> IsTianTing=false, Riichi=true.
+		// Seat2 pongs RedDragon -> enters PhaseWaitDiscard directly -> discards EastWind with DeclareRiichi=true!
 		// Seat3 draws & discards Suo7 -> Seat2 wins with NO FanRiichi (non-concealed).
 		hands := map[rules.Seat][]rules.Tile{
 			rules.Seat1: mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一索 三索 五索 二筒 三筒 五筒 六筒 七筒 八筒 東風 紅中"),
@@ -819,19 +838,20 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 		if err != nil {
 			t.Fatalf("Seat2 pong RedDragon: %v", err)
 		}
-		if eng.Phase() != rules.PhaseWaitSelfDeclare || eng.CurrentTurn() != rules.Seat2 {
-			t.Fatalf("after pong into tenpai: phase=%v turn=%v, want WaitSelfDeclare Seat2", eng.Phase(), eng.CurrentTurn())
+		if eng.Phase() != rules.PhaseWaitDiscard || eng.CurrentTurn() != rules.Seat2 {
+			t.Fatalf("after pong into tenpai: phase=%v turn=%v, want PhaseWaitDiscard Seat2 (evs=%+v)", eng.Phase(), eng.CurrentTurn(), pongEvs)
 		}
-		sp := findSelfDeclarePrompt(t, pongEvs, rules.Seat2)
-		if !sp.CanRiichi || !slices.Equal(sp.RiichiDiscardTiles, []rules.Tile{rules.EastWind}) || sp.CanSelfWin || sp.CanNineTerminals {
-			t.Fatalf("unexpected post-pong self prompt: %+v", sp)
+		for _, ev := range pongEvs {
+			if _, ok := ev.(rules.SelfDeclarePromptEvent); ok {
+				t.Fatalf("post-pong must NOT emit SelfDeclarePromptEvent, got %+v", pongEvs)
+			}
 		}
 
 		riichiEvs, err := eng.Apply(rules.PlayerAction{
-			Seat:        rules.Seat2,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
-			Tile:        rules.EastWind,
+			Seat:          rules.Seat2,
+			Kind:          rules.ActionDiscard,
+			Tile:          rules.EastWind,
+			DeclareRiichi: true,
 		}, 0)
 		if err != nil {
 			t.Fatalf("Seat2 post-pong riichi: %v", err)
@@ -870,12 +890,8 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 		}
 	})
 
-	t.Run("passed-win suppresses post-pong ready declaration", func(t *testing.T) {
+	t.Run("passed-win rejects discard-attached ready declaration with RiichiRejectedEvent", func(t *testing.T) {
 		t.Parallel()
-		// Seat3 waits on Suo7 AND holds two RedDragons (ponging RedDragon leaves tenpai discarding WhiteDragon).
-		// Seat1 discards Suo7 -> Seat3 declines Win (enters passedWin=true).
-		// Seat2 draws RedDragon & discards RedDragon -> Seat3 pongs RedDragon while STILL passedWin=true!
-		// Seat3 MUST go directly to PhaseWaitDiscard with NO CanRiichi prompt!
 		hands := map[rules.Seat][]rules.Tile{
 			rules.Seat1: mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一索 三索 五索 二筒 三筒 五筒 六筒 七筒 八筒 東風 七索"),
 			rules.Seat2: mustTiles(t, "一萬 三萬 五萬 七萬 九萬 一索 三索 五索 七索 九索 一筒 三筒 五筒 七筒 九筒 西風"),
@@ -923,6 +939,34 @@ func TestTurnEngine_Riichi_TianTing_LockedDiscard_And_PermanentPassedWin(t *test
 			if _, ok := ev.(rules.SelfDeclarePromptEvent); ok {
 				t.Fatalf("passed-win seat must NOT receive SelfDeclarePromptEvent after pong, got %+v", pongEvs)
 			}
+		}
+
+		// Attempting DeclareRiichi while passedWin: discard proceeds, RiichiRejectedEvent emitted, Riichi stays false!
+		rejEvs, err := eng.Apply(rules.PlayerAction{
+			Seat:          rules.Seat3,
+			Kind:          rules.ActionDiscard,
+			Tile:          rules.WhiteDragon,
+			DeclareRiichi: true,
+		}, 0)
+		if err != nil {
+			t.Fatalf("Seat3 discard while passedWin with DeclareRiichi: %v", err)
+		}
+		if eng.Riichi(rules.Seat3) {
+			t.Fatal("passed-win seat must NOT succeed in DeclareRiichi")
+		}
+		foundRej := false
+		for _, ev := range rejEvs {
+			switch e := ev.(type) {
+			case rules.RiichiRejectedEvent:
+				if e.Seat == rules.Seat3 {
+					foundRej = true
+				}
+			case rules.RiichiDeclaredEvent:
+				t.Fatalf("passed-win seat must NOT emit RiichiDeclaredEvent: %+v", rejEvs)
+			}
+		}
+		if !foundRej {
+			t.Fatalf("expected RiichiRejectedEvent(Seat3), got %+v", rejEvs)
 		}
 	})
 }

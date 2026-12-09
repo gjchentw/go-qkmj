@@ -51,17 +51,47 @@ func (p *HeuristicPolicy) Decide(ctx context.Context, req DecisionRequest) (rule
 
 func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction {
 	eval := newDiscardBaseEvaluator(req.State)
-	bestOpt := req.Options[0]
-	bestScore := scoreDiscardFeature(eval.evaluate(bestOpt.Action.Tile))
+	if bestRiichi, ukeire := bestRiichiDiscardOption(req, eval); bestRiichi != nil && ukeire >= 4 {
+		return bestRiichi.Action
+	}
 
-	for _, opt := range req.Options[1:] {
+	var bestOpt CandidateOption
+	hasBest := false
+	bestScore := 0
+	for _, opt := range req.Options {
+		if opt.Action.DeclareRiichi {
+			continue
+		}
 		sc := scoreDiscardFeature(eval.evaluate(opt.Action.Tile))
-		if sc > bestScore {
+		if !hasBest || sc > bestScore {
 			bestScore = sc
 			bestOpt = opt
+			hasBest = true
 		}
 	}
+	if !hasBest {
+		return req.Options[0].Action
+	}
 	return bestOpt.Action
+}
+
+func bestRiichiDiscardOption(req DecisionRequest, eval discardBaseEvaluator) (best *CandidateOption, bestUkeire int) {
+	if !isConcealedOwnMelds(req.State.OwnMelds) {
+		return nil, -1
+	}
+	bestUkeire = -1
+	for i := range req.Options {
+		opt := &req.Options[i]
+		if !opt.Action.DeclareRiichi {
+			continue
+		}
+		feat := eval.evaluate(opt.Action.Tile)
+		if feat.Ukeire > bestUkeire {
+			bestUkeire = feat.Ukeire
+			best = opt
+		}
+	}
+	return best, bestUkeire
 }
 
 func scoreDiscardFeature(feat DiscardFeature) int {
@@ -99,45 +129,18 @@ func (p *HeuristicPolicy) decideSelfDeclare(req DecisionRequest) rules.PlayerAct
 		}
 	}
 
-	// 3. Pick best Riichi discard if it keeps decent ukeire (>= 4 visible waits).
-	bestRiichi, riichiUkeire := bestRiichiOption(req)
-	if bestRiichi != nil && riichiUkeire >= 4 {
-		return bestRiichi.Action
-	}
-
-	// 4. Take concealed kong if it does not worsen shanten; take added kong if no opponent is Riichi.
+	// 3. Take concealed kong if it does not worsen shanten; take added kong if no opponent is Riichi.
 	if act, ok := pickSafeKongOption(req, baseShanten); ok {
 		return act
 	}
 
-	// 5. Default to Pass so the bot enters normal discard evaluation.
+	// 4. Default to Pass so the bot enters normal discard evaluation.
 	for _, opt := range req.Options {
 		if opt.Action.SelfDeclare == rules.SelfDeclarePass {
 			return opt.Action
 		}
 	}
 	return req.Options[0].Action
-}
-
-func bestRiichiOption(req DecisionRequest) (best *CandidateOption, bestUkeire int) {
-	for _, m := range req.State.OwnMelds {
-		if m.Kind.BreaksConcealed() {
-			return nil, -1
-		}
-	}
-	bestUkeire = -1
-	for i := range req.Options {
-		opt := &req.Options[i]
-		if opt.Action.SelfDeclare != rules.SelfDeclareRiichi {
-			continue
-		}
-		feat := EvaluateDiscard(req.State, opt.Action.Tile)
-		if feat.Ukeire > bestUkeire {
-			bestUkeire = feat.Ukeire
-			best = opt
-		}
-	}
-	return best, bestUkeire
 }
 
 func pickSafeKongOption(req DecisionRequest, baseShanten int) (rules.PlayerAction, bool) {
@@ -153,7 +156,7 @@ func pickSafeKongOption(req DecisionRequest, baseShanten int) (rules.PlayerActio
 			if !anyOppRiichi {
 				return opt.Action, true
 			}
-		case rules.SelfDeclareUnknown, rules.SelfDeclarePass, rules.SelfDeclareSelfWin, rules.SelfDeclareRiichi, rules.SelfDeclareNineTerminals:
+		case rules.SelfDeclareUnknown, rules.SelfDeclarePass, rules.SelfDeclareSelfWin, rules.SelfDeclareNineTerminals:
 		}
 	}
 	return rules.PlayerAction{}, false
@@ -377,14 +380,58 @@ func BuildDiscardRequest(view BoardView, includeHints bool) DecisionRequest {
 		}
 		opts = append(opts, opt)
 	}
+	opts = appendRiichiDiscardOptions(opts, view, &eval, includeHints)
 	req.Options = opts
 	return req
+}
+
+func appendRiichiDiscardOptions(opts []CandidateOption, view BoardView, eval *discardBaseEvaluator, includeHints bool) []CandidateOption {
+	if view.SelfRiichi || view.PassedWin || view.DrawableRemaining <= 0 || !isConcealedOwnMelds(view.OwnMelds) {
+		return opts
+	}
+	for _, t := range rules.FindRiichiDiscardTiles(view.Concealed, ownMeldsToRules(view.OwnMelds)) {
+		opt := CandidateOption{
+			Key:   "riichi_" + tileASCIIKey(t),
+			Label: fmt.Sprintf("打出%s並宣告聽牌", t),
+			Action: rules.PlayerAction{
+				Seat:          view.Seat,
+				Kind:          rules.ActionDiscard,
+				Tile:          t,
+				DeclareRiichi: true,
+			},
+		}
+		if includeHints {
+			opt.Hint = eval.evaluate(t).FormatHint()
+		}
+		opts = append(opts, opt)
+	}
+	return opts
+}
+
+func isConcealedOwnMelds(melds []rules.PublicMeld) bool {
+	for _, m := range melds {
+		if m.Kind.BreaksConcealed() {
+			return false
+		}
+	}
+	return true
+}
+
+func ownMeldsToRules(melds []rules.PublicMeld) []rules.Meld {
+	if len(melds) == 0 {
+		return nil
+	}
+	out := make([]rules.Meld, len(melds))
+	for i, m := range melds {
+		out[i] = rules.Meld(m)
+	}
+	return out
 }
 
 // BuildSelfDeclareRequest builds a closed-set DecisionRequest for SelfDeclarePromptEvent.
 func BuildSelfDeclareRequest(view BoardView, prompt rules.SelfDeclarePromptEvent, includeHints bool) DecisionRequest {
 	baseShanten := Shanten16(view.Concealed, len(view.OwnMelds))
-	opts := make([]CandidateOption, 0, 4+len(prompt.ConcealedKongTiles)+len(prompt.AddedKongTiles)+len(prompt.RiichiDiscardTiles))
+	opts := make([]CandidateOption, 0, 4+len(prompt.ConcealedKongTiles)+len(prompt.AddedKongTiles))
 
 	if prompt.CanSelfWin {
 		opt := CandidateOption{
@@ -398,23 +445,6 @@ func BuildSelfDeclareRequest(view BoardView, prompt rules.SelfDeclarePromptEvent
 		}
 		if includeHints {
 			opt.Hint = "立即胡牌得分"
-		}
-		opts = append(opts, opt)
-	}
-
-	for _, t := range prompt.RiichiDiscardTiles {
-		opt := CandidateOption{
-			Key:   "self_riichi_" + tileASCIIKey(t),
-			Label: fmt.Sprintf("宣告立直並打出%s", t),
-			Action: rules.PlayerAction{
-				Seat:        view.Seat,
-				Kind:        rules.ActionSelfDeclare,
-				SelfDeclare: rules.SelfDeclareRiichi,
-				Tile:        t,
-			},
-		}
-		if includeHints {
-			opt.Hint = EvaluateDiscard(view, t).FormatHint()
 		}
 		opts = append(opts, opt)
 	}

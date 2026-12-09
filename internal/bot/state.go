@@ -343,7 +343,6 @@ func (s *StateTracker) applyPromptEvent(ev rules.Event) bool {
 			cp := e
 			cp.ConcealedKongTiles = slices.Clone(e.ConcealedKongTiles)
 			cp.AddedKongTiles = slices.Clone(e.AddedKongTiles)
-			cp.RiichiDiscardTiles = slices.Clone(e.RiichiDiscardTiles)
 			s.selfPrompt = &cp
 			s.awaitDisc = false
 		}

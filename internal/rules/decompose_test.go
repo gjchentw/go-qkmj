@@ -335,6 +335,42 @@ func TestFindRiichiDiscardTiles(t *testing.T) {
 	})
 }
 
+func TestIsTenpai(t *testing.T) {
+	t.Parallel()
+
+	tenpaiConcealed := []rules.Tile{
+		rules.Wan1, rules.Wan2, rules.Wan3,
+		rules.Wan4, rules.Wan5, rules.Wan6,
+		rules.Tong1, rules.Tong2, rules.Tong3,
+		rules.Tong7, rules.Tong8, rules.Tong9,
+		rules.WhiteDragon, rules.WhiteDragon,
+		rules.Suo5, rules.Suo6,
+	}
+	if !rules.IsTenpai(tenpaiConcealed, nil) {
+		t.Fatal("IsTenpai(16-tile tenpai) = false, want true")
+	}
+	if rules.IsTenpai(append(slices.Clone(tenpaiConcealed), rules.EastWind), nil) {
+		t.Fatal("IsTenpai(17-tile hand) = true, want false")
+	}
+
+	openMelds := []rules.Meld{{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon}, FromSeat: rules.Seat2}}
+	openTenpai := tenpaiConcealed[:len(tenpaiConcealed)-3]
+	openTenpai = append(slices.Clone(openTenpai[:9]), rules.WhiteDragon, rules.WhiteDragon, rules.Suo5, rules.Suo6)
+	if !rules.IsTenpai(openTenpai, openMelds) {
+		t.Fatal("IsTenpai(13-tile + 1 pong tenpai) = false, want true")
+	}
+
+	nonTenpai := []rules.Tile{
+		rules.Wan1, rules.Wan3, rules.Wan5, rules.Wan7, rules.Wan9,
+		rules.Suo1, rules.Suo3, rules.Suo5, rules.Suo7, rules.Suo9,
+		rules.Tong1, rules.Tong3, rules.Tong5, rules.Tong7, rules.Tong9,
+		rules.EastWind,
+	}
+	if rules.IsTenpai(nonTenpai, nil) {
+		t.Fatal("IsTenpai(non-tenpai) = true, want false")
+	}
+}
+
 func TestCountDistinctTerminalOrHonor(t *testing.T) {
 	t.Parallel()
 

@@ -157,9 +157,6 @@ func selfPromptKinds(p SelfDeclarePromptEvent) []SelfDeclareKind {
 	if len(p.AddedKongTiles) > 0 {
 		kinds = append(kinds, SelfDeclareAddedKong)
 	}
-	if p.CanRiichi {
-		kinds = append(kinds, SelfDeclareRiichi)
-	}
 	if p.CanNineTerminals {
 		kinds = append(kinds, SelfDeclareNineTerminals)
 	}

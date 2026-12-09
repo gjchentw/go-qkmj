@@ -473,6 +473,10 @@ func (m *Model) handlePlayKey(key tea.Key) tea.Cmd {
 	if m.playSub != PlaySubWaitThrow || m.snapshot == nil {
 		return nil
 	}
+	if key.Text == "5" {
+		m.pendingRiichi = !m.pendingRiichi
+		return nil
+	}
 
 	tiles := m.selectableSelfTiles()
 	if len(tiles) == 0 {
@@ -482,11 +486,14 @@ func (m *Model) handlePlayKey(key tea.Key) tea.Cmd {
 		return m.discardAtIndex(tiles, idx)
 	}
 
+	return m.handleThrowNavigationKey(key, tiles)
+}
+
+func (m *Model) handleThrowNavigationKey(key tea.Key, tiles []rules.Tile) tea.Cmd {
 	cur := m.selectedTileIdx
 	if cur < 0 || cur >= len(tiles) {
 		cur = len(tiles) - 1
 	}
-
 	switch {
 	case key.Code == tea.KeyLeft || key.Text == ",":
 		m.selectedTileIdx = (cur - 1 + len(tiles)) % len(tiles)
@@ -539,12 +546,15 @@ func (m *Model) selectableSelfTiles() []rules.Tile {
 
 func (m *Model) discardAtIndex(tiles []rules.Tile, idx int) tea.Cmd {
 	tile := tiles[idx]
+	declareRiichi := m.pendingRiichi
+	m.pendingRiichi = false
 	m.playSub = PlaySubWait
 	m.resetTileSelectionToRightmost()
 	return m.submitActionCmd(rules.PlayerAction{
-		Seat: m.viewerSeat,
-		Kind: rules.ActionDiscard,
-		Tile: tile,
+		Seat:          m.viewerSeat,
+		Kind:          rules.ActionDiscard,
+		Tile:          tile,
+		DeclareRiichi: declareRiichi,
 	})
 }
 
@@ -565,7 +575,7 @@ func (m *Model) availableActionIndices() []int {
 	if m.actionOpts.CanWin {
 		out = append(out, 4)
 	}
-	if m.actionOpts.CanRiichi {
+	if m.pendingSelf != nil && !m.isSelfRiichi() {
 		out = append(out, 5)
 	}
 	if m.actionOpts.CanNineTerminals {
@@ -648,7 +658,18 @@ func (m *Model) executeSelfDeclareChoice(choice int) tea.Cmd {
 			SelfDeclare: rules.SelfDeclareSelfWin,
 		})
 	case 5:
-		return m.startOrSubmitRiichi(p)
+		if m.isSelfRiichi() {
+			return nil
+		}
+		m.finishActionMode()
+		m.playSub = PlaySubWaitThrow
+		m.resetTileSelectionToRightmost()
+		m.pendingRiichi = true
+		return m.submitActionCmd(rules.PlayerAction{
+			Seat:        m.viewerSeat,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclarePass,
+		})
 	case 6:
 		m.finishActionMode()
 		return m.submitActionCmd(rules.PlayerAction{
@@ -697,34 +718,6 @@ func (m *Model) startOrSubmitKong(p rules.SelfDeclarePromptEvent) tea.Cmd {
 		Labels:   labels,
 		Tiles:    tiles,
 		IsAdded:  isAdded,
-		Selected: 0,
-	}
-	m.inputMode = InputModeChow
-	m.savedGameMode = InputModeChow
-	return nil
-}
-
-func (m *Model) startOrSubmitRiichi(p rules.SelfDeclarePromptEvent) tea.Cmd {
-	if len(p.RiichiDiscardTiles) == 0 {
-		return nil
-	}
-	if len(p.RiichiDiscardTiles) == 1 {
-		m.finishActionMode()
-		return m.submitActionCmd(rules.PlayerAction{
-			Seat:        m.viewerSeat,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
-			Tile:        p.RiichiDiscardTiles[0],
-		})
-	}
-	labels := make([]string, len(p.RiichiDiscardTiles))
-	for i, t := range p.RiichiDiscardTiles {
-		labels[i] = fmt.Sprintf("%d%s", i+1, t.String())
-	}
-	m.subChoice = &SubChoiceState{
-		Kind:     SubChoiceRiichi,
-		Labels:   labels,
-		Tiles:    append([]rules.Tile(nil), p.RiichiDiscardTiles...),
 		Selected: 0,
 	}
 	m.inputMode = InputModeChow
@@ -851,15 +844,6 @@ func (m *Model) confirmSubChoice(idx int) tea.Cmd {
 			Seat:        m.viewerSeat,
 			Kind:        rules.ActionSelfDeclare,
 			SelfDeclare: kind,
-			Tile:        tile,
-		})
-	case SubChoiceRiichi:
-		tile := sc.Tiles[idx]
-		m.finishActionMode()
-		return m.submitActionCmd(rules.PlayerAction{
-			Seat:        m.viewerSeat,
-			Kind:        rules.ActionSelfDeclare,
-			SelfDeclare: rules.SelfDeclareRiichi,
 			Tile:        tile,
 		})
 	case SubChoiceNone:

@@ -15,6 +15,7 @@ var (
 	ErrTileNotInHand     = errors.New("tile not found in concealed hand")
 	ErrInvalidThinkTime  = errors.New("thinking time must be non-negative")
 	ErrRiichiLocked      = errors.New("riichi hand can only discard the newly drawn tile")
+	ErrAlreadyRiichi     = errors.New("seat has already declared riichi")
 )
 
 // TurnPhase identifies the current waiting or terminal phase of a single hand's turn cycle.
@@ -321,15 +322,12 @@ func (e *TurnEngine) enterSelfCheck(seat Seat, drawnTile Tile, fromDraw bool) []
 
 func (e *TurnEngine) buildSelfDeclarePrompt(seat Seat, canSelfWin bool) (SelfDeclarePromptEvent, bool) {
 	canNineTerminals := !e.anyMeldDeclared && !e.hasDiscarded[seat] && CountDistinctTerminalOrHonor(e.concealed[seat]) >= 9
-	var concealedKongs, addedKongs, riichiDiscards []Tile
+	var concealedKongs, addedKongs []Tile
 	if e.wall.DrawableRemaining() > 0 && !e.riichi[seat] && !e.pendingFourKongsDraw {
 		concealedKongs = e.findConcealedKongTiles(seat)
 		addedKongs = e.findAddedKongTiles(seat)
-		if !e.passedWin[seat] {
-			riichiDiscards = FindRiichiDiscardTiles(e.concealed[seat], e.melds[seat])
-		}
 	}
-	hasPrompt := canSelfWin || canNineTerminals || len(concealedKongs) > 0 || len(addedKongs) > 0 || len(riichiDiscards) > 0
+	hasPrompt := canSelfWin || canNineTerminals || len(concealedKongs) > 0 || len(addedKongs) > 0
 	if !hasPrompt {
 		return SelfDeclarePromptEvent{}, false
 	}
@@ -339,19 +337,16 @@ func (e *TurnEngine) buildSelfDeclarePrompt(seat Seat, canSelfWin bool) (SelfDec
 		ConcealedKongTiles: concealedKongs,
 		AddedKongTiles:     addedKongs,
 		CanNineTerminals:   canNineTerminals,
-		CanRiichi:          len(riichiDiscards) > 0,
-		RiichiDiscardTiles: riichiDiscards,
 	}, true
 }
 
 func cloneSelfDeclarePrompt(p SelfDeclarePromptEvent) SelfDeclarePromptEvent {
 	p.ConcealedKongTiles = slices.Clone(p.ConcealedKongTiles)
 	p.AddedKongTiles = slices.Clone(p.AddedKongTiles)
-	p.RiichiDiscardTiles = slices.Clone(p.RiichiDiscardTiles)
 	return p
 }
 
-func (e *TurnEngine) applySelfDeclare(action PlayerAction, thinkElapsed time.Duration) ([]Event, error) {
+func (e *TurnEngine) applySelfDeclare(action PlayerAction, _ time.Duration) ([]Event, error) {
 	if action.Kind != ActionSelfDeclare {
 		return nil, fmt.Errorf("expected self declare in WaitSelfDeclare: %w", ErrInvalidPhase)
 	}
@@ -381,12 +376,6 @@ func (e *TurnEngine) applySelfDeclare(action PlayerAction, thinkElapsed time.Dur
 		return append(events, e.startAddedKong(action.Seat, action.Tile)...), nil
 	case SelfDeclareNineTerminals:
 		return append(events, e.finishHandDraw(HandEndNineTerminals)...), nil
-	case SelfDeclareRiichi:
-		riichiEvs, err := e.executeRiichi(action.Seat, action.Tile, thinkElapsed)
-		if err != nil {
-			return nil, err
-		}
-		return append(events, riichiEvs...), nil
 	case SelfDeclareUnknown:
 		return nil, ErrInvalidAction
 	default:
@@ -418,30 +407,11 @@ func (e *TurnEngine) validateSelfDeclareChoice(action PlayerAction) error {
 			return fmt.Errorf("nine terminals draw not available: %w", ErrInvalidClaimOption)
 		}
 		return nil
-	case SelfDeclareRiichi:
-		if !e.selfPrompt.CanRiichi || !slices.Contains(e.selfPrompt.RiichiDiscardTiles, action.Tile) {
-			return fmt.Errorf("riichi discard tile %v not available: %w", action.Tile, ErrInvalidClaimOption)
-		}
-		return nil
 	case SelfDeclareUnknown:
 		return ErrInvalidAction
 	default:
 		return ErrInvalidAction
 	}
-}
-
-func (e *TurnEngine) executeRiichi(seat Seat, discardTile Tile, thinkElapsed time.Duration) ([]Event, error) {
-	isTianTing := !e.anyMeldDeclared && !e.hasDiscarded[seat]
-	e.riichi[seat] = true
-	e.tianTing[seat] = isTianTing
-
-	discardEvs, err := e.executeDiscard(seat, discardTile, thinkElapsed)
-	if err != nil {
-		e.riichi[seat] = false
-		e.tianTing[seat] = false
-		return nil, err
-	}
-	return prependEvent(RiichiDeclaredEvent{Seat: seat, IsTianTing: isTianTing}, discardEvs), nil
 }
 
 func (e *TurnEngine) recordKong(seat Seat) {
@@ -504,18 +474,24 @@ func (e *TurnEngine) applyDiscard(action PlayerAction, thinkElapsed time.Duratio
 	if action.Seat != e.currentTurn {
 		return nil, fmt.Errorf("seat %v != active %v: %w", action.Seat, e.currentTurn, ErrNotYourTurn)
 	}
-	if e.riichi[action.Seat] && action.Tile != e.lastDrawnTile {
-		return nil, fmt.Errorf("riichi seat %v must discard %s: %w", action.Seat, e.lastDrawnTile, ErrRiichiLocked)
+	if e.riichi[action.Seat] {
+		if action.DeclareRiichi {
+			return nil, fmt.Errorf("seat %v: %w", action.Seat, ErrAlreadyRiichi)
+		}
+		if action.Tile != e.lastDrawnTile {
+			return nil, fmt.Errorf("riichi seat %v must discard %s: %w", action.Seat, e.lastDrawnTile, ErrRiichiLocked)
+		}
 	}
-	return e.executeDiscard(action.Seat, action.Tile, thinkElapsed)
+	return e.executeDiscard(action.Seat, action.Tile, action.DeclareRiichi, thinkElapsed)
 }
 
-func (e *TurnEngine) executeDiscard(seat Seat, tile Tile, thinkElapsed time.Duration) ([]Event, error) {
+func (e *TurnEngine) executeDiscard(seat Seat, tile Tile, declareRiichi bool, thinkElapsed time.Duration) ([]Event, error) {
 	idx := slices.Index(e.concealed[seat], tile)
 	if idx < 0 {
 		return nil, fmt.Errorf("tile %s: %w", tile, ErrTileNotInHand)
 	}
 
+	firstRound := !e.anyMeldDeclared && !e.hasDiscarded[seat]
 	e.concealed[seat] = slices.Delete(e.concealed[seat], idx, idx+1)
 	e.hasDiscarded[seat] = true
 	e.afterSupplement = false
@@ -526,6 +502,9 @@ func (e *TurnEngine) executeDiscard(seat Seat, tile Tile, thinkElapsed time.Dura
 	events := []Event{
 		DiscardedEvent{Seat: seat, Tile: tile, ThinkingTime: e.thinkingTime[seat]},
 	}
+	if declareRiichi {
+		events = append(events, e.resolveDiscardRiichi(seat, firstRound))
+	}
 
 	cw := e.buildDiscardClaimWindow(seat, tile)
 	if cw != nil {
@@ -534,6 +513,19 @@ func (e *TurnEngine) executeDiscard(seat Seat, tile Tile, thinkElapsed time.Dura
 		return append(events, cw.Prompts()...), nil
 	}
 	return append(events, e.advanceAfterNoClaim(seat)...), nil
+}
+
+func (e *TurnEngine) resolveDiscardRiichi(seat Seat, firstRound bool) Event {
+	canDeclare := !e.passedWin[seat] &&
+		e.wall.DrawableRemaining() > 0 &&
+		!e.pendingFourKongsDraw &&
+		IsTenpai(e.concealed[seat], e.melds[seat])
+	if !canDeclare {
+		return RiichiRejectedEvent{Seat: seat}
+	}
+	e.riichi[seat] = true
+	e.tianTing[seat] = firstRound
+	return RiichiDeclaredEvent{Seat: seat, IsTianTing: firstRound}
 }
 
 func (e *TurnEngine) applyClaim(action PlayerAction) ([]Event, error) {
@@ -644,7 +636,7 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 		e.melds[res.Winner] = append(e.melds[res.Winner], meld)
 		e.anyMeldDeclared = true
 		e.afterSupplement = false
-		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterPostMeldTurn(res.Winner))
+		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterWaitDiscard(res.Winner))
 	case ClaimChow:
 		e.popLastDiscard()
 		for _, ct := range res.Chow.Tiles {
@@ -656,7 +648,7 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 		e.melds[res.Winner] = append(e.melds[res.Winner], meld)
 		e.anyMeldDeclared = true
 		e.afterSupplement = false
-		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterPostMeldTurn(res.Winner))
+		return prependEvent(NewMeldDeclaredEvent(res.Winner, meld, true), e.enterWaitDiscard(res.Winner))
 	case ClaimPass, ClaimUnknown:
 		return e.advanceAfterNoClaim(triggerSeat)
 	default:
@@ -728,27 +720,6 @@ func (e *TurnEngine) enterWaitDiscard(seat Seat) []Event {
 	return []Event{
 		TurnChangedEvent{Seat: seat, WaitingForDraw: false},
 	}
-}
-
-func (e *TurnEngine) enterPostMeldTurn(seat Seat) []Event {
-	if e.wall.DrawableRemaining() > 0 && !e.riichi[seat] && !e.passedWin[seat] && !e.pendingFourKongsDraw {
-		if riichiDiscards := FindRiichiDiscardTiles(e.concealed[seat], e.melds[seat]); len(riichiDiscards) > 0 {
-			prompt := SelfDeclarePromptEvent{
-				Seat:               seat,
-				CanRiichi:          true,
-				RiichiDiscardTiles: riichiDiscards,
-			}
-			e.currentTurn = seat
-			e.lastDrawnTile = TileInvalid
-			e.selfPrompt = prompt
-			e.phase = PhaseWaitSelfDeclare
-			return []Event{
-				TurnChangedEvent{Seat: seat, WaitingForDraw: false},
-				cloneSelfDeclarePrompt(prompt),
-			}
-		}
-	}
-	return e.enterWaitDiscard(seat)
 }
 
 func (e *TurnEngine) finishHandByWin(kind WinKind, winner, payer Seat, winTile Tile) []Event {

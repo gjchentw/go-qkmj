@@ -35,7 +35,6 @@ const (
 	SelfDeclareSelfWin
 	SelfDeclareConcealedKong
 	SelfDeclareAddedKong
-	SelfDeclareRiichi
 	SelfDeclareNineTerminals
 )
 
@@ -74,12 +73,13 @@ func (c ChowOption) Validate() error {
 
 // PlayerAction is the strongly-typed player input delivered to the rules FSM.
 type PlayerAction struct {
-	Seat        Seat
-	Kind        ActionKind
-	Tile        Tile
-	SelfDeclare SelfDeclareKind
-	Claim       ClaimKind
-	Chow        ChowOption
+	Seat          Seat
+	Kind          ActionKind
+	Tile          Tile
+	DeclareRiichi bool
+	SelfDeclare   SelfDeclareKind
+	Claim         ClaimKind
+	Chow          ChowOption
 }
 
 // Validate checks that the action carries structurally valid fields for its Kind.
@@ -89,6 +89,9 @@ func (a PlayerAction) Validate() error {
 	}
 	if !a.Kind.Valid() {
 		return fmt.Errorf("kind %d: %w", a.Kind, ErrInvalidAction)
+	}
+	if a.DeclareRiichi && a.Kind != ActionDiscard {
+		return fmt.Errorf("declare riichi only valid on discard: %w", ErrInvalidAction)
 	}
 
 	switch a.Kind {
@@ -114,7 +117,7 @@ func (a PlayerAction) validateSelfDeclare() error {
 	if !a.SelfDeclare.Valid() {
 		return fmt.Errorf("self declare %d: %w", a.SelfDeclare, ErrInvalidAction)
 	}
-	if a.SelfDeclare == SelfDeclareConcealedKong || a.SelfDeclare == SelfDeclareAddedKong || a.SelfDeclare == SelfDeclareRiichi {
+	if a.SelfDeclare == SelfDeclareConcealedKong || a.SelfDeclare == SelfDeclareAddedKong {
 		if !a.Tile.Valid() || a.Tile.IsFlower() {
 			return fmt.Errorf("self declare tile %v: %w", a.Tile, ErrInvalidAction)
 		}

@@ -309,7 +309,6 @@ func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T
 		Active:           true,
 		CanKong:          true,
 		CanWin:           true,
-		CanRiichi:        true,
 		CanNineTerminals: true,
 		Selected:         4,
 	}
@@ -318,9 +317,9 @@ func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T
 		t.Fatalf("action cursor = (%d,%d), want (71,13)", cx, cy)
 	}
 	if !canvas.CellAt(14, 59).Style.Reverse || !canvas.CellAt(14, 68).Style.Reverse ||
-		!canvas.CellAt(14, 71).Style.Reverse || !canvas.CellAt(14, 74).Style.Reverse ||
+		!canvas.CellAt(14, 71).Style.Reverse || canvas.CellAt(14, 74).Style.Reverse ||
 		canvas.CellAt(14, 62).Style.Reverse {
-		t.Fatal("expected 無/槓/胡/聽 reversed on 6-item action bar (and 吃 not reversed)")
+		t.Fatal("expected 無/槓/胡 reversed on 6-item action bar (and 吃/聽 not reversed when not pending or declared)")
 	}
 	if row16 := canvas.PlainRow(16, FrameCols); strings.Contains(row16, "5聽") || !strings.Contains(row16, "6九") {
 		t.Fatalf("expected only 6九 (not 5聽) in polymorphic sub-box row 16, got %q", row16)
@@ -336,6 +335,21 @@ func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T
 	if cx6 != 61 || cy6 != 16 {
 		t.Fatalf("action cursor for 6九 = (%d,%d), want (61,16)", cx6, cy6)
 	}
+	// PendingRiichi in ModePlay reverses ONLY (14, 74)「聽」while 0..4 stay normal.
+	pendingState := sampleTableRenderState()
+	pendingState.InputMode = InputModePlay
+	pendingState.PlaySub = PlaySubWaitThrow
+	pendingState.PendingRiichi = true
+	pendingCanvas, _, _ := RenderTableCanvas(pendingState)
+	if !pendingCanvas.CellAt(14, 74).Style.Reverse {
+		t.Fatal("expected (14,74) 聽 reversed when PendingRiichi=true")
+	}
+	for i := range 5 {
+		if pendingCanvas.CellAt(14, 59+3*i).Style.Reverse {
+			t.Fatalf("expected action %d non-reversed when only PendingRiichi=true", i)
+		}
+	}
+
 	// In monochrome mode, 2nd river row (row 7) MUST be Bold while 1st river row (row 5) is non-Bold.
 	if canvas.CellAt(5, 12).Style.Bold || !canvas.CellAt(7, 12).Style.Bold {
 		t.Fatalf("monochrome river alternating bold mismatch: row5=%+v row7=%+v", canvas.CellAt(5, 12).Style, canvas.CellAt(7, 12).Style)
@@ -354,6 +368,36 @@ func TestRenderTableCanvas_PolymorphicRightSubBoxAndMonochromeRiver(t *testing.T
 	}
 	if canvas.CellAt(16, 61).Rune != '2' || canvas.CellAt(16, 65).Rune != '3' || !canvas.CellAt(16, 65).Style.Reverse {
 		t.Fatalf("chow sub-box row 16 = %q", canvas.PlainRow(16, FrameCols))
+	}
+
+	// 3. Multi-Kong sub-box with 4 kongs slides viewport so Selected=2 and Selected=3 stay fully visible inside cols 61..73.
+	for _, tc := range []struct {
+		sel      int
+		wantLbl  string
+		wantRune rune
+	}{
+		{sel: 2, wantLbl: "3三萬", wantRune: '3'},
+		{sel: 3, wantLbl: "4四萬", wantRune: '4'},
+	} {
+		state.SubChoice = &SubChoiceState{
+			Kind:     SubChoiceKong,
+			Labels:   []string{"1一萬", "2二萬", "3三萬", "4四萬"},
+			Selected: tc.sel,
+		}
+		kc, kcx, kcy := RenderTableCanvas(state)
+		if kcy != 16 || kcx < 61 || kcx > 73 {
+			t.Fatalf("kong sel=%d cursor=(%d,%d), want row 16 col in [61,73]", tc.sel, kcx, kcy)
+		}
+		if kc.CellAt(16, kcx).Rune != tc.wantRune || !kc.CellAt(16, kcx).Style.Reverse {
+			t.Fatalf("kong sel=%d cell at cursor (%d,16) = %+v, want reversed %q", tc.sel, kcx, kc.CellAt(16, kcx), tc.wantRune)
+		}
+		row16 := kc.PlainRow(16, FrameCols)
+		if !strings.Contains(row16, tc.wantLbl) {
+			t.Fatalf("kong sel=%d row 16 = %q, want complete %q", tc.sel, row16, tc.wantLbl)
+		}
+		if w := kc.RowWidth(16, FrameCols); w != FrameCols {
+			t.Fatalf("kong sel=%d row 16 width = %d, want %d", tc.sel, w, FrameCols)
+		}
 	}
 }
 
@@ -447,7 +491,8 @@ func TestRenderTableCanvas_NoLingeringHighlightsWhenInactiveOrSettled(t *testing
 		ovState.Overlay = overlay
 		ovState.InputMode = InputModeAction
 		ovState.Snapshot.Riichi = map[rules.Seat]bool{ovState.ViewerSeat: true}
-		ovState.ActionOptions = ActionBarState{Active: true, CanPong: true, CanWin: true, CanRiichi: true, Selected: 0}
+		ovState.PendingRiichi = true
+		ovState.ActionOptions = ActionBarState{Active: true, CanPong: true, CanWin: true, Selected: 0}
 		ovState.PlaySub = PlaySubWaitThrow
 		ovState.SelectedTileIdx = 16
 		ovCanvas, _, _ := RenderTableCanvas(ovState)

@@ -15,7 +15,6 @@ const (
 	SubChoiceNone SubChoiceKind = iota
 	SubChoiceChow
 	SubChoiceKong
-	SubChoiceRiichi
 )
 
 // SubChoiceState holds the active multi-option choices shown in the right sub-box.
@@ -35,7 +34,6 @@ type ActionBarState struct {
 	CanPong          bool
 	CanKong          bool
 	CanWin           bool
-	CanRiichi        bool
 	CanNineTerminals bool
 	Selected         int // 0..4 for classic bar, 5 for Riichi, 6 for NineTerminals
 }
@@ -60,6 +58,7 @@ type TableRenderState struct {
 	PlaySub         PlaySubState
 	Overlay         OverlayKind
 	SelectedTileIdx int
+	PendingRiichi   bool
 	ActionOptions   ActionBarState
 	SubChoice       *SubChoiceState
 	LastDiscard     *LastDiscardDisplay
@@ -243,7 +242,7 @@ func actionBarAvailability(state TableRenderState) (avail [6]bool, active bool) 
 		active && act.CanPong,
 		active && act.CanKong,
 		active && act.CanWin,
-		noOverlay && ((active && act.CanRiichi) || selfRiichi),
+		noOverlay && (state.PendingRiichi || selfRiichi),
 	}
 	return avail, active
 }
@@ -289,10 +288,10 @@ func drawRightSubBoxFrame(c *Canvas, gs GlyphSet) {
 }
 
 func renderRightSubBox(c *Canvas, state TableRenderState, gs GlyphSet) int {
-	// Priority 1: Multi-option SubChoice (Chow / Kong / Riichi).
+	// Priority 1: Multi-option SubChoice (Chow / Kong).
 	if sc := state.SubChoice; sc != nil && sc.Kind != SubChoiceNone && len(sc.Labels) > 0 {
 		drawRightSubBoxFrame(c, gs)
-		return renderSubChoiceLabels(c, sc)
+		return renderSubChoiceLabels(c, sc, state.GlyphMode)
 	}
 
 	// Priority 2: First-round Nine Terminals self-declare badge (6九).
@@ -313,12 +312,30 @@ func renderRightSubBox(c *Canvas, state TableRenderState, gs GlyphSet) int {
 	return 61
 }
 
-func renderSubChoiceLabels(c *Canvas, sc *SubChoiceState) int {
+func renderSubChoiceLabels(c *Canvas, sc *SubChoiceState, mode GlyphMode) int {
+	if sc.Kind == SubChoiceChow {
+		cursorX := 61
+		for k, lbl := range sc.Labels {
+			col := 61 + 4*k
+			st := CellStyle{}
+			if k == sc.Selected {
+				st = CellStyle{Reverse: true, Bold: true}
+				cursorX = col
+			}
+			c.WriteStringClipped(16, col, 74-col, lbl, st)
+		}
+		return cursorX
+	}
+
+	const maxSubBoxWidth = 13 // cols 61..73
+	start := subChoiceViewportStart(sc.Labels, sc.Selected, mode, maxSubBoxWidth)
 	cursorX := 61
 	col := 61
-	for k, lbl := range sc.Labels {
-		if sc.Kind == SubChoiceChow {
-			col = 61 + 4*k
+	for k := start; k < len(sc.Labels); k++ {
+		lbl := sc.Labels[k]
+		lw := StringDisplayWidth(lbl, mode)
+		if k > start && col+lw > 74 {
+			break
 		}
 		st := CellStyle{}
 		if k == sc.Selected {
@@ -326,11 +343,30 @@ func renderSubChoiceLabels(c *Canvas, sc *SubChoiceState) int {
 			cursorX = col
 		}
 		w := c.WriteStringClipped(16, col, 74-col, lbl, st)
-		if sc.Kind != SubChoiceChow {
-			col += w + 1
-		}
+		col += w + 1
 	}
 	return cursorX
+}
+
+func subChoiceViewportStart(labels []string, selected int, mode GlyphMode, maxWidth int) int {
+	if selected <= 0 || selected >= len(labels) {
+		return 0
+	}
+	start := 0
+	for start < selected {
+		total := 0
+		for i := start; i <= selected; i++ {
+			if i > start {
+				total++
+			}
+			total += StringDisplayWidth(labels[i], mode)
+		}
+		if total <= maxWidth {
+			break
+		}
+		start++
+	}
+	return start
 }
 
 func renderExtraSelfDeclareOptions(c *Canvas, state TableRenderState) {

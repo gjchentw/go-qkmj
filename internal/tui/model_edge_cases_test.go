@@ -423,11 +423,9 @@ func TestModel_TableEventsPromptsSubChoicesAndAllSeatMelds(t *testing.T) {
 	selfDetail := rules.SelfDeclarePromptEvent{
 		Seat:               rules.Seat1,
 		CanSelfWin:         true,
-		CanRiichi:          true,
 		CanNineTerminals:   true,
 		ConcealedKongTiles: []rules.Tile{rules.Wan1},
 		AddedKongTiles:     []rules.Tile{rules.Suo5},
-		RiichiDiscardTiles: []rules.Tile{rules.Tong2, rules.Tong3},
 	}
 	snap := &rules.HandSnapshot{
 		RoundWind:         rules.WindEast,
@@ -494,7 +492,7 @@ func TestModel_TableEventsPromptsSubChoicesAndAllSeatMelds(t *testing.T) {
 		},
 		Hand: snap,
 	}})
-	if m.InputMode() != InputModeAction || !m.actionOpts.CanRiichi || !m.actionOpts.CanNineTerminals {
+	if m.InputMode() != InputModeAction || !m.actionOpts.CanKong || !m.actionOpts.CanNineTerminals {
 		t.Fatalf("expected snapshot sync to activate self-declare prompt, mode=%v opts=%+v", m.InputMode(), m.actionOpts)
 	}
 
@@ -534,31 +532,31 @@ func TestModel_TableEventsPromptsSubChoicesAndAllSeatMelds(t *testing.T) {
 		t.Fatalf("expected SelfDeclareAddedKong(Suo5), got %+v", submitted)
 	}
 
-	// Test multi-Riichi picker + single Riichi + NineTerminals + SelfWin + SelfPass.
+	// Pressing '5' in SelfDeclarePrompt submits SelfDeclarePass and enters ModePlay with pendingRiichi=true!
 	m.activateSelfDeclarePrompt(selfDetail)
-	m.Update(keyText("5"))
-	if m.subChoice == nil || m.subChoice.Kind != SubChoiceRiichi {
-		t.Fatalf("expected SubChoiceRiichi")
+	_, riichiPassCmd := m.Update(keyText("5"))
+	pumpCmd(t, m, riichiPassCmd)
+	if submitted[len(submitted)-1].Kind != rules.ActionSelfDeclare || submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclarePass {
+		t.Fatalf("pressing 5 in SelfDeclarePrompt submitted %+v, want SelfDeclarePass", submitted[len(submitted)-1])
 	}
-	_, riichiCmd := m.Update(keyText("2"))
-	pumpCmd(t, m, riichiCmd)
-	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareRiichi || submitted[len(submitted)-1].Tile != rules.Tong3 {
-		t.Fatalf("expected SelfDeclareRiichi(Tong3), got %+v", submitted[len(submitted)-1])
+	if m.InputMode() != InputModePlay || m.playSub != PlaySubWaitThrow || !m.pendingRiichi {
+		t.Fatalf("after pressing 5 in SelfDeclarePrompt: mode=%v playSub=%v pendingRiichi=%v", m.InputMode(), m.playSub, m.pendingRiichi)
+	}
+	// Discarding from hand while pendingRiichi=true attaches DeclareRiichi=true and clears pendingRiichi.
+	_, discCmd := m.Update(keyCode(tea.KeyEnter))
+	pumpCmd(t, m, discCmd)
+	if last := submitted[len(submitted)-1]; last.Kind != rules.ActionDiscard || last.Tile != rules.Tong3 || !last.DeclareRiichi {
+		t.Fatalf("discard after pendingRiichi = %+v, want ActionDiscard(Tong3, DeclareRiichi=true)", last)
+	}
+	if m.pendingRiichi {
+		t.Fatal("pendingRiichi must clear after discard")
 	}
 
-	// Single Riichi submits directly.
+	// Single Kong and NineTerminals submit directly.
 	singleSelf := rules.SelfDeclarePromptEvent{
-		Seat:               rules.Seat1,
-		CanRiichi:          true,
-		CanNineTerminals:   true,
-		AddedKongTiles:     []rules.Tile{rules.Wan1},
-		RiichiDiscardTiles: []rules.Tile{rules.Tong2},
-	}
-	m.activateSelfDeclarePrompt(singleSelf)
-	_, r1 := m.Update(keyText("5"))
-	pumpCmd(t, m, r1)
-	if submitted[len(submitted)-1].SelfDeclare != rules.SelfDeclareRiichi {
-		t.Fatalf("expected direct SelfDeclareRiichi")
+		Seat:             rules.Seat1,
+		CanNineTerminals: true,
+		AddedKongTiles:   []rules.Tile{rules.Wan1},
 	}
 	m.activateSelfDeclarePrompt(singleSelf)
 	_, k1 := m.Update(keyText("3"))
@@ -1545,6 +1543,166 @@ func TestModel_OpeningCursorRightmostAndMeldClearsLastDiscard(t *testing.T) {
 					t.Fatalf("after %s MeldDeclaredEvent row 16 still contains discard box: %q", tc.name, rowAfter)
 				}
 			})
+		}
+	})
+}
+
+func TestModel_RiichiKey5Toggle_DiscardAttachedAndRejected(t *testing.T) {
+	t.Parallel()
+
+	newPlayingModel := func(t *testing.T) (*Model, *[]rules.PlayerAction) {
+		t.Helper()
+		var submitted []rules.PlayerAction
+		m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.submitActionFn = func(_ context.Context, a rules.PlayerAction) error {
+			submitted = append(submitted, a)
+			return nil
+		}
+		m.phase = PhaseLobby
+		m.inputMode = InputModeTalk
+		m.attachTable(lobby.TableAttachedEvent{
+			TableID:      "t1",
+			HostUsername: "Alice",
+			Seat:         rules.Seat1,
+			Summary: table.Summary{
+				TableID: "t1",
+				State:   table.StatePlaying,
+				Seats: []table.SeatSummary{
+					{Seat: rules.Seat1, Username: "Alice"},
+					{Seat: rules.Seat2, Username: "Bob"},
+					{Seat: rules.Seat3, Username: "Carol"},
+					{Seat: rules.Seat4, Username: "Dave"},
+				},
+			},
+		})
+		m.Update(tableSnapshotMsg{tableID: "t1", seq: m.snapshotSeq, view: table.PlayerView{
+			Table: m.tableSummary,
+			Hand: &rules.HandSnapshot{
+				Dealer:      rules.Seat1,
+				CurrentTurn: rules.Seat1,
+				TurnPhase:   rules.PhaseWaitDiscard,
+				Riichi:      map[rules.Seat]bool{},
+				Seats: map[rules.Seat]rules.SeatPublicView{
+					rules.Seat1: {Seat: rules.Seat1, SeatWind: rules.WindEast, ConcealedCount: 17},
+					rules.Seat2: {Seat: rules.Seat2, SeatWind: rules.WindSouth, ConcealedCount: 16},
+					rules.Seat3: {Seat: rules.Seat3, SeatWind: rules.WindWest, ConcealedCount: 16},
+					rules.Seat4: {Seat: rules.Seat4, SeatWind: rules.WindNorth, ConcealedCount: 16},
+				},
+				Private: rules.PlayerPrivateView{
+					Seat: rules.Seat1,
+					Concealed: []rules.Tile{
+						rules.Wan1, rules.Wan2, rules.Wan3, rules.Wan4, rules.Wan5, rules.Wan6, rules.Wan7, rules.Wan8, rules.Wan9,
+						rules.Suo1, rules.Suo2, rules.Suo3, rules.Suo4, rules.Suo5, rules.Suo6, rules.Suo7,
+						rules.GreenDragon,
+					},
+					LastDrawn: rules.GreenDragon,
+				},
+			},
+		}})
+		return m, &submitted
+	}
+
+	t.Run("key_5_toggles_pending_riichi_and_attaches_to_quick_letter_discard", func(t *testing.T) {
+		t.Parallel()
+		m, submitted := newPlayingModel(t)
+
+		// Press 5 -> pendingRiichi=true, (14,74) reversed, cursor stays on Q (45,15).
+		m.Update(keyText("5"))
+		if !m.pendingRiichi {
+			t.Fatal("pressing 5 in PlaySubWaitThrow must enable pendingRiichi")
+		}
+		c1, cx1, cy1 := m.RenderCanvas()
+		if cx1 != 45 || cy1 != 15 {
+			t.Fatalf("cursor after pressing 5 = (%d,%d), want (45,15)", cx1, cy1)
+		}
+		if !c1.CellAt(14, 74).Style.Reverse {
+			t.Fatal("(14,74) 聽 must be reversed while pendingRiichi=true")
+		}
+
+		// Press 5 again -> cancels pendingRiichi.
+		m.Update(keyText("5"))
+		if m.pendingRiichi {
+			t.Fatal("second 5 must cancel pendingRiichi")
+		}
+		c2, _, _ := m.RenderCanvas()
+		if c2.CellAt(14, 74).Style.Reverse {
+			t.Fatal("(14,74) 聽 must NOT be reversed after canceling pendingRiichi")
+		}
+
+		// Press 5 then press 'c' -> submits ActionDiscard(Wan3, DeclareRiichi=true) and clears pendingRiichi.
+		m.Update(keyText("5"))
+		_, cmd := m.Update(keyText("c"))
+		if cmd == nil {
+			t.Fatal("pressing c returned nil cmd")
+		}
+		_ = cmd()
+		if len(*submitted) != 1 || (*submitted)[0].Kind != rules.ActionDiscard || (*submitted)[0].Tile != rules.Wan3 || !(*submitted)[0].DeclareRiichi {
+			t.Fatalf("submitted = %+v, want [ActionDiscard(Wan3, DeclareRiichi=true)]", *submitted)
+		}
+		if m.pendingRiichi {
+			t.Fatal("pendingRiichi must clear after submitting discard")
+		}
+	})
+
+	t.Run("key_5_ignored_when_not_throwing_or_already_riichi_or_claim_window", func(t *testing.T) {
+		t.Parallel()
+		m, submitted := newPlayingModel(t)
+
+		// PlaySubWaitDraw -> 5 ignored.
+		m.playSub = PlaySubWaitDraw
+		m.Update(keyText("5"))
+		if m.pendingRiichi {
+			t.Fatal("5 in PlaySubWaitDraw must be ignored")
+		}
+
+		// PlaySubWait -> 5 ignored.
+		m.playSub = PlaySubWait
+		m.Update(keyText("5"))
+		if m.pendingRiichi {
+			t.Fatal("5 in PlaySubWait must be ignored")
+		}
+
+		// ClaimPrompt (opponent discard) -> 5 ignored.
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.ClaimPromptEvent{
+			Seat:        rules.Seat1,
+			WindowKind:  rules.ClaimWindowDiscard,
+			TriggerSeat: rules.Seat3,
+			TriggerTile: rules.Wan5,
+			Options:     []rules.ClaimKind{rules.ClaimPong},
+		}}})
+		m.Update(keyText("5"))
+		if m.pendingRiichi || len(*submitted) != 0 {
+			t.Fatalf("5 during ClaimPrompt must be ignored: pending=%v submitted=%+v", m.pendingRiichi, *submitted)
+		}
+
+		// Already Riichi -> 5 ignored.
+		m.clearActionPrompts()
+		m.selfRiichi = true
+		m.playSub = PlaySubWaitThrow
+		m.Update(keyText("5"))
+		if m.pendingRiichi {
+			t.Fatal("5 when selfRiichi=true must be ignored")
+		}
+	})
+
+	t.Run("riichi_rejected_event_clears_pending_and_shows_private_notice", func(t *testing.T) {
+		t.Parallel()
+		m, _ := newPlayingModel(t)
+		m.pendingRiichi = true
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.RiichiRejectedEvent{Seat: rules.Seat1}}})
+		if m.pendingRiichi {
+			t.Fatal("RiichiRejectedEvent must clear pendingRiichi")
+		}
+		if len(m.messages) == 0 {
+			t.Fatal("expected rejection notice appended to messages")
+		}
+		last := m.messages[len(m.messages)-1]
+		if !last.IsError || !strings.Contains(last.Text, "沒有聽牌") || !strings.Contains(last.Text, "無效") {
+			t.Fatalf("unexpected RiichiRejectedEvent notice: %+v", last)
 		}
 	})
 }

@@ -41,12 +41,12 @@ func TestPlayerAction_Validate(t *testing.T) {
 			},
 		},
 		{
-			name: "valid self declare riichi with discard tile",
+			name: "valid discard with declare riichi",
 			action: rules.PlayerAction{
-				Seat:        rules.Seat2,
-				Kind:        rules.ActionSelfDeclare,
-				SelfDeclare: rules.SelfDeclareRiichi,
-				Tile:        rules.Suo9,
+				Seat:          rules.Seat2,
+				Kind:          rules.ActionDiscard,
+				Tile:          rules.Suo9,
+				DeclareRiichi: true,
 			},
 		},
 		{
@@ -104,21 +104,31 @@ func TestPlayerAction_Validate(t *testing.T) {
 			wantErr: rules.ErrInvalidAction,
 		},
 		{
-			name: "riichi missing discard tile rejected",
+			name: "declare riichi on draw rejected",
 			action: rules.PlayerAction{
-				Seat:        rules.Seat1,
-				Kind:        rules.ActionSelfDeclare,
-				SelfDeclare: rules.SelfDeclareRiichi,
+				Seat:          rules.Seat1,
+				Kind:          rules.ActionDraw,
+				DeclareRiichi: true,
 			},
 			wantErr: rules.ErrInvalidAction,
 		},
 		{
-			name: "riichi flower discard tile rejected",
+			name: "declare riichi on self declare rejected",
 			action: rules.PlayerAction{
-				Seat:        rules.Seat1,
-				Kind:        rules.ActionSelfDeclare,
-				SelfDeclare: rules.SelfDeclareRiichi,
-				Tile:        rules.FlowerSpring,
+				Seat:          rules.Seat1,
+				Kind:          rules.ActionSelfDeclare,
+				SelfDeclare:   rules.SelfDeclarePass,
+				DeclareRiichi: true,
+			},
+			wantErr: rules.ErrInvalidAction,
+		},
+		{
+			name: "discard flower with declare riichi rejected",
+			action: rules.PlayerAction{
+				Seat:          rules.Seat1,
+				Kind:          rules.ActionDiscard,
+				Tile:          rules.FlowerSpring,
+				DeclareRiichi: true,
 			},
 			wantErr: rules.ErrInvalidAction,
 		},
