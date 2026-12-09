@@ -162,18 +162,18 @@ func (s *StateTracker) RecentPublicEvents() []string {
 func (s *StateTracker) TablePublicSnapshot() string {
 	var parts []string
 	if len(s.view.River) > 0 {
-		parts = append(parts, fmt.Sprintf("第 %d 巡", len(s.view.River)/4+1))
+		parts = append(parts, fmt.Sprintf("第 %d 輪", len(s.view.River)/4+1))
 	}
 	for _, seat := range rules.AllSeats {
 		role := s.RelativeRole(seat)
 		if n := len(s.view.PublicMelds[seat]); n >= 2 {
-			parts = append(parts, fmt.Sprintf("%s%d 副露", role, n))
+			parts = append(parts, fmt.Sprintf("%s已吃碰槓 %d 組", role, n))
 		}
 		if n := len(s.view.PublicFlowers[seat]); n >= 2 {
 			parts = append(parts, fmt.Sprintf("%s%d 花", role, n))
 		}
 		if (seat == s.seat && s.view.SelfRiichi) || s.view.OpponentRiichi[seat] {
-			parts = append(parts, role+"立直中")
+			parts = append(parts, role+"聽牌中")
 		}
 	}
 	return strings.Join(parts, "｜")
@@ -712,7 +712,7 @@ func (s *StateTracker) applyMeldDeclared(e rules.MeldDeclaredEvent) {
 func formatPublicMeldSummary(role string, meld rules.PublicMeld, meldCount int) string {
 	suffix := ""
 	if meldCount > 0 {
-		suffix = fmt.Sprintf("（第 %d 副露）", meldCount)
+		suffix = fmt.Sprintf("（第 %d 組吃碰槓）", meldCount)
 	}
 	switch meld.Kind {
 	case rules.MeldConcealedKong:
@@ -730,9 +730,9 @@ func formatPublicMeldSummary(role string, meld rules.PublicMeld, meldCount int) 
 	case rules.MeldAddedKong:
 		return formatSingleTileMeld(role, "加槓", "加槓", meld.Tiles, suffix)
 	case rules.MeldUnknown:
-		return role + "宣告鳴牌" + suffix
+		return role + "吃碰槓" + suffix
 	default:
-		return role + "宣告鳴牌" + suffix
+		return role + "吃碰槓" + suffix
 	}
 }
 
@@ -756,14 +756,14 @@ func joinValidTileNames(tiles []rules.Tile) string {
 func formatRiichiSummary(role string, isSelf, isTianTing bool) string {
 	if isSelf {
 		if isTianTing {
-			return "自己宣告天聽立直"
+			return "自己宣告天聽"
 		}
-		return "自己宣告聽牌立直"
+		return "自己宣告聽牌"
 	}
 	if isTianTing {
-		return role + "宣告天聽立直了"
+		return role + "宣告天聽了"
 	}
-	return role + "宣告立直了"
+	return role + "宣告聽牌了"
 }
 
 func (s *StateTracker) applySelfMeld(meld rules.PublicMeld, claimedTile rules.Tile) {

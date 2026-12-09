@@ -394,7 +394,7 @@ func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *test
 	}})
 	st.Apply(table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat4, IsTianTing: true}})
 
-	// Add 8 discards so River pace is 第 3 巡.
+	// Add 8 discards so River pace is 第 3 輪.
 	for range 8 {
 		st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat3, Tile: rules.Tong1}})
 	}
@@ -407,7 +407,10 @@ func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *test
 	if strings.Contains(joined, "白板") || strings.Contains(joined, "alice_secret") {
 		t.Fatalf("RecentPublicEvents leaked concealed kong face or username:\n%s", joined)
 	}
-	for _, want := range []string{"莊家（上家）", "二萬三萬四萬", "暗槓", "加槓五索", "對家", "天聽立直"} {
+	if nonTaiwanMahjongExpr.MatchString(joined) {
+		t.Fatalf("RecentPublicEvents contained non-Taiwanese Mahjong term:\n%s", joined)
+	}
+	for _, want := range []string{"莊家（上家）", "二萬三萬四萬", "暗槓", "加槓五索", "對家", "宣告天聽"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("RecentPublicEvents missing %q:\n%s", want, joined)
 		}
@@ -418,7 +421,10 @@ func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *test
 	if strings.Contains(snap, "alice_secret") || strings.Contains(snap, "白板") {
 		t.Fatalf("TablePublicSnapshot leaked username or concealed face: %q", snap)
 	}
-	for _, want := range []string{"第 3 巡", "莊家（上家）2 副露", "莊家（上家）3 花", "對家立直中"} {
+	if nonTaiwanMahjongExpr.MatchString(snap) {
+		t.Fatalf("TablePublicSnapshot contained non-Taiwanese Mahjong term: %q", snap)
+	}
+	for _, want := range []string{"第 3 輪", "莊家（上家）已吃碰槓 2 組", "莊家（上家）3 花", "對家聽牌中"} {
 		if !strings.Contains(snap, want) {
 			t.Fatalf("TablePublicSnapshot missing %q: %q", want, snap)
 		}

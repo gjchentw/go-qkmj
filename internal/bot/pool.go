@@ -2,11 +2,14 @@ package bot
 
 import (
 	"context"
+	crand "crypto/rand"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
@@ -14,6 +17,7 @@ import (
 type poolConfig struct {
 	accountLoader AccountLoader
 	botOpts       []Option
+	rng           rand.Source
 	logger        *slog.Logger
 }
 
@@ -42,6 +46,17 @@ func WithPoolBotOptions(opts ...Option) PoolOption {
 	}
 }
 
+// WithPoolRNG injects a rand.Source used to uniformly pick among unoccupied AI bot accounts.
+func WithPoolRNG(src rand.Source) PoolOption {
+	return func(c *poolConfig) error {
+		if src == nil {
+			return fmt.Errorf("pool rng source must not be nil: %w", ErrInvalidConfig)
+		}
+		c.rng = src
+		return nil
+	}
+}
+
 // WithPoolLogger injects a structured logger for pool diagnostics.
 func WithPoolLogger(logger *slog.Logger) PoolOption {
 	return func(c *poolConfig) error {
@@ -64,6 +79,7 @@ type Pool struct {
 	mu       sync.Mutex
 	accounts []table.PlayerIdentity
 	inUse    map[string]bool
+	rng      *rand.Rand
 }
 
 var _ table.BotFactory = (*Pool)(nil)
@@ -105,6 +121,11 @@ func NewPool(accounts []table.PlayerIdentity, policy DecisionPolicy, opts ...Poo
 		cleaned = append(cleaned, acc)
 	}
 
+	rngSrc := cfg.rng
+	if rngSrc == nil {
+		rngSrc = defaultCryptoSeededPoolRNG()
+	}
+
 	return &Pool{
 		policy:        policy,
 		accountLoader: cfg.accountLoader,
@@ -112,7 +133,18 @@ func NewPool(accounts []table.PlayerIdentity, policy DecisionPolicy, opts ...Poo
 		logger:        cfg.logger,
 		accounts:      cleaned,
 		inUse:         make(map[string]bool, len(cleaned)),
+		//nolint:gosec // Non-cryptographic RNG for random free bot selection; seeded via crypto/rand by default and injectable for tests.
+		rng: rand.New(rngSrc),
 	}, nil
+}
+
+func defaultCryptoSeededPoolRNG() rand.Source {
+	var seed [32]byte
+	if _, err := crand.Read(seed[:]); err != nil {
+		now := uint64(time.Now().UnixNano())
+		return rand.NewPCG(now, now^0x9e3779b97f4a7c15)
+	}
+	return rand.NewChaCha8(seed)
 }
 
 // NewGooglePool constructs a single shared GoogleClient (requiring a non-empty GEMINI_API_KEY)
@@ -138,7 +170,7 @@ func NewGooglePool(
 	return pool, client, nil
 }
 
-// AcquireBot reserves an unoccupied, non-excluded AI bot account and returns a fresh Bot handle.
+// AcquireBot reserves a random unoccupied, non-excluded AI bot account and returns a fresh Bot handle.
 func (p *Pool) AcquireBot(ctx context.Context, _ string, excludeUsernames []string) (table.BotHandle, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -200,15 +232,21 @@ func (p *Pool) reserveAccount(refreshed map[string]int, excluded map[string]bool
 			}
 		}
 	}
+	candidates := make([]table.PlayerIdentity, 0, len(p.accounts))
 	for _, acc := range p.accounts {
 		lower := strings.ToLower(acc.Username)
 		if p.inUse[lower] || excluded[lower] {
 			continue
 		}
-		p.inUse[lower] = true
-		return acc, lower, true
+		candidates = append(candidates, acc)
 	}
-	return table.PlayerIdentity{}, "", false
+	if len(candidates) == 0 {
+		return table.PlayerIdentity{}, "", false
+	}
+	chosen = candidates[p.rng.IntN(len(candidates))]
+	key = strings.ToLower(chosen.Username)
+	p.inUse[key] = true
+	return chosen, key, true
 }
 
 // ReleaseBot stops the bot defensively (outside the mutex) and returns its account to the pool.

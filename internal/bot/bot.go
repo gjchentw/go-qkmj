@@ -618,19 +618,19 @@ func buildHandEndedBanter(tracker *StateTracker, base BanterContext, e rules.Han
 func formatHandDrawSummary(reason rules.HandEndReason) string {
 	switch reason {
 	case rules.HandEndExhausted:
-		return "本局海底流局"
+		return "本局海底臭莊（流局）"
 	case rules.HandEndFourWinds:
-		return "本局四風連打流局"
+		return "本局四風連打臭莊（流局）"
 	case rules.HandEndFourKongs:
-		return "本局四槓散了流局"
+		return "本局四槓散了臭莊（流局）"
 	case rules.HandEndTripleRon:
-		return "本局三家和了流局"
+		return "本局三家胡牌臭莊（流局）"
 	case rules.HandEndNineTerminals:
-		return "本局九種九牌流局"
+		return "本局九種九牌臭莊（流局）"
 	case rules.HandEndUnknown, rules.HandEndWin, rules.HandEndAborted:
-		return "本局流局"
+		return "本局臭莊（流局）"
 	default:
-		return "本局流局"
+		return "本局臭莊（流局）"
 	}
 }
 
@@ -700,7 +700,11 @@ func formatScoreFanDetail(totalFan int, fans []rules.Fan) string {
 		if f.Name == "" {
 			continue
 		}
-		names = append(names, f.Name)
+		name := f.Name
+		if name == "立直" {
+			name = "聽牌"
+		}
+		names = append(names, name)
 		if len(names) >= maxListedFans {
 			break
 		}

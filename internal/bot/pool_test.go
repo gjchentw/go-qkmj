@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -287,4 +288,202 @@ func TestPool_RealTableIntegration_MultiHandMatchWithGoogleClient(t *testing.T) 
 	if got := pool.InUseCount(); got != 0 {
 		t.Fatalf("expected 0 bots still in use after table close, got %d", got)
 	}
+}
+
+func TestPool_RandomSelectionOfFreeBots(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil RNG option fails validation", func(t *testing.T) {
+		t.Parallel()
+		if _, err := NewPool(sampleBotAccounts(2), NewHeuristicPolicy(), WithPoolRNG(nil)); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("WithPoolRNG(nil) err = %v, want ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("deterministic RNG selects non-sequentially without duplicates", func(t *testing.T) {
+		t.Parallel()
+
+		acquireOrder := func(seed1, seed2 uint64) []string {
+			pool, err := NewPool(
+				sampleBotAccounts(10),
+				NewHeuristicPolicy(),
+				WithPoolRNG(rand.NewPCG(seed1, seed2)),
+			)
+			if err != nil {
+				t.Fatalf("NewPool(): %v", err)
+			}
+			got := make([]string, 0, 10)
+			handles := make([]table.BotHandle, 0, 10)
+			seen := make(map[string]bool, 10)
+			for range 10 {
+				h, acqErr := pool.AcquireBot(t.Context(), "tbl", nil)
+				if acqErr != nil {
+					t.Fatalf("AcquireBot(): %v", acqErr)
+				}
+				name := h.Identity().Username
+				if seen[name] {
+					t.Fatalf("duplicate bot %q acquired", name)
+				}
+				seen[name] = true
+				got = append(got, name)
+				handles = append(handles, h)
+			}
+			for _, h := range handles {
+				pool.ReleaseBot(h)
+			}
+			return got
+		}
+
+		sequential := make([]string, 10)
+		for i := range 10 {
+			sequential[i] = fmt.Sprintf("QKMJ%d", i)
+		}
+
+		orderA := acquireOrder(42, 99)
+		orderB := acquireOrder(123, 456)
+		if slices.Equal(orderA, sequential) {
+			t.Fatalf("expected non-sequential bot selection, got sequential %v", orderA)
+		}
+		if slices.Equal(orderA, orderB) {
+			t.Fatalf("expected distinct RNG seeds to produce different orders, both got %v", orderA)
+		}
+	})
+
+	t.Run("respects exclusions and re-includes released bots in random candidates", func(t *testing.T) {
+		t.Parallel()
+
+		pool, err := NewPool(
+			sampleBotAccounts(10),
+			NewHeuristicPolicy(),
+			WithPoolRNG(rand.NewPCG(7, 13)),
+		)
+		if err != nil {
+			t.Fatalf("NewPool(): %v", err)
+		}
+
+		excluded := []string{"QKMJ0", "QKMJ1", "QKMJ2", "QKMJ3", "QKMJ4", "QKMJ5", "QKMJ6"}
+		allowed := map[string]bool{"QKMJ7": true, "QKMJ8": true, "QKMJ9": true}
+		held := make([]table.BotHandle, 0, 3)
+		for range 3 {
+			h, acqErr := pool.AcquireBot(t.Context(), "tbl", excluded)
+			if acqErr != nil {
+				t.Fatalf("AcquireBot(excluded): %v", acqErr)
+			}
+			if !allowed[h.Identity().Username] {
+				t.Fatalf("acquired excluded bot %q", h.Identity().Username)
+			}
+			held = append(held, h)
+		}
+		if _, err := pool.AcquireBot(t.Context(), "tbl", excluded); !errors.Is(err, ErrNoAvailableBot) {
+			t.Fatalf("expected ErrNoAvailableBot when all non-excluded are in use, got %v", err)
+		}
+
+		// Release two of the three bots and verify repeated acquire/release samples both released accounts.
+		rel1Name := held[0].Identity().Username
+		rel2Name := held[1].Identity().Username
+		pool.ReleaseBot(held[0])
+		pool.ReleaseBot(held[1])
+		defer pool.ReleaseBot(held[2])
+
+		picked := make(map[string]int, 2)
+		for range 40 {
+			h, acqErr := pool.AcquireBot(t.Context(), "tbl", excluded)
+			if acqErr != nil {
+				t.Fatalf("re-AcquireBot(): %v", acqErr)
+			}
+			name := h.Identity().Username
+			if name != rel1Name && name != rel2Name {
+				t.Fatalf("unexpected bot %q, want %q or %q", name, rel1Name, rel2Name)
+			}
+			picked[name]++
+			pool.ReleaseBot(h)
+		}
+		if picked[rel1Name] == 0 || picked[rel2Name] == 0 {
+			t.Fatalf("expected both released bots to be randomly chosen, got counts=%v", picked)
+		}
+	})
+
+	t.Run("concurrent acquires under race detector produce zero duplicates", func(t *testing.T) {
+		t.Parallel()
+
+		pool, err := NewPool(
+			sampleBotAccounts(10),
+			NewHeuristicPolicy(),
+			WithPoolRNG(rand.NewPCG(99, 101)),
+		)
+		if err != nil {
+			t.Fatalf("NewPool(): %v", err)
+		}
+
+		var (
+			wg      sync.WaitGroup
+			mu      sync.Mutex
+			handles = make([]table.BotHandle, 0, 10)
+			seen    = make(map[string]bool, 10)
+		)
+		for range 10 {
+			wg.Go(func() {
+				h, acqErr := pool.AcquireBot(t.Context(), "tbl", nil)
+				if acqErr != nil {
+					t.Errorf("concurrent AcquireBot(): %v", acqErr)
+					return
+				}
+				mu.Lock()
+				name := h.Identity().Username
+				if seen[name] {
+					t.Errorf("duplicate concurrent bot %q", name)
+				}
+				seen[name] = true
+				handles = append(handles, h)
+				mu.Unlock()
+			})
+		}
+		wg.Wait()
+
+		if len(seen) != 10 {
+			t.Fatalf("acquired %d unique bots, want 10", len(seen))
+		}
+		for _, h := range handles {
+			pool.ReleaseBot(h)
+		}
+		if got := pool.InUseCount(); got != 0 {
+			t.Fatalf("InUseCount() = %d after releasing all, want 0", got)
+		}
+	})
+
+	t.Run("default crypto-seeded RNG varies across fresh pools instead of sequential QKMJ0..QKMJ2", func(t *testing.T) {
+		t.Parallel()
+
+		distinctFirst := make(map[string]bool)
+		nonSequentialFound := false
+		for range 20 {
+			pool, err := NewPool(sampleBotAccounts(10), NewHeuristicPolicy())
+			if err != nil {
+				t.Fatalf("NewPool(): %v", err)
+			}
+			var got [3]string
+			var handles [3]table.BotHandle
+			for i := range 3 {
+				h, acqErr := pool.AcquireBot(t.Context(), "tbl", nil)
+				if acqErr != nil {
+					t.Fatalf("AcquireBot(%d): %v", i, acqErr)
+				}
+				got[i] = h.Identity().Username
+				handles[i] = h
+			}
+			for _, h := range handles {
+				pool.ReleaseBot(h)
+			}
+			distinctFirst[got[0]] = true
+			if got != [3]string{"QKMJ0", "QKMJ1", "QKMJ2"} {
+				nonSequentialFound = true
+			}
+		}
+		if !nonSequentialFound {
+			t.Fatal("all 20 fresh pools returned sequential [QKMJ0 QKMJ1 QKMJ2]")
+		}
+		if len(distinctFirst) < 2 {
+			t.Fatalf("expected default RNG to vary first summoned bot across 20 pools, only saw %v", distinctFirst)
+		}
+	})
 }

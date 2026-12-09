@@ -302,7 +302,7 @@ func TestBanterMoodDiversityAndPublicTension(t *testing.T) {
 		MoodHint:          "小得意慶祝今晚宵夜加菜",
 		EventSummary:      "自己胡牌（7 台）",
 	})
-	for _, want := range []string{"連莊", "尾盤", "大牌", "小得意慶祝今晚宵夜加菜"} {
+	for _, want := range []string{"連莊", "海底", "大牌", "小得意慶祝今晚宵夜加菜"} {
 		if !strings.Contains(userPrompt, want) {
 			t.Fatalf("user prompt missing dramatic tension/mood %q:\n%s", want, userPrompt)
 		}
@@ -371,6 +371,84 @@ func TestBuildBanterPrompts_NaturalTaiwaneseVoiceAndNoMemeCliches(t *testing.T) 
 	}
 }
 
+func TestBuildBanterPrompts_TaiwanMahjongTerminologyOnly(t *testing.T) {
+	t.Parallel()
+
+	forbiddenNonTW := []string{
+		"立直", "鳴牌", "副露", "放銃", "出銃", "榮和",
+		"點炮", "放炮", "牌山", "牌河", "巡目", "那巡", "這巡",
+		"切得", "振聽", "役滿", "滿貫", "跳滿", "倍滿", "寶牌",
+		"點棒", "食糊", "食胡", "截胡", "流局滿貫", "糊牌",
+	}
+
+	// System prompt must explicitly mandate authentic Taiwanese Mahjong table talk
+	// and forbid Japanese / Mainland / Hong Kong Mahjong terminology.
+	sysPrompt, _ := BuildBanterPrompts(BanterContext{
+		BotUsername: "QKMJ0",
+		Persona:     PersonaFor("QKMJ0"),
+		Trigger:     BanterTriggerMatchStart,
+		RoundWind:   rules.WindEast,
+	})
+	for _, mustContain := range []string{
+		"台灣麻將談話用語",
+		"聽牌", "報聽", "放槍", "自摸", "臭莊", "牌牆", "海底", "幾台",
+		"嚴禁使用", "立直", "鳴牌", "放銃", "點炮", "牌山",
+	} {
+		if !strings.Contains(sysPrompt, mustContain) {
+			t.Fatalf("system prompt missing Taiwan Mahjong terminology guidance %q:\n%s", mustContain, sysPrompt)
+		}
+	}
+
+	// All 10 built-in personas + fallback must contain zero non-Taiwanese Mahjong terms.
+	names := make([]string, 0, 11)
+	for i := range 10 {
+		names = append(names, fmt.Sprintf("QKMJ%d", i))
+	}
+	names = append(names, "CustomBot")
+	for _, name := range names {
+		p := PersonaFor(name)
+		fields := append([]string{p.Title, p.Background, p.Personality, p.SpeechStyle}, p.Examples...)
+		for _, field := range fields {
+			for _, bad := range forbiddenNonTW {
+				if strings.Contains(field, bad) {
+					t.Fatalf("persona %s field %q contains non-Taiwanese Mahjong term %q", name, field, bad)
+				}
+			}
+		}
+	}
+
+	// Every trigger description, mood pool entry, and generated user prompt must be free of non-TW terms.
+	for kind := BanterTriggerUnknown; kind <= BanterTriggerBotChat; kind++ {
+		desc := banterTriggerDescription(kind)
+		for _, bad := range forbiddenNonTW {
+			if strings.Contains(desc, bad) {
+				t.Fatalf("banterTriggerDescription(%v) = %q contains non-Taiwanese Mahjong term %q", kind, desc, bad)
+			}
+		}
+		for _, mood := range moodPoolForTrigger(kind) {
+			for _, bad := range forbiddenNonTW {
+				if strings.Contains(mood, bad) {
+					t.Fatalf("moodPoolForTrigger(%v) entry %q contains non-Taiwanese Mahjong term %q", kind, mood, bad)
+				}
+			}
+		}
+		_, userPrompt := BuildBanterPrompts(BanterContext{
+			BotUsername:       "QKMJ0",
+			Persona:           PersonaFor("QKMJ0"),
+			Trigger:           kind,
+			RoundWind:         rules.WindEast,
+			DealerStreak:      2,
+			DrawableRemaining: 10,
+			TotalFan:          6,
+		})
+		for _, bad := range forbiddenNonTW {
+			if strings.Contains(userPrompt, bad) {
+				t.Fatalf("user prompt for trigger %v contains non-Taiwanese Mahjong term %q:\n%s", kind, bad, userPrompt)
+			}
+		}
+	}
+}
+
 func TestSanitizeBanter(t *testing.T) {
 	t.Parallel()
 
@@ -409,6 +487,56 @@ func TestSanitizeBanter(t *testing.T) {
 			raw:  "  \n\t ",
 			want: "",
 		},
+		{
+			name: "blocks Japanese riichi term silently",
+			raw:  "對家立直了大家小心一點",
+			want: "",
+		},
+		{
+			name: "blocks Japanese meld and wall terms silently",
+			raw:  "這手鳴牌太快了牌山都快空了",
+			want: "",
+		},
+		{
+			name: "blocks Japanese deal-in and ron terms silently",
+			raw:  "剛才放銃給下家榮和真可惜",
+			want: "",
+		},
+		{
+			name: "blocks Mainland point-cannon term silently",
+			raw:  "哎呀不小心點炮了啦",
+			want: "",
+		},
+		{
+			name: "blocks Japanese scoring and furiten terms silently",
+			raw:  "這把振聽不然就要跳滿了",
+			want: "",
+		},
+		{
+			name: "blocks Hong Kong and Mainland win terms silently",
+			raw:  "恭喜上家順利食糊截胡成功",
+			want: "",
+		},
+		{
+			name: "blocks non-TW spelling 糊牌 and 副露 silently",
+			raw:  "剛才副露兩組就準備糊牌了",
+			want: "",
+		},
+		{
+			name: "allows authentic Taiwanese Mahjong talk",
+			raw:  "這把門清自摸三台，剛剛差點就臭莊了！",
+			want: "這把門清自摸三台，剛剛差點就臭莊了！",
+		},
+		{
+			name: "no false positive on 隨和牌友 or 我和牌友",
+			raw:  "我和牌友都是隨和牌友，開心打牌啦",
+			want: "我和牌友都是隨和牌友，開心打牌啦",
+		},
+		{
+			name: "no false positive on 自摸和連莊, 一番好意, 一切順利",
+			raw:  "自摸和連莊都來了，謝謝一番好意一切順利",
+			want: "自摸和連莊都來了，謝謝一番好意一切順利",
+		},
 	}
 
 	for _, tt := range tests {
@@ -435,11 +563,11 @@ func TestBuildBanterPrompts_TrustedContextMemoryDedupAndTagNeutralization(t *tes
 		RoundWind:         rules.WindSouth,
 		DealerStreak:      2,
 		DrawableRemaining: 18,
-		TableSnapshot:     "第 6 巡｜對家2 副露｜上家3 花｜下家立直中",
+		TableSnapshot:     "第 6 輪｜對家已吃碰槓 2 組｜上家3 花｜下家聽牌中",
 		RecentPublicEvents: []string{
 			"上家補花（累計 3 花）",
-			"對家碰了紅中（第 2 副露）",
-			"下家宣告聽牌立直了",
+			"對家碰了紅中（第 2 組吃碰槓）",
+			"下家宣告聽牌了",
 		},
 		MatchStanding: "本將已打 4 局｜對家連胡 2 把｜領先：對家（+1800）｜落後：自己（-900，放槍 2 次）",
 		EventSummary:  "下家剛在牌桌聊了一句",
@@ -466,10 +594,10 @@ func TestBuildBanterPrompts_TrustedContextMemoryDedupAndTagNeutralization(t *tes
 
 	// User prompt must render all trusted sections and <recent_ai_memory> while neutralizing breakout tags.
 	for _, want := range []string{
-		"牌面公開動態：第 6 巡｜對家2 副露｜上家3 花｜下家立直中",
+		"牌面公開動態：第 6 輪｜對家已吃碰槓 2 組｜上家3 花｜下家聽牌中",
 		"本局近期公開事件：",
 		"- 上家補花（累計 3 花）",
-		"- 對家碰了紅中（第 2 副露）",
+		"- 對家碰了紅中（第 2 組吃碰槓）",
 		"本將累計戰況：本將已打 4 局｜對家連胡 2 把",
 		"<recent_ai_memory>",
 		"</recent_ai_memory>",

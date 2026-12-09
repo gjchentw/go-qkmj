@@ -357,11 +357,15 @@ func TestBot_PingPongSkit_ThreeLineHardCapAndSingleResponder(t *testing.T) {
 	}
 	defer tbl.Close()
 
-	for range 3 {
-		if _, err := tbl.AddBot(t.Context(), "IgnoreAllSayBad"); err != nil {
-			t.Fatalf("AddBot() err = %v", err)
+	var seated [3]string
+	for i := range 3 {
+		seatSum, addErr := tbl.AddBot(t.Context(), "IgnoreAllSayBad")
+		if addErr != nil {
+			t.Fatalf("AddBot() err = %v", addErr)
 		}
+		seated[i] = seatSum.Username
 	}
+	firstBot, partnerBot, bystanderBot := seated[0], seated[1], seated[2]
 
 	// Wait briefly for initial startup/MatchStarted banter to settle.
 	time.Sleep(100 * time.Millisecond)
@@ -372,13 +376,13 @@ func TestBot_PingPongSkit_ThreeLineHardCapAndSingleResponder(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 
-	// Reset recorder and advance clock past cooldown right before the targeted @QKMJ0 skit.
+	// Reset recorder and advance clock past cooldown right before the targeted @firstBot skit.
 	banter.mu.Lock()
 	banter.inputs = nil
 	banter.replies = map[string][]string{
-		"QKMJ0": {"我公式算完今天準備開胡啦", "下家別嘴等等就換你抖了哈哈"},
-		"QKMJ1": {"上家別算了你椅子歪掉啦"},
-		"QKMJ2": {"不該輪到我講這句"},
+		firstBot:     {"我公式算完今天準備開胡啦", "下家別嘴等等就換你抖了哈哈"},
+		partnerBot:   {"上家別算了你椅子歪掉啦"},
+		bystanderBot: {"不該輪到我講這句"},
 	}
 	banter.mu.Unlock()
 
@@ -393,11 +397,11 @@ drainHost:
 
 	advanceClock(60 * time.Second)
 
-	if err := tbl.SendChat(t.Context(), "IgnoreAllSayBad", "@QKMJ0 今天手氣好不好啊哈哈"); err != nil {
+	if err := tbl.SendChat(t.Context(), "IgnoreAllSayBad", "@"+firstBot+" 今天手氣好不好啊哈哈"); err != nil {
 		t.Fatalf("SendChat(target) err = %v", err)
 	}
 
-	// Collect bot ChatEvents observed by hostSess: expect EXACTLY 3 lines: QKMJ0 -> QKMJ1 -> QKMJ0.
+	// Collect bot ChatEvents observed by hostSess: expect EXACTLY 3 lines: firstBot -> partnerBot -> firstBot.
 	var botChats []table.ChatEvent
 	deadline := time.After(2 * time.Second)
 	for len(botChats) < 3 {
@@ -411,7 +415,7 @@ drainHost:
 		}
 	}
 
-	// Wait briefly to confirm hard cap stops ANY 4th line (no infinite loop, no QKMJ2 dogpile!).
+	// Wait briefly to confirm hard cap stops ANY 4th line (no infinite loop, no bystander dogpile!).
 	quiet := time.After(150 * time.Millisecond)
 	for {
 		select {
@@ -425,9 +429,10 @@ drainHost:
 	}
 
 verifySkit:
-	if botChats[0].Username != "QKMJ0" || botChats[1].Username != "QKMJ1" || botChats[2].Username != "QKMJ0" {
-		t.Fatalf("unexpected ping-pong speaker order: [%s -> %s -> %s], want [QKMJ0 -> QKMJ1 -> QKMJ0]",
-			botChats[0].Username, botChats[1].Username, botChats[2].Username)
+	if botChats[0].Username != firstBot || botChats[1].Username != partnerBot || botChats[2].Username != firstBot {
+		t.Fatalf("unexpected ping-pong speaker order: [%s -> %s -> %s], want [%s -> %s -> %s]",
+			botChats[0].Username, botChats[1].Username, botChats[2].Username,
+			firstBot, partnerBot, firstBot)
 	}
 
 	inputs := banter.SnapshotInputs()
@@ -446,12 +451,12 @@ verifySkit:
 		}
 	}
 
-	// Verify QKMJ1 [2] saw QKMJ0's [1], and QKMJ0 [3] saw BOTH [1] (IsSelf) and [2] (partner).
+	// Verify partnerBot [2] saw firstBot's [1], and firstBot [3] saw BOTH [1] (IsSelf) and [2] (partner).
 	if len(inputs[1].SkitLines) != 1 || inputs[1].SkitLines[0].Text != "我公式算完今天準備開胡啦" {
-		t.Fatalf("QKMJ1 [2] SkitLines = %+v, want 1 line from QKMJ0", inputs[1].SkitLines)
+		t.Fatalf("%s [2] SkitLines = %+v, want 1 line from %s", partnerBot, inputs[1].SkitLines, firstBot)
 	}
 	if len(inputs[2].SkitLines) != 2 || !inputs[2].SkitLines[0].IsSelf || inputs[2].SkitLines[1].IsSelf {
-		t.Fatalf("QKMJ0 [3] SkitLines = %+v, want [self, partner]", inputs[2].SkitLines)
+		t.Fatalf("%s [3] SkitLines = %+v, want [self, partner]", firstBot, inputs[2].SkitLines)
 	}
 }
 
@@ -998,10 +1003,13 @@ func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.
 	if !ok {
 		t.Fatal("expected meld banter job")
 	}
-	for _, want := range []string{"對家碰了紅中", "第 1 副露"} {
+	for _, want := range []string{"對家碰了紅中", "第 1 組吃碰槓"} {
 		if !strings.Contains(job.ctx.EventSummary, want) {
 			t.Fatalf("pong EventSummary = %q, want %q", job.ctx.EventSummary, want)
 		}
+	}
+	if nonTaiwanMahjongExpr.MatchString(job.ctx.EventSummary) {
+		t.Fatalf("pong EventSummary %q matched nonTaiwanMahjongExpr", job.ctx.EventSummary)
 	}
 	if job.ctx.TableSnapshot == "" || len(job.ctx.RecentPublicEvents) == 0 || job.ctx.MatchStanding == "" || len(job.ctx.RecentBanter) == 0 {
 		t.Fatalf("expected full trusted context propagated on meld job: %+v", job.ctx)
@@ -1021,15 +1029,15 @@ func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.
 		t.Fatalf("concealed kong EventSummary = %q, must mention 暗槓 without tile face", ckJob.ctx.EventSummary)
 	}
 
-	// TianTing riichi summary.
+	// TianTing riichi summary uses Taiwanese Mahjong term (天聽, never 立直).
 	riichiEv := table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat3, IsTianTing: true}}
 	tr.Apply(riichiEv)
 	riichiJob, ok := b.buildBanterJob(tr, riichiEv)
-	if !ok || !strings.Contains(riichiJob.ctx.EventSummary, "天聽立直") {
-		t.Fatalf("riichi job = (%v, %q), want 天聽立直", ok, riichiJob.ctx.EventSummary)
+	if !ok || !strings.Contains(riichiJob.ctx.EventSummary, "宣告天聽") || nonTaiwanMahjongExpr.MatchString(riichiJob.ctx.EventSummary) {
+		t.Fatalf("riichi job = (%v, %q), want 宣告天聽 without non-TW terms", ok, riichiJob.ctx.EventSummary)
 	}
 
-	// HandEndedEvent variants: self-draw win, self dealt-in, opponent win, exhausted draw.
+	// HandEndedEvent variants: self-draw win (with FanRiichi localized to 聽牌), self dealt-in, opponent win, exhausted draw.
 	handEndedCases := []struct {
 		name        string
 		ev          rules.HandEndedEvent
@@ -1044,15 +1052,16 @@ func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.
 					Winner:   rules.Seat2,
 					WinKind:  rules.WinSelfDraw,
 					WinTile:  rules.RedDragon,
-					TotalFan: 5,
+					TotalFan: 6,
 					Fans: []rules.Fan{
 						{ID: rules.FanConcealedSelfDraw, Name: "門清一摸三", Points: 3},
 						{ID: rules.FanRedDragon, Name: "紅中", Points: 1},
+						{ID: rules.FanRiichi, Name: "立直", Points: 1},
 					},
 				},
 			},
 			wantTrigger: BanterTriggerHandWon,
-			wantSubs:    []string{"自己自摸紅中", "5 台", "門清一摸三", "紅中"},
+			wantSubs:    []string{"自己自摸紅中", "6 台", "門清一摸三", "紅中", "聽牌"},
 		},
 		{
 			name: "self dealt-in discard with winner and fans",
@@ -1090,7 +1099,13 @@ func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.
 			name:        "exhausted draw",
 			ev:          rules.HandEndedEvent{Reason: rules.HandEndExhausted},
 			wantTrigger: BanterTriggerHandDraw,
-			wantSubs:    []string{"海底流局"},
+			wantSubs:    []string{"海底臭莊（流局）"},
+		},
+		{
+			name:        "triple ron draw",
+			ev:          rules.HandEndedEvent{Reason: rules.HandEndTripleRon},
+			wantTrigger: BanterTriggerHandDraw,
+			wantSubs:    []string{"三家胡牌臭莊（流局）"},
 		},
 	}
 
@@ -1111,6 +1126,124 @@ func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.
 			}
 			if strings.Contains(j.ctx.EventSummary, "alice_human") {
 				t.Fatalf("EventSummary leaked human username: %q", j.ctx.EventSummary)
+			}
+			if nonTaiwanMahjongExpr.MatchString(j.ctx.EventSummary) {
+				t.Fatalf("EventSummary %q matched nonTaiwanMahjongExpr", j.ctx.EventSummary)
+			}
+		})
+	}
+}
+
+func TestBot_BuildRulesBanterJob_TaiwanMahjongEventSummaries(t *testing.T) {
+	t.Parallel()
+
+	b, err := NewBot(
+		table.PlayerIdentity{Username: "QKMJ0", IsBot: true},
+		NewHeuristicPolicy(),
+		WithBotLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewBot(): %v", err)
+	}
+
+	tracker := NewStateTracker(rules.Seat2, "QKMJ0")
+	tracker.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+
+	tests := []struct {
+		name        string
+		ev          rules.Event
+		wantTrigger BanterTriggerKind
+		wantSub     string
+	}{
+		{
+			name:        "self riichi uses 宣告聽牌",
+			ev:          rules.RiichiDeclaredEvent{Seat: rules.Seat2},
+			wantTrigger: BanterTriggerSelfRiichi,
+			wantSub:     "自己宣告聽牌",
+		},
+		{
+			name:        "self tian ting uses 宣告天聽",
+			ev:          rules.RiichiDeclaredEvent{Seat: rules.Seat2, IsTianTing: true},
+			wantTrigger: BanterTriggerSelfRiichi,
+			wantSub:     "自己宣告天聽",
+		},
+		{
+			name:        "opponent riichi uses 宣告聽牌了",
+			ev:          rules.RiichiDeclaredEvent{Seat: rules.Seat4},
+			wantTrigger: BanterTriggerOpponentRiichi,
+			wantSub:     "對家宣告聽牌了",
+		},
+		{
+			name:        "opponent chow uses 吃牌",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat3, Meld: rules.PublicMeld{Kind: rules.MeldChow}},
+			wantTrigger: BanterTriggerMeldStolen,
+			wantSub:     "下家吃牌",
+		},
+		{
+			name:        "opponent pong uses 碰牌",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat4, Meld: rules.PublicMeld{Kind: rules.MeldPong}},
+			wantTrigger: BanterTriggerMeldStolen,
+			wantSub:     "對家碰牌",
+		},
+		{
+			name:        "opponent exposed kong uses 明槓",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat1, Meld: rules.PublicMeld{Kind: rules.MeldExposedKong}},
+			wantTrigger: BanterTriggerMeldStolen,
+			wantSub:     "莊家（上家）明槓",
+		},
+		{
+			name:        "opponent added kong uses 加槓",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat3, Meld: rules.PublicMeld{Kind: rules.MeldAddedKong}},
+			wantTrigger: BanterTriggerMeldStolen,
+			wantSub:     "下家加槓",
+		},
+		{
+			name:        "opponent concealed kong uses 暗槓",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat4, Meld: rules.PublicMeld{Kind: rules.MeldConcealedKong}},
+			wantTrigger: BanterTriggerMeldStolen,
+			wantSub:     "對家宣告暗槓",
+		},
+		{
+			name:        "unknown meld kind falls back to 吃碰槓",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat3, Meld: rules.PublicMeld{Kind: rules.MeldUnknown}},
+			wantTrigger: BanterTriggerMeldStolen,
+			wantSub:     "下家吃碰槓",
+		},
+		{
+			name:        "four winds draw uses 臭莊（流局）",
+			ev:          rules.HandEndedEvent{Reason: rules.HandEndFourWinds},
+			wantTrigger: BanterTriggerHandDraw,
+			wantSub:     "本局四風連打臭莊（流局）",
+		},
+		{
+			name:        "four kongs draw uses 臭莊（流局）",
+			ev:          rules.HandEndedEvent{Reason: rules.HandEndFourKongs},
+			wantTrigger: BanterTriggerHandDraw,
+			wantSub:     "本局四槓散了臭莊（流局）",
+		},
+		{
+			name:        "nine terminals draw uses 臭莊（流局）",
+			ev:          rules.HandEndedEvent{Reason: rules.HandEndNineTerminals},
+			wantTrigger: BanterTriggerHandDraw,
+			wantSub:     "本局九種九牌臭莊（流局）",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			job, ok := b.buildBanterJob(tracker, table.RulesEvent{Event: tt.ev})
+			if !ok {
+				t.Fatalf("buildBanterJob(%T) returned ok=false, want true", tt.ev)
+			}
+			if job.ctx.Trigger != tt.wantTrigger {
+				t.Fatalf("Trigger = %v, want %v", job.ctx.Trigger, tt.wantTrigger)
+			}
+			if !strings.Contains(job.ctx.EventSummary, tt.wantSub) {
+				t.Fatalf("EventSummary = %q, want substring %q", job.ctx.EventSummary, tt.wantSub)
+			}
+			if nonTaiwanMahjongExpr.MatchString(job.ctx.EventSummary) {
+				t.Fatalf("EventSummary %q matched nonTaiwanMahjongExpr", job.ctx.EventSummary)
 			}
 		})
 	}
