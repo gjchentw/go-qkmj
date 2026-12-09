@@ -30,6 +30,9 @@ const (
 	defaultWebMaxSessions   = 256
 	defaultReadHeaderTimout = 5 * time.Second
 	defaultHTTPIdleTimeout  = 2 * time.Minute
+	defaultWSPingInterval   = 30 * time.Second
+	defaultWSPongTimeout    = 60 * time.Second
+	defaultWSWriteTimeout   = 10 * time.Second
 )
 
 // ErrMaxSessionsReached indicates the Web gateway concurrent session limit has been reached.
@@ -58,6 +61,9 @@ type gatewayConfig struct {
 	allowedOrigins      []string
 	maxSessions         int
 	backpressureTimeout time.Duration
+	pingInterval        time.Duration
+	pongTimeout         time.Duration
+	writeTimeout        time.Duration
 	healthProvider      HealthProvider
 	logger              *slog.Logger
 }
@@ -129,6 +135,39 @@ func WithSessionBackpressureTimeout(d time.Duration) Option {
 	}
 }
 
+// WithPingInterval sets the WebSocket RFC 6455 Ping interval (default 30s; 0 disables pings).
+func WithPingInterval(d time.Duration) Option {
+	return func(c *gatewayConfig) error {
+		if d < 0 {
+			return fmt.Errorf("ping interval %v must not be negative: %w", d, ErrInvalidConfig)
+		}
+		c.pingInterval = d
+		return nil
+	}
+}
+
+// WithPongTimeout sets the WebSocket Pong/client read deadline when pings are enabled (default 60s).
+func WithPongTimeout(d time.Duration) Option {
+	return func(c *gatewayConfig) error {
+		if d <= 0 {
+			return fmt.Errorf("pong timeout %v must be positive: %w", d, ErrInvalidConfig)
+		}
+		c.pongTimeout = d
+		return nil
+	}
+}
+
+// WithWriteTimeout sets the WebSocket per-frame write deadline (default 10s).
+func WithWriteTimeout(d time.Duration) Option {
+	return func(c *gatewayConfig) error {
+		if d <= 0 {
+			return fmt.Errorf("write timeout %v must be positive: %w", d, ErrInvalidConfig)
+		}
+		c.writeTimeout = d
+		return nil
+	}
+}
+
 // WithHealthProvider overrides the JSON payload served on GET /healthz.
 func WithHealthProvider(fn HealthProvider) Option {
 	return func(c *gatewayConfig) error {
@@ -179,6 +218,9 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		version:             "dev",
 		maxSessions:         defaultWebMaxSessions,
 		backpressureTimeout: defaultBackpressureTimeout,
+		pingInterval:        defaultWSPingInterval,
+		pongTimeout:         defaultWSPongTimeout,
+		writeTimeout:        defaultWSWriteTimeout,
 		logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
@@ -219,12 +261,19 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		serveErrCh: make(chan error, 1),
 	}
 
+	kittydPing := cfg.pingInterval
+	if kittydPing == 0 {
+		kittydPing = -1 // explicitly disable go-kittyd default ping loop
+	}
 	k := guardedKittyd{
 		IKittyd: kittyd.New(kittyd.Config{
 			SessionFactory: g.newSession,
 			Dist:           distFS,
 			Logger:         slogKittydLogger{logger: cfg.logger},
 			CheckOrigin:    buildOriginChecker(cfg.allowedOrigins),
+			PingInterval:   kittydPing,
+			PongTimeout:    cfg.pongTimeout,
+			WriteTimeout:   cfg.writeTimeout,
 		}),
 		gw: g,
 	}

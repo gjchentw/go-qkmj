@@ -411,3 +411,110 @@ func TestONLCRWriter_NormalizesBareLFAndPreservesCRLF(t *testing.T) {
 		t.Fatalf("Write on failing writer = (%d, %v), want (0, %v)", n, err, wantErr)
 	}
 }
+
+type closableBridgeModel struct {
+	flood    bool
+	closedCh chan lobby.DisconnectReason
+	closeErr error
+}
+
+func (m *closableBridgeModel) Init() tea.Cmd {
+	if !m.flood {
+		return nil
+	}
+	return tea.Tick(5*time.Millisecond, func(time.Time) tea.Msg { return struct{}{} })
+}
+
+func (m *closableBridgeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.flood {
+		if _, ok := msg.(struct{}); ok {
+			return m, tea.Tick(5*time.Millisecond, func(time.Time) tea.Msg { return struct{}{} })
+		}
+	}
+	return m, nil
+}
+
+func (m *closableBridgeModel) View() tea.View {
+	if m.flood {
+		return tea.NewView(strings.Repeat("X", 2048))
+	}
+	return tea.NewView("closable-web-test")
+}
+
+func (m *closableBridgeModel) Close(_ context.Context, reason lobby.DisconnectReason) error {
+	m.closedCh <- reason
+	return m.closeErr
+}
+
+func TestTeaTerminal_CloseReasonDistinguishesClientCloseAndSlowConsumer(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "bridge-close-node"}
+
+	t.Run("client_close_passes_DisconnectClientClosed_before_Done", func(t *testing.T) {
+		t.Parallel()
+
+		cm := &closableBridgeModel{closedCh: make(chan lobby.DisconnectReason, 2)}
+		term, err := NewTeaTerminal(
+			t.Context(),
+			lb,
+			withBridgeModelFactory(func() (tea.Model, error) { return cm, nil }),
+		)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+		buf := make([]byte, 512)
+		if _, err := term.Read(buf); err != nil {
+			t.Fatalf("initial Read: %v", err)
+		}
+
+		if err := term.Close(); err != nil {
+			t.Fatalf("term.Close: %v", err)
+		}
+		select {
+		case <-term.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for TeaTerminal.Done")
+		}
+
+		select {
+		case reason := <-cm.closedCh:
+			if reason != lobby.DisconnectClientClosed {
+				t.Fatalf("Close reason = %v, want DisconnectClientClosed", reason)
+			}
+		default:
+			t.Fatal("expected closer.Close to finish before TeaTerminal.Done closed")
+		}
+	})
+
+	t.Run("backpressure_eviction_passes_DisconnectSlowConsumer", func(t *testing.T) {
+		t.Parallel()
+
+		cm := &closableBridgeModel{flood: true, closedCh: make(chan lobby.DisconnectReason, 2)}
+		term, err := NewTeaTerminal(
+			t.Context(),
+			lb,
+			WithOutputQueueSize(1),
+			WithBackpressureTimeout(30*time.Millisecond),
+			withBridgeModelFactory(func() (tea.Model, error) { return cm, nil }),
+		)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+		// Never call term.Read() so boundedWriter overflows and evicts the slow consumer.
+		select {
+		case <-term.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for slow consumer eviction")
+		}
+
+		select {
+		case reason := <-cm.closedCh:
+			if reason != lobby.DisconnectSlowConsumer {
+				t.Fatalf("Close reason = %v, want DisconnectSlowConsumer", reason)
+			}
+		default:
+			t.Fatal("expected closer.Close(DisconnectSlowConsumer) before Done closed")
+		}
+	})
+}

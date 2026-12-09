@@ -415,3 +415,67 @@ func TestGateway_ServedFrontendBundleHasNoRequestModeBug(t *testing.T) {
 		t.Fatal("served frontend JS bundles missing xterm InputHandler.requestMode definition")
 	}
 }
+
+func TestGateway_HeartbeatOptionsAndPongTimeoutEviction(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "ws-ping-node"}
+	if _, err := NewGateway(lb, WithPingInterval(-time.Second)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("negative ping interval err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewGateway(lb, WithPongTimeout(0)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero pong timeout err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewGateway(lb, WithWriteTimeout(0)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero write timeout err = %v, want ErrInvalidConfig", err)
+	}
+	// PingInterval=0 explicitly disables keepalive pings cleanly.
+	if _, err := NewGateway(lb, WithPingInterval(0)); err != nil {
+		t.Fatalf("WithPingInterval(0) unexpected err: %v", err)
+	}
+
+	gw, err := NewGateway(
+		lb,
+		WithAddr("127.0.0.1:0"),
+		WithPingInterval(30*time.Millisecond),
+		WithPongTimeout(80*time.Millisecond),
+		WithWriteTimeout(500*time.Millisecond),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	if err := gw.Start(t.Context()); err != nil {
+		t.Fatalf("gw.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+			t.Errorf("gw.Shutdown: %v", shutErr)
+		}
+	})
+
+	dialer := websocket.Dialer{
+		TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
+		HandshakeTimeout: 2 * time.Second,
+	}
+	conn, resp, err := dialer.DialContext(t.Context(), "wss://"+gw.Addr()+"/ws", nil)
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// Deliberately never read from conn so no Pong frames are sent; go-kittyd must evict the session.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if gw.activeCount.Load() == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected PongTimeout to evict stalled WebSocket session, activeCount=%d", gw.activeCount.Load())
+}

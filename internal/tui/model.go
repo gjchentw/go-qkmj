@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,6 +42,13 @@ type Model struct {
 	clock         func() time.Time
 	logger        *slog.Logger
 	opTimeout     time.Duration
+
+	// Thread-safe session teardown state shared across Update, async auth cmds, and Close.
+	sessionMu    sync.Mutex
+	closed       bool
+	disconnected bool
+	closeReason  lobby.DisconnectReason
+	closedCh     chan struct{}
 
 	// Session state
 	phase           ShellPhase
@@ -128,6 +136,7 @@ func NewModel(client LobbyClient, opts ...Option) (*Model, error) {
 		clock:           cfg.clock,
 		logger:          cfg.logger,
 		opTimeout:       cfg.opTimeout,
+		closedCh:        make(chan struct{}),
 		phase:           PhaseWaitName,
 		inputMode:       InputModePrompt,
 		savedGameMode:   InputModePlay,
@@ -150,6 +159,89 @@ func NewModel(client LobbyClient, opts ...Option) (*Model, error) {
 		m.appendMessage(line, false, false)
 	}
 	return m, nil
+}
+
+// Close idempotently stops async event waiters, cancels in-flight auth RPCs,
+// and disconnects any active Lobby session that has not already been disconnected.
+func (m *Model) Close(ctx context.Context, reason lobby.DisconnectReason) error {
+	if !reason.Valid() {
+		reason = lobby.DisconnectClientClosed
+	}
+	m.sessionMu.Lock()
+	if !m.closed {
+		m.closed = true
+		m.closeReason = reason
+		close(m.closedCh)
+	}
+	sid := ""
+	if m.sessionID != "" && !m.disconnected {
+		m.disconnected = true
+		sid = m.sessionID
+	}
+	m.sessionMu.Unlock()
+
+	if sid == "" {
+		return nil
+	}
+	return m.disconnectSession(ctx, sid, reason)
+}
+
+func (m *Model) disconnectSession(ctx context.Context, sid string, reason lobby.DisconnectReason) error {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.opTimeout)
+		defer cancel()
+	}
+	if err := m.client.Disconnect(ctx, sid, reason); err != nil &&
+		!errors.Is(err, lobby.ErrLobbyClosed) &&
+		!errors.Is(err, lobby.ErrSessionNotFound) {
+		return fmt.Errorf("disconnect lobby session %s: %w", sid, err)
+	}
+	return nil
+}
+
+func (m *Model) withCloseCancel(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	go func() {
+		select {
+		case <-m.closedCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func (m *Model) setSessionID(sid string) {
+	m.sessionMu.Lock()
+	m.sessionID = sid
+	m.sessionMu.Unlock()
+}
+
+func (m *Model) markDisconnected() {
+	m.sessionMu.Lock()
+	m.disconnected = true
+	m.sessionMu.Unlock()
+}
+
+func (m *Model) claimOrDisconnectSession(ctx context.Context, sess *lobby.ClientSession) bool {
+	if sess == nil {
+		return true
+	}
+	m.sessionMu.Lock()
+	if m.closed {
+		reason := m.closeReason
+		m.sessionMu.Unlock()
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.opTimeout)
+		defer cancel()
+		if err := m.disconnectSession(cleanCtx, sess.ID(), reason); err != nil && m.logger != nil {
+			m.logger.Warn("disconnect orphan session after close failed", "session_id", sess.ID(), "err", err)
+		}
+		return false
+	}
+	m.sessionID = sess.ID()
+	m.sessionMu.Unlock()
+	return true
 }
 
 // Phase returns the current top-level ShellPhase.
@@ -392,7 +484,7 @@ func (m *Model) handleLoginResult(msg loginResultMsg) tea.Cmd {
 	m.pendingPassword = ""
 	m.session = msg.session
 	if msg.session != nil {
-		m.sessionID = msg.session.ID()
+		m.setSessionID(msg.session.ID())
 		m.username = msg.session.Username()
 	} else {
 		m.username = msg.outcome.Account.Username
@@ -406,7 +498,7 @@ func (m *Model) handleLoginResult(msg loginResultMsg) tea.Cmd {
 		m.appendMessage(line, false, false)
 	}
 	if m.session != nil {
-		return waitLobbyEventCmd(m.session.Events())
+		return waitLobbyEventCmd(m.session.Events(), m.closedCh)
 	}
 	return nil
 }
@@ -422,7 +514,7 @@ func (m *Model) handleRegisterResult(msg registerResultMsg) tea.Cmd {
 	}
 	m.session = msg.session
 	if msg.session != nil {
-		m.sessionID = msg.session.ID()
+		m.setSessionID(msg.session.ID())
 		m.username = msg.session.Username()
 	} else {
 		m.username = msg.account.Username
@@ -436,7 +528,7 @@ func (m *Model) handleRegisterResult(msg registerResultMsg) tea.Cmd {
 		m.appendMessage(line, false, false)
 	}
 	if m.session != nil {
-		return waitLobbyEventCmd(m.session.Events())
+		return waitLobbyEventCmd(m.session.Events(), m.closedCh)
 	}
 	return nil
 }
@@ -492,7 +584,7 @@ func (m *Model) handleLobbyEventMsg(msg lobbyEventMsg) tea.Cmd {
 
 	var cmds []tea.Cmd
 	if m.session != nil {
-		cmds = append(cmds, waitLobbyEventCmd(m.session.Events()))
+		cmds = append(cmds, waitLobbyEventCmd(m.session.Events(), m.closedCh))
 	}
 	if extra := m.applyLobbyEvent(msg.ev); extra != nil {
 		cmds = append(cmds, extra)
@@ -553,6 +645,7 @@ func (m *Model) applyLobbyEvent(ev lobby.Event) tea.Cmd {
 	case lobby.TableDetachedEvent:
 		m.detachTable(e.Reason)
 	case lobby.DisconnectedEvent:
+		m.markDisconnected()
 		m.appendMessage(e.Message, true, false)
 		m.quitting = true
 		return tea.Quit
@@ -595,7 +688,7 @@ func (m *Model) attachTable(e lobby.TableAttachedEvent) tea.Cmd {
 
 	var cmds []tea.Cmd
 	if m.playerSess != nil {
-		cmds = append(cmds, waitTableEventCmd(e.TableID, m.playerSess.Events()))
+		cmds = append(cmds, waitTableEventCmd(e.TableID, m.playerSess.Events(), m.closedCh))
 	}
 	if snapCmd := m.requestSnapshotCmd(); snapCmd != nil {
 		cmds = append(cmds, snapCmd)
@@ -761,7 +854,7 @@ func (m *Model) handleTableEventMsg(msg tableEventMsg) tea.Cmd {
 	if msg.closed {
 		m.playerSess = nil
 	} else if m.playerSess != nil {
-		cmds = append(cmds, waitTableEventCmd(m.tableID, m.playerSess.Events()))
+		cmds = append(cmds, waitTableEventCmd(m.tableID, m.playerSess.Events(), m.closedCh))
 	}
 	if needSnapshot {
 		if snapCmd := m.requestSnapshotCmd(); snapCmd != nil {

@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/store"
 	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
@@ -84,5 +87,66 @@ func TestRun_LocalTUIFallbackHeuristicAIAndGracefulShutdown(t *testing.T) {
 	case <-capturedLobby.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected Lobby.Done() closed cleanly after --local-tui exits")
+	}
+}
+
+func TestRunLocalTUI_DeferredCloseAndCleanCancelExit(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	st, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	lb, err := lobby.NewLobby(ctx, newStoreAdapter(st), lobby.WithNodeName("local-close-node"), lobby.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("NewLobby: %v", err)
+	}
+	defer lb.Close()
+
+	// Drive login through the tui.Model inside runner, then return context.Canceled without /quit.
+	err = runLocalTUI(ctx, lb, "v-test", func(string) string { return "" }, logger, func(_ context.Context, _ *lobby.Lobby, m *tui.Model) error {
+		driveLocalTUIRegister(m, "LocalGuy", "SecretPass1!") //nolint:contextcheck // tea.Model.Update does not accept context.Context
+		sum, sumErr := lb.Summary(ctx)
+		if sumErr != nil || sum.OnlineCount != 1 {
+			t.Fatalf("expected 1 online user after local TUI register, got sum=%+v err=%v", sum, sumErr)
+		}
+		return context.Canceled
+	})
+	if err != nil {
+		t.Fatalf("runLocalTUI(context.Canceled) = %v, want nil", err)
+	}
+
+	sum, err := lb.Summary(ctx)
+	if err != nil {
+		t.Fatalf("lb.Summary after runLocalTUI: %v", err)
+	}
+	if sum.OnlineCount != 0 {
+		t.Fatalf("OnlineCount after runLocalTUI exit = %d, want 0", sum.OnlineCount)
+	}
+}
+
+func driveLocalTUIRegister(m *tui.Model, username, password string) {
+	for _, ch := range username {
+		m.Update(tea.KeyPressMsg(tea.Key{Text: string(ch)}))
+	}
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if cmd != nil {
+		m.Update(cmd())
+	}
+	m.Update(tea.KeyPressMsg(tea.Key{Text: "y"}))
+	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	for _, ch := range password {
+		m.Update(tea.KeyPressMsg(tea.Key{Text: string(ch)}))
+	}
+	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	for _, ch := range password {
+		m.Update(tea.KeyPressMsg(tea.Key{Text: string(ch)}))
+	}
+	_, regCmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if regCmd != nil {
+		m.Update(regCmd())
 	}
 }

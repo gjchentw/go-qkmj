@@ -85,32 +85,44 @@ type timerTickMsg struct {
 
 type disconnectDoneMsg struct{}
 
-func waitLobbyEventCmd(ch <-chan lobby.Event) tea.Cmd {
+func waitLobbyEventCmd(ch <-chan lobby.Event, done <-chan struct{}) tea.Cmd {
 	if ch == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		ev, ok := <-ch
-		if !ok {
+		select {
+		case <-done:
 			return lobbyEventMsg{closed: true}
+		case ev, ok := <-ch:
+			if !ok {
+				return lobbyEventMsg{closed: true}
+			}
+			return lobbyEventMsg{ev: ev}
 		}
-		return lobbyEventMsg{ev: ev}
 	}
 }
 
-func waitTableEventCmd(tableID string, ch <-chan table.Event) tea.Cmd {
+func waitTableEventCmd(tableID string, ch <-chan table.Event, done <-chan struct{}) tea.Cmd {
 	if ch == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		first, ok := <-ch
-		if !ok {
+		var first table.Event
+		select {
+		case <-done:
 			return tableEventMsg{tableID: tableID, closed: true}
+		case ev, ok := <-ch:
+			if !ok {
+				return tableEventMsg{tableID: tableID, closed: true}
+			}
+			first = ev
 		}
 		batch := make([]table.Event, 1, 16)
 		batch[0] = first
 		for len(batch) < 64 {
 			select {
+			case <-done:
+				return tableEventMsg{tableID: tableID, events: batch, closed: true}
 			case next, open := <-ch:
 				if !open {
 					return tableEventMsg{tableID: tableID, events: batch, closed: true}

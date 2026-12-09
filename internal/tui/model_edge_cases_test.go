@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1703,6 +1705,252 @@ func TestModel_RiichiKey5Toggle_DiscardAttachedAndRejected(t *testing.T) {
 		last := m.messages[len(m.messages)-1]
 		if !last.IsError || !strings.Contains(last.Text, "沒有聽牌") || !strings.Contains(last.Text, "無效") {
 			t.Fatalf("unexpected RiichiRejectedEvent notice: %+v", last)
+		}
+	})
+}
+
+type closeTestLobbyClient struct {
+	*stubLobbyClient
+	loginFn      func(ctx context.Context, username, password string, forceKick bool) (*lobby.ClientSession, lobby.AuthOutcome, error)
+	disconnectFn func(ctx context.Context, sessionID string, reason lobby.DisconnectReason) error
+}
+
+func (c *closeTestLobbyClient) Login(ctx context.Context, username, password string, forceKick bool) (*lobby.ClientSession, lobby.AuthOutcome, error) {
+	if c.loginFn != nil {
+		return c.loginFn(ctx, username, password, forceKick)
+	}
+	return c.stubLobbyClient.Login(ctx, username, password, forceKick)
+}
+
+func (c *closeTestLobbyClient) Disconnect(ctx context.Context, sessionID string, reason lobby.DisconnectReason) error {
+	if c.disconnectFn != nil {
+		return c.disconnectFn(ctx, sessionID, reason)
+	}
+	return c.stubLobbyClient.Disconnect(ctx, sessionID, reason)
+}
+
+func TestModel_Close_LifecycleAndRaceProtection(t *testing.T) {
+	t.Parallel()
+
+	t.Run("idempotent_close_and_error_classification", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu        sync.Mutex
+			calls     []lobby.DisconnectReason
+			lobbyEvCh = make(chan lobby.Event, 2)
+			tableEvCh = make(chan table.Event, 2)
+		)
+		client := &closeTestLobbyClient{
+			stubLobbyClient: newStubLobbyClient(),
+			disconnectFn: func(_ context.Context, sid string, reason lobby.DisconnectReason) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if sid != "sess-close-1" {
+					return errors.New("unexpected sid: " + sid)
+				}
+				calls = append(calls, reason)
+				return nil
+			},
+		}
+		m, err := NewModel(client)
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.setSessionID("sess-close-1")
+
+		// Start both event waiters on unclosed channels to verify Close unblocks them cleanly.
+		lobbyWaitDone := make(chan tea.Msg, 1)
+		tableWaitDone := make(chan tea.Msg, 1)
+		go func() { lobbyWaitDone <- waitLobbyEventCmd(lobbyEvCh, m.closedCh)() }()
+		go func() { tableWaitDone <- waitTableEventCmd("t1", tableEvCh, m.closedCh)() }()
+
+		if err := m.Close(t.Context(), lobby.DisconnectClientClosed); err != nil {
+			t.Fatalf("first Close() = %v, want nil", err)
+		}
+		if err := m.Close(t.Context(), lobby.DisconnectClientClosed); err != nil {
+			t.Fatalf("second Close() = %v, want nil", err)
+		}
+
+		select {
+		case msg := <-lobbyWaitDone:
+			if le, ok := msg.(lobbyEventMsg); !ok || !le.closed {
+				t.Fatalf("lobby waiter msg = %#v, want closed lobbyEventMsg", msg)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waitLobbyEventCmd leaked after Model.Close")
+		}
+		select {
+		case msg := <-tableWaitDone:
+			if te, ok := msg.(tableEventMsg); !ok || !te.closed {
+				t.Fatalf("table waiter msg = %#v, want closed tableEventMsg", msg)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waitTableEventCmd leaked after Model.Close")
+		}
+
+		mu.Lock()
+		gotCalls := slices.Clone(calls)
+		mu.Unlock()
+		if len(gotCalls) != 1 || gotCalls[0] != lobby.DisconnectClientClosed {
+			t.Fatalf("disconnect calls = %v, want [DisconnectClientClosed]", gotCalls)
+		}
+
+		// Unexpected Disconnect error must be wrapped and returned to caller.
+		boom := errors.New("boom")
+		mErr, err := NewModel(&closeTestLobbyClient{
+			stubLobbyClient: newStubLobbyClient(),
+			disconnectFn: func(context.Context, string, lobby.DisconnectReason) error {
+				return boom
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		mErr.setSessionID("sess-err")
+		if gotErr := mErr.Close(t.Context(), lobby.DisconnectClientClosed); !errors.Is(gotErr, boom) {
+			t.Fatalf("Close() err = %v, want wrapped boom", gotErr)
+		}
+
+		// ErrSessionNotFound / ErrLobbyClosed are treated as idempotent nil.
+		for _, benign := range []error{lobby.ErrSessionNotFound, lobby.ErrLobbyClosed} {
+			mBenign, err := NewModel(&closeTestLobbyClient{
+				stubLobbyClient: newStubLobbyClient(),
+				disconnectFn: func(context.Context, string, lobby.DisconnectReason) error {
+					return benign
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewModel: %v", err)
+			}
+			mBenign.setSessionID("sess-b")
+			if gotErr := mBenign.Close(t.Context(), lobby.DisconnectClientClosed); gotErr != nil {
+				t.Fatalf("Close() with %v = %v, want nil", benign, gotErr)
+			}
+		}
+	})
+
+	t.Run("ctrl_c_and_disconnected_event_prevent_duplicate_disconnect", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu    sync.Mutex
+			calls []lobby.DisconnectReason
+		)
+		client := &closeTestLobbyClient{
+			stubLobbyClient: newStubLobbyClient(),
+			disconnectFn: func(_ context.Context, _ string, reason lobby.DisconnectReason) error {
+				mu.Lock()
+				calls = append(calls, reason)
+				mu.Unlock()
+				return nil
+			},
+		}
+		m, err := NewModel(client)
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.setSessionID("sess-ctrlc")
+
+		_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+		if cmd == nil {
+			t.Fatal("ctrl+c returned nil cmd")
+		}
+		_ = cmd()
+		if err := m.Close(t.Context(), lobby.DisconnectClientClosed); err != nil {
+			t.Fatalf("Close after ctrl+c = %v, want nil", err)
+		}
+		mu.Lock()
+		gotCalls := slices.Clone(calls)
+		mu.Unlock()
+		if len(gotCalls) != 1 || gotCalls[0] != lobby.DisconnectQuit {
+			t.Fatalf("disconnect calls = %v, want single [DisconnectQuit]", gotCalls)
+		}
+
+		// Server-initiated DisconnectedEvent marks session already disconnected.
+		var serverDiscCalls int
+		m2, err := NewModel(&closeTestLobbyClient{
+			stubLobbyClient: newStubLobbyClient(),
+			disconnectFn: func(context.Context, string, lobby.DisconnectReason) error {
+				serverDiscCalls++
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m2.setSessionID("sess-ev")
+		m2.Update(lobbyEventMsg{ev: lobby.DisconnectedEvent{Reason: lobby.DisconnectQuit, Message: "bye"}})
+		if err := m2.Close(t.Context(), lobby.DisconnectClientClosed); err != nil {
+			t.Fatalf("Close after DisconnectedEvent = %v, want nil", err)
+		}
+		if serverDiscCalls != 0 {
+			t.Fatalf("Close after DisconnectedEvent invoked Disconnect %d times, want 0", serverDiscCalls)
+		}
+	})
+
+	t.Run("login_in_flight_race_disconnects_orphan_session", func(t *testing.T) {
+		t.Parallel()
+
+		acctStore := newMemAccountStore()
+		if _, err := acctStore.CreateAccount(t.Context(), "eve", "password123"); err != nil {
+			t.Fatalf("CreateAccount: %v", err)
+		}
+		realLobby, err := lobby.NewLobby(t.Context(), acctStore, lobby.WithNodeName("race-node"))
+		if err != nil {
+			t.Fatalf("NewLobby: %v", err)
+		}
+		t.Cleanup(realLobby.Close)
+
+		loginStarted := make(chan struct{})
+		releaseLogin := make(chan struct{})
+		orphanDisc := make(chan lobby.DisconnectReason, 1)
+
+		client := &closeTestLobbyClient{
+			stubLobbyClient: newStubLobbyClient(),
+			loginFn: func(ctx context.Context, username, password string, forceKick bool) (*lobby.ClientSession, lobby.AuthOutcome, error) {
+				close(loginStarted)
+				<-releaseLogin
+				// Simulate server completing login right as client closed (ignoring caller ctx cancellation).
+				return realLobby.Login(context.WithoutCancel(ctx), username, password, forceKick)
+			},
+			disconnectFn: func(ctx context.Context, sid string, reason lobby.DisconnectReason) error {
+				err := realLobby.Disconnect(ctx, sid, reason)
+				orphanDisc <- reason
+				return err
+			},
+		}
+		m, err := NewModel(client)
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+
+		cmd := m.loginCmd("eve", "password123", false)
+		cmdDone := make(chan tea.Msg, 1)
+		go func() { cmdDone <- cmd() }()
+
+		<-loginStarted
+		if err := m.Close(t.Context(), lobby.DisconnectClientClosed); err != nil {
+			t.Fatalf("Close during login: %v", err)
+		}
+		close(releaseLogin)
+		<-cmdDone
+
+		select {
+		case reason := <-orphanDisc:
+			if reason != lobby.DisconnectClientClosed {
+				t.Fatalf("orphan disconnect reason = %v, want DisconnectClientClosed", reason)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected orphan session created during Close to be disconnected immediately")
+		}
+
+		sum, err := realLobby.Summary(t.Context())
+		if err != nil {
+			t.Fatalf("realLobby.Summary: %v", err)
+		}
+		if sum.OnlineCount != 0 {
+			t.Fatalf("realLobby OnlineCount = %d, want 0 (no orphan session)", sum.OnlineCount)
 		}
 	})
 }

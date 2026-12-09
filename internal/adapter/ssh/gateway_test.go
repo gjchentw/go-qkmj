@@ -452,3 +452,185 @@ func TestGateway_PanicRecoveryAndModelErrorIsolateSessions(t *testing.T) {
 	_ = s2.Close()
 	_ = c2.Close()
 }
+
+type closableTestModel struct {
+	closedCh chan lobby.DisconnectReason
+	closeErr error
+}
+
+func newClosableTestModel(closeErr error) *closableTestModel {
+	return &closableTestModel{
+		closedCh: make(chan lobby.DisconnectReason, 2),
+		closeErr: closeErr,
+	}
+}
+
+func (*closableTestModel) Init() tea.Cmd                         { return nil }
+func (m *closableTestModel) Update(tea.Msg) (tea.Model, tea.Cmd) { return m, nil }
+func (*closableTestModel) View() tea.View                        { return tea.NewView("closable-ssh-test") }
+
+func (m *closableTestModel) Close(_ context.Context, reason lobby.DisconnectReason) error {
+	m.closedCh <- reason
+	return m.closeErr
+}
+
+func TestGateway_KeepAliveOptionsAndAbruptDisconnectCleanup(t *testing.T) {
+	t.Parallel()
+
+	lb := newTestLobby(t, "keepalive-owl")
+	if _, err := NewGateway(lb, WithKeepAliveInterval(-time.Second)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("negative keepalive interval err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewGateway(lb, WithKeepAliveTimeout(0)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("zero keepalive timeout err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewGateway(lb, WithKeepAliveTimeout(-time.Second)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("negative keepalive timeout err = %v, want ErrInvalidConfig", err)
+	}
+
+	t.Run("abrupt_ssh_client_close_calls_model_close_with_client_closed", func(t *testing.T) {
+		t.Parallel()
+
+		tm := newClosableTestModel(nil)
+		gw, err := NewGateway(
+			lb,
+			WithAddr("127.0.0.1:0"),
+			WithKeepAliveInterval(0),
+			WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+			withModelFactory(func(charmssh.Session, int, int) (tea.Model, error) {
+				return tm, nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewGateway: %v", err)
+		}
+		if err := gw.Start(t.Context()); err != nil {
+			t.Fatalf("gw.Start: %v", err)
+		}
+		t.Cleanup(func() {
+			sCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if shutErr := gw.Shutdown(sCtx); shutErr != nil {
+				t.Errorf("gw.Shutdown: %v", shutErr)
+			}
+		})
+
+		client, _ := dialSSHCaptureFingerprint(t, gw.Addr())
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		if err := sess.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
+			t.Fatalf("RequestPty: %v", err)
+		}
+		stdout, err := sess.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		if err := sess.Shell(); err != nil {
+			t.Fatalf("Shell: %v", err)
+		}
+		buf := make([]byte, 1024)
+		if _, err := stdout.Read(buf); err != nil {
+			t.Fatalf("stdout.Read: %v", err)
+		}
+
+		// Abruptly close SSH transport without sending /quit or Ctrl+C.
+		_ = client.Close()
+
+		select {
+		case reason := <-tm.closedCh:
+			if reason != lobby.DisconnectClientClosed {
+				t.Fatalf("Close reason = %v, want DisconnectClientClosed", reason)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for SSH gateway to invoke Model.Close on abrupt disconnect")
+		}
+	})
+
+	t.Run("keepalive_timeout_evicts_unresponsive_ssh_peer", func(t *testing.T) {
+		t.Parallel()
+
+		tm := newClosableTestModel(nil)
+		gw, err := NewGateway(
+			lb,
+			WithAddr("127.0.0.1:0"),
+			WithKeepAliveInterval(30*time.Millisecond),
+			WithKeepAliveTimeout(60*time.Millisecond),
+			WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+			withModelFactory(func(charmssh.Session, int, int) (tea.Model, error) {
+				return tm, nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewGateway: %v", err)
+		}
+		if err := gw.Start(t.Context()); err != nil {
+			t.Fatalf("gw.Start: %v", err)
+		}
+		t.Cleanup(func() {
+			sCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if shutErr := gw.Shutdown(sCtx); shutErr != nil {
+				t.Errorf("gw.Shutdown: %v", shutErr)
+			}
+		})
+
+		dialer := net.Dialer{Timeout: 2 * time.Second}
+		rawConn, err := dialer.DialContext(t.Context(), "tcp", gw.Addr())
+		if err != nil {
+			t.Fatalf("net.Dial: %v", err)
+		}
+		t.Cleanup(func() { _ = rawConn.Close() })
+
+		sshCfg := &gossh.ClientConfig{
+			User:            "stalled",
+			Auth:            []gossh.AuthMethod{gossh.Password("")},
+			HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+			Timeout:         2 * time.Second,
+		}
+		cConn, chans, reqs, err := gossh.NewClientConn(rawConn, gw.Addr(), sshCfg)
+		if err != nil {
+			t.Fatalf("NewClientConn: %v", err)
+		}
+		// Hold global requests (keepalive@openssh.com) without replying to simulate a dead/blackholed peer.
+		stalledReqs := make(chan *gossh.Request)
+		t.Cleanup(func() { close(stalledReqs) })
+		go func() {
+			for range reqs {
+				// Deliberately drop without calling req.Reply so server keepalive times out.
+			}
+		}()
+
+		client := gossh.NewClient(cConn, chans, stalledReqs)
+		t.Cleanup(func() { _ = client.Close() })
+
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		if err := sess.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
+			t.Fatalf("RequestPty: %v", err)
+		}
+		stdout, err := sess.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		if err := sess.Shell(); err != nil {
+			t.Fatalf("Shell: %v", err)
+		}
+		buf := make([]byte, 1024)
+		if _, err := stdout.Read(buf); err != nil {
+			t.Fatalf("stdout.Read: %v", err)
+		}
+
+		select {
+		case reason := <-tm.closedCh:
+			if reason != lobby.DisconnectClientClosed {
+				t.Fatalf("Close reason after keepalive timeout = %v, want DisconnectClientClosed", reason)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for SSH keepalive timeout to close unresponsive session")
+		}
+	})
+}

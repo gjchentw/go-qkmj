@@ -422,12 +422,23 @@ func runLocalTUI(
 	if err != nil {
 		return fmt.Errorf("init local tui model: %w", err)
 	}
+	defer func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if closeErr := model.Close(cleanCtx, lobby.DisconnectClientClosed); closeErr != nil {
+			logger.Warn("local tui session disconnect cleanup failed", "err", closeErr)
+		}
+	}()
+
+	var runErr error
 	if runner != nil {
-		return runner(ctx, lb, model)
+		runErr = runner(ctx, lb, model)
+	} else {
+		prog := tea.NewProgram(model, tea.WithContext(ctx))
+		_, runErr = prog.Run()
 	}
-	prog := tea.NewProgram(model, tea.WithContext(ctx))
-	if _, err := prog.Run(); err != nil {
-		return fmt.Errorf("run local tui: %w", err)
+	if runErr != nil && !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, tea.ErrProgramKilled) {
+		return fmt.Errorf("run local tui: %w", runErr)
 	}
 	return nil
 }

@@ -10,18 +10,21 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/gjchentw/go-kittyd/pkg/kittyd"
 
+	"github.com/gjchentw/go-qkmj/internal/lobby"
 	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
 const (
 	defaultOutputQueueSize     = 128
 	defaultBackpressureTimeout = 5 * time.Second
+	defaultCleanupTimeout      = 5 * time.Second
 	minTerminalDim             = 1
 	maxTerminalDim             = 500
 )
@@ -30,7 +33,14 @@ const (
 // configured backpressure budget and had its session terminated.
 var ErrSlowConsumer = errors.New("web terminal consumer backpressure timeout")
 
-var _ kittyd.Terminal = (*TeaTerminal)(nil)
+type sessionCloser interface {
+	Close(ctx context.Context, reason lobby.DisconnectReason) error
+}
+
+var (
+	_ kittyd.Terminal = (*TeaTerminal)(nil)
+	_ sessionCloser   = (*tui.Model)(nil)
+)
 
 type bridgeModelFactory func() (tea.Model, error)
 
@@ -179,6 +189,8 @@ func (w *onlcrWriter) Write(p []byte) (int, error) {
 type TeaTerminal struct {
 	logger       *slog.Logger
 	prog         *tea.Program
+	closer       sessionCloser
+	evictedSlow  atomic.Bool
 	inR          *io.PipeReader
 	inW          *io.PipeWriter
 	outCh        chan []byte
@@ -236,8 +248,13 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 	inR, inW := io.Pipe()
 	outCh := make(chan []byte, cfg.outputQueueSize)
 
+	var closer sessionCloser
+	if c, ok := model.(sessionCloser); ok {
+		closer = c
+	}
 	t := &TeaTerminal{
 		logger:       cfg.logger,
+		closer:       closer,
 		inR:          inR,
 		inW:          inW,
 		outCh:        outCh,
@@ -254,6 +271,7 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 		stopCh:  t.stopCh,
 		timeout: cfg.backpressureTimeout,
 		onOverflow: func() {
+			t.evictedSlow.Store(true)
 			t.logger.Warn("evicting slow web terminal consumer due to output backpressure",
 				"timeout", cfg.backpressureTimeout,
 			)
@@ -291,6 +309,7 @@ func (t *TeaTerminal) run(sessCtx context.Context) {
 		}
 		t.triggerClose()
 		<-resizeDone
+		t.closeSessionModel(sessCtx)
 		close(t.doneCh)
 	}()
 
@@ -302,6 +321,24 @@ func (t *TeaTerminal) run(sessCtx context.Context) {
 		!errors.Is(err, tea.ErrProgramKilled) &&
 		!errors.Is(err, context.Canceled) {
 		t.logger.Debug("web terminal bubbletea program exited with error", "err", err)
+	}
+}
+
+func (t *TeaTerminal) closeSessionModel(sessCtx context.Context) {
+	if t.closer == nil {
+		return
+	}
+	reason := lobby.DisconnectClientClosed
+	if t.evictedSlow.Load() {
+		reason = lobby.DisconnectSlowConsumer
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(sessCtx), defaultCleanupTimeout)
+	defer cancel()
+	if err := t.closer.Close(cleanCtx, reason); err != nil {
+		t.logger.Warn("web session disconnect cleanup failed",
+			"reason", reason,
+			"err", err,
+		)
 	}
 }
 

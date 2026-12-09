@@ -19,26 +19,39 @@ import (
 	"charm.land/wish/v2"
 	"charm.land/wish/v2/activeterm"
 	wishbubbletea "charm.land/wish/v2/bubbletea"
+	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/gjchentw/go-qkmj/internal/lobby"
 	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
 const (
-	defaultSSHAddr     = ":2222"
-	defaultMaxSessions = 256
-	defaultIdleTimeout = 30 * time.Minute
+	defaultSSHAddr           = ":2222"
+	defaultMaxSessions       = 256
+	defaultIdleTimeout       = 30 * time.Minute
+	defaultKeepAliveInterval = 30 * time.Second
+	defaultKeepAliveTimeout  = 15 * time.Second
+	defaultCleanupTimeout    = 5 * time.Second
 )
+
+type sessionCloser interface {
+	Close(ctx context.Context, reason lobby.DisconnectReason) error
+}
+
+var _ sessionCloser = (*tui.Model)(nil)
 
 type modelFactoryFunc func(sess charmssh.Session, width, height int) (tea.Model, error)
 
 type config struct {
-	addr         string
-	version      string
-	hostKeyPEM   []byte
-	maxSessions  int
-	idleTimeout  time.Duration
-	logger       *slog.Logger
-	modelFactory modelFactoryFunc
+	addr              string
+	version           string
+	hostKeyPEM        []byte
+	maxSessions       int
+	idleTimeout       time.Duration
+	keepAliveInterval time.Duration
+	keepAliveTimeout  time.Duration
+	logger            *slog.Logger
+	modelFactory      modelFactoryFunc
 }
 
 // Option configures an SSH Gateway with construction-time validation.
@@ -93,6 +106,30 @@ func WithIdleTimeout(d time.Duration) Option {
 	}
 }
 
+// WithKeepAliveInterval sets the interval between OpenSSH keepalive@openssh.com probes
+// (default 30s; 0 disables protocol keepalive).
+func WithKeepAliveInterval(d time.Duration) Option {
+	return func(c *config) error {
+		if d < 0 {
+			return fmt.Errorf("keepalive interval %v must not be negative: %w", d, ErrInvalidConfig)
+		}
+		c.keepAliveInterval = d
+		return nil
+	}
+}
+
+// WithKeepAliveTimeout sets how long an SSH keepalive probe waits for a reply before closing
+// an unresponsive connection (default 15s; must be positive).
+func WithKeepAliveTimeout(d time.Duration) Option {
+	return func(c *config) error {
+		if d <= 0 {
+			return fmt.Errorf("keepalive timeout %v must be positive: %w", d, ErrInvalidConfig)
+		}
+		c.keepAliveTimeout = d
+		return nil
+	}
+}
+
 // WithLogger injects a structured logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) error {
@@ -135,11 +172,13 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		return nil, fmt.Errorf("lobby client must not be nil: %w", ErrInvalidConfig)
 	}
 	cfg := config{
-		addr:        defaultSSHAddr,
-		version:     "dev",
-		maxSessions: defaultMaxSessions,
-		idleTimeout: defaultIdleTimeout,
-		logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		addr:              defaultSSHAddr,
+		version:           "dev",
+		maxSessions:       defaultMaxSessions,
+		idleTimeout:       defaultIdleTimeout,
+		keepAliveInterval: defaultKeepAliveInterval,
+		keepAliveTimeout:  defaultKeepAliveTimeout,
+		logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -176,7 +215,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		wish.WithHostKeyPEM(cfg.hostKeyPEM),
 		wish.WithVersion("SSH-2.0-go-qkmj"),
 		wish.WithMiddleware(
-			wishbubbletea.Middleware(g.teaHandler),
+			g.bubbleTeaMiddleware,
 			activeterm.Middleware(),
 			g.sessionLimitMiddleware(),
 			g.panicRecoveryMiddleware(),
@@ -283,46 +322,167 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 	return shutErr
 }
 
-func (g *Gateway) teaHandler(sess charmssh.Session) (tea.Model, []tea.ProgramOption) {
-	pty, _, active := sess.Pty()
-	width, height := tui.ScreenCols, tui.ScreenRows
-	if active && pty.Window.Width > 0 && pty.Window.Height > 0 {
-		width = pty.Window.Width
-		height = pty.Window.Height
-	}
+func (g *Gateway) bubbleTeaMiddleware(next charmssh.Handler) charmssh.Handler {
+	return func(sess charmssh.Session) {
+		pty, winCh, active := sess.Pty()
+		if !active {
+			wish.Errorln(sess, "需要啟用互動式終端機（PTY）。")
+			return
+		}
+		width, height := tui.ScreenCols, tui.ScreenRows
+		if pty.Window.Width > 0 && pty.Window.Height > 0 {
+			width = pty.Window.Width
+			height = pty.Window.Height
+		}
 
-	var (
-		model tea.Model
-		err   error
-	)
+		model, err := g.createSessionModel(sess, width, height)
+		if err != nil {
+			g.cfg.logger.Error("create tui model for ssh session failed", "remote", sess.RemoteAddr(), "err", err)
+			wish.Errorln(sess, "無法初始化遊戲終端機，請稍後再試。")
+			return
+		}
+		defer g.closeSessionModel(sess.Context(), sess.RemoteAddr(), model)
+
+		// Cancel the Bubble Tea program if either the SSH client disconnects or Gateway.Shutdown runs.
+		progCtx, cancelProg := context.WithCancel(sess.Context())
+		defer cancelProg()
+
+		opts := append([]tea.ProgramOption{tea.WithContext(progCtx)}, wishbubbletea.MakeOptions(sess)...)
+		program := tea.NewProgram(model, opts...)
+
+		bgDone := make(chan struct{})
+		var bgWG sync.WaitGroup
+		bgWG.Go(func() {
+			select {
+			case <-g.stopCh:
+				cancelProg()
+			case <-progCtx.Done():
+			}
+		})
+		bgWG.Go(func() {
+			g.forwardWindowChanges(progCtx, program, winCh)
+		})
+		if g.cfg.keepAliveInterval > 0 {
+			if conn, ok := sess.Context().Value(charmssh.ContextKeyConn).(gossh.Conn); ok && conn != nil {
+				bgWG.Go(func() {
+					g.runSSHKeepAlive(sess, conn, bgDone)
+				})
+			}
+		}
+
+		if _, err := program.Run(); err != nil &&
+			!errors.Is(err, tea.ErrProgramKilled) &&
+			!errors.Is(err, context.Canceled) {
+			g.cfg.logger.Warn("ssh bubbletea program exited with error",
+				"remote", sess.RemoteAddr(),
+				"err", err,
+			)
+		}
+		program.Kill()
+		close(bgDone)
+		cancelProg()
+		bgWG.Wait()
+		next(sess)
+	}
+}
+
+func (g *Gateway) createSessionModel(sess charmssh.Session, width, height int) (tea.Model, error) {
 	if g.cfg.modelFactory != nil {
-		model, err = g.cfg.modelFactory(sess, width, height)
-	} else {
-		model, err = tui.NewModel(
-			g.client,
-			tui.WithVersion(g.cfg.version),
-			tui.WithInitialSize(width, height),
-			tui.WithLogger(g.cfg.logger),
+		return g.cfg.modelFactory(sess, width, height)
+	}
+	return tui.NewModel(
+		g.client,
+		tui.WithVersion(g.cfg.version),
+		tui.WithInitialSize(width, height),
+		tui.WithLogger(g.cfg.logger),
+	)
+}
+
+func (g *Gateway) closeSessionModel(sessCtx context.Context, remote net.Addr, model tea.Model) {
+	closer, ok := model.(sessionCloser)
+	if !ok || closer == nil {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(sessCtx), defaultCleanupTimeout)
+	defer cancel()
+	if err := closer.Close(cleanCtx, lobby.DisconnectClientClosed); err != nil {
+		g.cfg.logger.Warn("ssh session disconnect cleanup failed",
+			"remote", remote,
+			"err", err,
 		)
 	}
-	if err != nil {
-		g.cfg.logger.Error("create tui model for ssh session failed", "remote", sess.RemoteAddr(), "err", err)
-		wish.Errorln(sess, "無法初始化遊戲終端機，請稍後再試。")
-		return nil, nil
-	}
+}
 
-	// Cancel the Bubble Tea program if either the SSH client disconnects or Gateway.Shutdown runs.
-	progCtx, cancelProg := context.WithCancel(sess.Context())
-	go func() {
-		select {
-		case <-g.stopCh:
-			cancelProg()
-		case <-progCtx.Done():
+func (g *Gateway) forwardWindowChanges(ctx context.Context, program *tea.Program, winCh <-chan charmssh.Window) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			g.cfg.logger.Error("recovered panic in ssh window change handler",
+				"panic", rec,
+				"stack", string(debug.Stack()),
+			)
+			program.Quit()
 		}
 	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case w, ok := <-winCh:
+			if !ok {
+				return
+			}
+			program.Send(tea.WindowSizeMsg{Width: w.Width, Height: w.Height})
+		}
+	}
+}
 
-	return model, []tea.ProgramOption{
-		tea.WithContext(progCtx),
+func (g *Gateway) runSSHKeepAlive(sess charmssh.Session, conn gossh.Conn, stop <-chan struct{}) {
+	ticker := time.NewTicker(g.cfg.keepAliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-sess.Context().Done():
+			return
+		case <-ticker.C:
+			if !g.probeSSHKeepAlive(sess, conn, stop) {
+				return
+			}
+		}
+	}
+}
+
+func (g *Gateway) probeSSHKeepAlive(sess charmssh.Session, conn gossh.Conn, stop <-chan struct{}) bool {
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
+		errCh <- err
+	}()
+	timer := time.NewTimer(g.cfg.keepAliveTimeout)
+	defer timer.Stop()
+	select {
+	case <-stop:
+		return false
+	case <-sess.Context().Done():
+		return false
+	case err := <-errCh:
+		if err != nil {
+			g.cfg.logger.Warn("ssh keepalive probe failed, closing dead connection",
+				"remote", sess.RemoteAddr(),
+				"err", err,
+			)
+			_ = conn.Close()
+			return false
+		}
+		return true
+	case <-timer.C:
+		g.cfg.logger.Warn("ssh keepalive probe timed out, closing unresponsive connection",
+			"remote", sess.RemoteAddr(),
+			"timeout", g.cfg.keepAliveTimeout,
+		)
+		_ = conn.Close()
+		return false
 	}
 }
 

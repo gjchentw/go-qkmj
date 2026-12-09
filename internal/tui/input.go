@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -125,19 +124,13 @@ func (m *Model) quitGracefully() tea.Cmd {
 		return tea.Quit
 	}
 	m.quitting = true
-	if m.sessionID == "" {
-		return tea.Quit
-	}
-	sid := m.sessionID
-	client := m.client
 	timeout := m.opTimeout
 	logger := m.logger
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		if err := client.Disconnect(ctx, sid, lobby.DisconnectQuit); err != nil &&
-			!errors.Is(err, lobby.ErrLobbyClosed) && !errors.Is(err, lobby.ErrSessionNotFound) && logger != nil {
-			logger.Warn("disconnect on quit failed", "session_id", sid, "err", err)
+		if err := m.Close(ctx, lobby.DisconnectQuit); err != nil && logger != nil {
+			logger.Warn("disconnect on quit failed", "err", err)
 		}
 		return disconnectDoneMsg{}
 	}
@@ -338,11 +331,14 @@ func (m *Model) loginCmd(username, password string, forceKick bool) tea.Cmd {
 	client := m.client
 	timeout := m.opTimeout
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := m.withCloseCancel(timeout)
 		defer cancel()
 		sess, outcome, err := client.Login(ctx, username, password, forceKick)
 		if err != nil {
 			return loginResultMsg{err: err}
+		}
+		if !m.claimOrDisconnectSession(ctx, sess) {
+			return disconnectDoneMsg{}
 		}
 		online := 1
 		if sum, sumErr := client.Summary(ctx); sumErr == nil {
@@ -356,11 +352,14 @@ func (m *Model) registerCmd(username, password string) tea.Cmd {
 	client := m.client
 	timeout := m.opTimeout
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := m.withCloseCancel(timeout)
 		defer cancel()
 		sess, acc, err := client.Register(ctx, username, password)
 		if err != nil {
 			return registerResultMsg{err: err}
+		}
+		if !m.claimOrDisconnectSession(ctx, sess) {
+			return disconnectDoneMsg{}
 		}
 		var prefs lobby.UserPreferences
 		if sess != nil {

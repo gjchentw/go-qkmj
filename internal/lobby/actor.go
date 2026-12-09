@@ -492,7 +492,7 @@ func (l *Lobby) runDetachCleanup(ctx context.Context, cleanup *detachCleanup) {
 	opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.tableOpTimeout)
 	defer cancel()
 	if err := cleanup.tbl.Disconnect(opCtx, cleanup.username); err != nil && !errors.Is(err, table.ErrTableClosed) && !errors.Is(err, table.ErrNotSeated) {
-		l.logger.DebugContext(opCtx, "table disconnect cleanup returned error",
+		l.logger.WarnContext(opCtx, "table disconnect cleanup failed",
 			"username", cleanup.username,
 			"err", err,
 		)
