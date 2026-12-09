@@ -379,6 +379,7 @@ type lobbyConfig struct {
 	tableOpTimeout time.Duration
 	handSettler    table.HandSettler
 	botFactory     table.BotFactory
+	botRelief      table.BotReliefGranter
 	blockChecker   table.BlockChecker
 	tableOpts      []table.Option
 	shutdownFn     func()
@@ -458,6 +459,17 @@ func WithHandSettler(settler table.HandSettler) Option {
 func WithBotFactory(factory table.BotFactory) Option {
 	return func(c *lobbyConfig) error {
 		c.botFactory = factory
+		return nil
+	}
+}
+
+// WithBotReliefGranter injects the optional AI bot relief port forwarded to every created Table.
+func WithBotReliefGranter(granter table.BotReliefGranter) Option {
+	return func(c *lobbyConfig) error {
+		if granter == nil {
+			return fmt.Errorf("bot relief granter must not be nil: %w", ErrInvalidConfig)
+		}
+		c.botRelief = granter
 		return nil
 	}
 }

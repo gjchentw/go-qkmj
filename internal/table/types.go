@@ -207,6 +207,7 @@ type tableConfig struct {
 	password      string
 	settler       HandSettler
 	botFactory    BotFactory
+	botRelief     BotReliefGranter
 	blockChecker  BlockChecker
 	clock         func() time.Time
 	handIDGen     HandIDGenerator
@@ -277,6 +278,17 @@ func WithHandSettler(settler HandSettler) Option {
 func WithBotFactory(factory BotFactory) Option {
 	return func(c *tableConfig) error {
 		c.botFactory = factory
+		return nil
+	}
+}
+
+// WithBotReliefGranter injects the optional persistence port used to grant AI bot bankruptcy relief.
+func WithBotReliefGranter(granter BotReliefGranter) Option {
+	return func(c *tableConfig) error {
+		if granter == nil {
+			return fmt.Errorf("bot relief granter must not be nil: %w", ErrInvalidConfig)
+		}
+		c.botRelief = granter
 		return nil
 	}
 }

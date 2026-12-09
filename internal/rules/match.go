@@ -398,6 +398,19 @@ func (m *MatchEngine) Balances() map[Seat]int {
 	return out
 }
 
+// SetSeatBalance updates a seated player's balance between hands (HandPhaseWaitReady only),
+// allowing out-of-band post-cycle adjustments such as AI bot relief before the next cycle deals.
+func (m *MatchEngine) SetSeatBalance(seat Seat, balance int) error {
+	if !seat.Valid() {
+		return fmt.Errorf("seat %v: %w", seat, ErrInvalidAction)
+	}
+	if m.phase != MatchPhaseInHand || m.hand == nil || m.hand.Phase() != HandPhaseWaitReady {
+		return fmt.Errorf("match phase %d / hand phase %d: %w", m.phase, m.HandPhase(), ErrInvalidPhase)
+	}
+	m.balances[seat] = balance
+	return nil
+}
+
 // HandPhase returns the active hand's HandPhase, or HandPhaseUnknown while gathering.
 func (m *MatchEngine) HandPhase() HandPhase {
 	if m.hand == nil {

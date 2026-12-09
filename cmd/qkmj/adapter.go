@@ -19,9 +19,10 @@ type storeAdapter struct {
 }
 
 var (
-	_ lobby.AccountStore = (*storeAdapter)(nil)
-	_ table.HandSettler  = (*storeAdapter)(nil)
-	_ table.BlockChecker = (*storeAdapter)(nil)
+	_ lobby.AccountStore     = (*storeAdapter)(nil)
+	_ table.HandSettler      = (*storeAdapter)(nil)
+	_ table.BotReliefGranter = (*storeAdapter)(nil)
+	_ table.BlockChecker     = (*storeAdapter)(nil)
 )
 
 func newStoreAdapter(st *store.Store) *storeAdapter {
@@ -160,6 +161,19 @@ func (a *storeAdapter) SettleHand(ctx context.Context, req table.SettlementReque
 
 func (a *storeAdapter) RecordAbandonedHand(ctx context.Context, username string) error {
 	return a.st.RecordAbandonedHand(ctx, username)
+}
+
+func (a *storeAdapter) GrantBotRelief(ctx context.Context, username string) (table.BotReliefOutcome, error) {
+	res, err := a.st.GrantBotRelief(ctx, username)
+	if err != nil {
+		return table.BotReliefOutcome{}, mapStoreError(err)
+	}
+	return table.BotReliefOutcome{
+		Username:      res.Account.Username,
+		OldBalance:    int(res.OldBalance),
+		NewBalance:    int(res.Account.Balance),
+		ReliefGranted: res.ReliefGranted,
+	}, nil
 }
 
 var storeToLobbyErrors = []struct {

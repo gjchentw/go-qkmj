@@ -45,6 +45,7 @@ type Table struct {
 	matchOpts     []rules.MatchOption
 	settler       HandSettler
 	botFactory    BotFactory
+	botRelief     BotReliefGranter
 	blockChecker  BlockChecker
 	clock         func() time.Time
 	handIDGen     HandIDGenerator
@@ -121,6 +122,7 @@ func NewTable(
 		matchOpts:     slices.Clone(cfg.matchOpts),
 		settler:       cfg.settler,
 		botFactory:    cfg.botFactory,
+		botRelief:     cfg.botRelief,
 		blockChecker:  cfg.blockChecker,
 		clock:         cfg.clock,
 		handIDGen:     cfg.handIDGen,
@@ -587,6 +589,11 @@ func (t *Table) handleAddBot(reqCtx, actorCtx context.Context, actorUsername str
 		return SeatSummary{}, nil, nil, ErrDuplicateBot
 	}
 
+	reliefOutcome, reliefGranted := t.tryGrantBotRelief(actorCtx, id.Username)
+	if reliefGranted {
+		id.Balance = reliefOutcome.NewBalance
+	}
+
 	ch := make(chan Event, t.eventBuffer)
 	t.seats[seat] = &seatSlot{
 		seat:     seat,
@@ -601,6 +608,14 @@ func (t *Table) handleAddBot(reqCtx, actorCtx context.Context, actorUsername str
 		Player:      id,
 		SeatedCount: t.seatedCount(),
 	})
+	if reliefGranted {
+		t.broadcastEvent(BotReliefEvent{
+			Seat:       seat,
+			Username:   id.Username,
+			OldBalance: reliefOutcome.OldBalance,
+			NewBalance: reliefOutcome.NewBalance,
+		})
+	}
 
 	if t.seatedCount() == MaxSeats {
 		if err := t.startMatchLocked(actorCtx); err != nil {

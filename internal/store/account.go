@@ -119,6 +119,56 @@ func (s *Store) Authenticate(ctx context.Context, username, password, nodeName s
 	}, nil
 }
 
+// GrantBotRelief atomically tops up a built-in AI bot account (QKMJ0..QKMJ9) to ReliefThreshold
+// when balance < ReliefThreshold and games_played >= ReliefMinGames, matching QKMJ 95p3+ human relief.
+// Non-bot accounts are rejected with ErrInvalidRole.
+func (s *Store) GrantBotRelief(ctx context.Context, username string) (BotReliefResult, error) {
+	_, lower, err := ValidateUsername(username)
+	if err != nil {
+		return BotReliefResult{}, err
+	}
+	row, err := s.loadAccountRowByLower(ctx, lower)
+	if err != nil {
+		return BotReliefResult{}, err
+	}
+	if !row.account.IsBot() {
+		return BotReliefResult{}, fmt.Errorf("grant bot relief for non-bot account %q: %w", row.account.Username, ErrInvalidRole)
+	}
+
+	oldBalance := row.account.Balance
+	if oldBalance >= ReliefThreshold || row.account.GamesPlayed < ReliefMinGames {
+		return BotReliefResult{
+			Account:       row.account,
+			OldBalance:    oldBalance,
+			ReliefGranted: false,
+		}, nil
+	}
+
+	// Conditional SQL CASE guarantees concurrent multi-node SettleHand wins are never overwritten downward.
+	updateStmt := stmt{
+		query: `UPDATE accounts
+			SET balance = CASE
+					WHEN balance < ? AND games_played >= ? THEN ?
+					ELSE balance
+				END
+			WHERE id = ?`,
+		args: []any{ReliefThreshold, ReliefMinGames, ReliefThreshold, row.account.ID},
+	}
+	if _, execErr := s.exec.ExecBatch(ctx, []stmt{updateStmt}); execErr != nil {
+		return BotReliefResult{}, fmt.Errorf("grant bot relief for %q: %w", row.account.Username, execErr)
+	}
+
+	updated, err := s.loadAccountRowByLower(ctx, lower)
+	if err != nil {
+		return BotReliefResult{}, err
+	}
+	return BotReliefResult{
+		Account:       updated.account,
+		OldBalance:    oldBalance,
+		ReliefGranted: updated.account.Balance == ReliefThreshold && oldBalance < ReliefThreshold,
+	}, nil
+}
+
 // ChangePassword verifies oldPassword and replaces the stored Argon2id hash with newPassword.
 func (s *Store) ChangePassword(ctx context.Context, username, oldPassword, newPassword string) error {
 	_, lower, err := ValidateUsername(username)

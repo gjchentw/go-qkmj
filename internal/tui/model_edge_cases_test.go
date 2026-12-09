@@ -928,6 +928,58 @@ func TestModel_LevelUpEvent_AppendsCelebrationNotice(t *testing.T) {
 	}
 }
 
+func TestModel_BotReliefEvent_UpdatesBalanceAndAppendsNoticeWithoutStealingTalk(t *testing.T) {
+	t.Parallel()
+
+	m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	m.phase = PhasePlaying
+	m.inputMode = InputModeTalk
+	m.talkEditor.SetValue("等等")
+	m.viewerSeat = rules.Seat1
+	m.tableID = "t1"
+	m.tableSummary = table.Summary{
+		TableID: "t1",
+		State:   table.StatePlaying,
+		Seats: []table.SeatSummary{
+			{Seat: rules.Seat1, Username: "Alice", Balance: 25000},
+			{Seat: rules.Seat2, Username: "QKMJ0", Balance: -3000, IsBot: true},
+		},
+	}
+
+	m.Update(tableEventMsg{
+		tableID: "t1",
+		ev: table.BotReliefEvent{
+			Seat:       rules.Seat2,
+			Username:   "QKMJ0",
+			OldBalance: -3000,
+			NewBalance: 20000,
+		},
+	})
+
+	if got := m.tableSummary.Seats[1].Balance; got != 20000 {
+		t.Fatalf("QKMJ0 summary balance = %d, want 20000", got)
+	}
+	if m.inputMode != InputModeTalk || m.talkEditor.Value() != "等等" {
+		t.Fatalf("BotReliefEvent stole ModeTalk focus/text: mode=%v text=%q", m.inputMode, m.talkEditor.Value())
+	}
+	if len(m.messages) == 0 {
+		t.Fatal("expected bot relief notice appended")
+	}
+	last := m.messages[len(m.messages)-1]
+	wantNotice := FormatBotReliefNotice(table.BotReliefEvent{
+		Seat:       rules.Seat2,
+		Username:   "QKMJ0",
+		OldBalance: -3000,
+		NewBalance: 20000,
+	})
+	if !last.IsHint || last.IsError || last.Text != wantNotice || !strings.Contains(last.Text, "QKMJ0") || !strings.Contains(last.Text, "20000") {
+		t.Fatalf("unexpected bot relief notice: %+v (want %q)", last, wantNotice)
+	}
+}
+
 func TestModel_RiichiEventsPassedWinNoticesAndLockedPlayInput(t *testing.T) {
 	t.Parallel()
 

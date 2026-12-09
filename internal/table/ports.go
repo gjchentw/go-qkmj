@@ -81,3 +81,17 @@ type BotFactory interface {
 type BlockChecker interface {
 	IsBlocked(ctx context.Context, blockerUsername, blockedUsername string) (bool, error)
 }
+
+// BotReliefOutcome reports the result of an atomic AI bot relief check.
+type BotReliefOutcome struct {
+	Username      string
+	OldBalance    int
+	NewBalance    int
+	ReliefGranted bool
+}
+
+// BotReliefGranter is the optional consumer-side port used to grant QKMJ 95p3+ bankruptcy relief
+// to built-in AI bot accounts when summoned or after completing a full 4-round cycle.
+type BotReliefGranter interface {
+	GrantBotRelief(ctx context.Context, username string) (BotReliefOutcome, error)
+}

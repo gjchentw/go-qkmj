@@ -455,6 +455,7 @@ func startLobby(
 	opts := []lobby.Option{
 		lobby.WithNodeName(cfg.nodeName),
 		lobby.WithHandSettler(adapter),
+		lobby.WithBotReliefGranter(adapter),
 		lobby.WithBlockChecker(adapter),
 		lobby.WithShutdownFunc(shutdownFn),
 		lobby.WithLogger(logger),

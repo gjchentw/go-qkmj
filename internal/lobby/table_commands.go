@@ -182,6 +182,9 @@ func (l *Lobby) buildTableOptions(note, password string, base, perFan int) []tab
 	if l.botFactory != nil {
 		opts = append(opts, table.WithBotFactory(l.botFactory))
 	}
+	if l.botRelief != nil {
+		opts = append(opts, table.WithBotReliefGranter(l.botRelief))
+	}
 	if l.blockChecker != nil {
 		opts = append(opts, table.WithBlockChecker(l.blockChecker))
 	}

@@ -489,3 +489,71 @@ func TestLobby_VIPStakes_ServJoinBotExemptionAndFreshExp(t *testing.T) {
 	}
 	_ = expectEvent[NoticeEvent](t, gen.Events())
 }
+
+type stubLobbyBotReliefGranter struct {
+	outcome table.BotReliefOutcome
+}
+
+func (g *stubLobbyBotReliefGranter) GrantBotRelief(_ context.Context, _ string) (table.BotReliefOutcome, error) {
+	return g.outcome, nil
+}
+
+func TestLobby_WithBotReliefGranter_ForwardsToTable(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := newFakeAccountStore()
+	if _, err := NewLobby(ctx, st, WithBotReliefGranter(nil)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("WithBotReliefGranter(nil) err = %v, want ErrInvalidConfig", err)
+	}
+
+	st.seedAccount("HostRelief", "pass1234", RolePlayer)
+	granter := &stubLobbyBotReliefGranter{
+		outcome: table.BotReliefOutcome{
+			Username:      "QKMJ0",
+			OldBalance:    -4000,
+			NewBalance:    20000,
+			ReliefGranted: true,
+		},
+	}
+	lb, err := NewLobby(
+		ctx,
+		st,
+		WithBotFactory(newStubBotFactory("QKMJ0")),
+		WithBotReliefGranter(granter),
+	)
+	if err != nil {
+		t.Fatalf("NewLobby: %v", err)
+	}
+	defer lb.Close()
+
+	host, _, err := lb.Login(ctx, "HostRelief", "pass1234", false)
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if err := lb.ExecuteLine(ctx, host.ID(), "/serv"); err != nil {
+		t.Fatalf("/serv: %v", err)
+	}
+	attached := expectEvent[TableAttachedEvent](t, host.Events())
+	_ = expectEvent[NoticeEvent](t, host.Events())
+
+	if err := lb.ExecuteLine(ctx, host.ID(), "/ai"); err != nil {
+		t.Fatalf("/ai: %v", err)
+	}
+	_ = expectEvent[NoticeEvent](t, host.Events())
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-attached.PlayerSession.Events():
+			if relief, ok := ev.(table.BotReliefEvent); ok {
+				if relief.Username != "QKMJ0" || relief.NewBalance != 20000 {
+					t.Fatalf("BotReliefEvent = %+v, want QKMJ0 20000", relief)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for forwarded table.BotReliefEvent")
+		}
+	}
+}

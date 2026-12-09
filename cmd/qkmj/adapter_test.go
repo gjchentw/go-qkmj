@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -434,5 +435,58 @@ func TestRun_AdminShutdownCommandGracefulShutdown(t *testing.T) {
 	case <-lb.Done():
 	default:
 		t.Fatal("expected Lobby.Done() to be closed after graceful shutdown")
+	}
+}
+
+func TestStoreAdapter_GrantBotRelief(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st, err := store.OpenSQLite(ctx, ":memory:", store.WithArgon2Params(store.Argon2Params{
+		MemoryKiB:   8 * 1024,
+		Iterations:  1,
+		Parallelism: 1,
+		SaltLen:     16,
+		KeyLen:      32,
+	}))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	for _, name := range []string{"Human1", "Human2", "Human3"} {
+		if _, err := st.CreateAccount(ctx, name, "StrongPass123!"); err != nil {
+			t.Fatalf("CreateAccount(%s): %v", name, err)
+		}
+	}
+	// Settle 16 hands where QKMJ0 loses -2000 per hand -> balance = -12000, games_played = 16.
+	for i := range 16 {
+		if _, err := st.SettleHand(ctx, store.HandSettlement{
+			HandID:    fmt.Sprintf("relief-seed-%d", i),
+			NodeName:  "test-node",
+			EndReason: "win",
+			Entries: []store.SettlementEntry{
+				{Username: "Human1", Delta: 2000, ExpDelta: 15, IncrementGames: true, DiscardWin: true},
+				{Username: "Human2", Delta: 0, ExpDelta: 10, IncrementGames: true},
+				{Username: "Human3", Delta: 0, ExpDelta: 10, IncrementGames: true},
+				{Username: "QKMJ0", Delta: -2000, ExpDelta: 5, IncrementGames: true, DealIn: true},
+			},
+		}); err != nil {
+			t.Fatalf("SettleHand(%d): %v", i, err)
+		}
+	}
+
+	adapter := newStoreAdapter(st)
+	var granter table.BotReliefGranter = adapter
+	out, err := granter.GrantBotRelief(ctx, "QKMJ0")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(QKMJ0): %v", err)
+	}
+	if !out.ReliefGranted || out.Username != "QKMJ0" || out.OldBalance != -12000 || out.NewBalance != int(store.ReliefThreshold) {
+		t.Fatalf("GrantBotRelief outcome = %+v, want granted -12000->%d", out, store.ReliefThreshold)
+	}
+
+	if _, err := granter.GrantBotRelief(ctx, "Human1"); !errors.Is(err, lobby.ErrInvalidRole) {
+		t.Fatalf("GrantBotRelief(Human1) err = %v, want lobby.ErrInvalidRole", err)
 	}
 }

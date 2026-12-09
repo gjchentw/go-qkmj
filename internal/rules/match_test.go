@@ -871,3 +871,91 @@ func findRoundCycleCompleted(t *testing.T, evs []rules.Event) (ev rules.RoundCyc
 	t.Fatalf("missing RoundCycleCompletedEvent in %+v", evs)
 	return rules.RoundCycleCompletedEvent{}, -1
 }
+
+func TestMatchEngine_SetSeatBalance(t *testing.T) {
+	t.Parallel()
+
+	currentDealer := rules.Seat1
+	m, err := rules.NewMatchEngine(
+		nil,
+		rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+			return buildDiscardWinWall(t, currentDealer, currentDealer.Next()), nil
+		}),
+		rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+	)
+	if err != nil {
+		t.Fatalf("NewMatchEngine: %v", err)
+	}
+
+	// Gathering phase -> ErrInvalidPhase.
+	if err := m.SetSeatBalance(rules.Seat2, 20000); !errors.Is(err, rules.ErrInvalidPhase) {
+		t.Fatalf("SetSeatBalance(Gathering) err = %v, want ErrInvalidPhase", err)
+	}
+
+	// Start match with Seat2 deeply negative.
+	initBal := map[rules.Seat]int{
+		rules.Seat1: 20000,
+		rules.Seat2: -5000,
+		rules.Seat3: 20000,
+		rules.Seat4: 20000,
+	}
+	if _, err := m.StartMatch(initBal); err != nil {
+		t.Fatalf("StartMatch: %v", err)
+	}
+
+	// Playing hand phase -> ErrInvalidPhase.
+	if err := m.SetSeatBalance(rules.Seat2, 20000); !errors.Is(err, rules.ErrInvalidPhase) {
+		t.Fatalf("SetSeatBalance(Playing) err = %v, want ErrInvalidPhase", err)
+	}
+
+	// Settle hand 1 (Seat1 discards RedDragon, Seat2 claims win -> HandPhaseWaitReady).
+	if _, err := m.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.RedDragon}, 0); err != nil {
+		t.Fatalf("hand 1 discard: %v", err)
+	}
+	if _, err := m.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, 0); err != nil {
+		t.Fatalf("claim win: %v", err)
+	}
+	if m.HandPhase() != rules.HandPhaseWaitReady {
+		t.Fatalf("HandPhase = %v, want HandPhaseWaitReady", m.HandPhase())
+	}
+
+	// Invalid seat during WaitReady -> ErrInvalidAction.
+	if err := m.SetSeatBalance(rules.SeatUnknown, 20000); !errors.Is(err, rules.ErrInvalidAction) {
+		t.Fatalf("SetSeatBalance(SeatUnknown) err = %v, want ErrInvalidAction", err)
+	}
+
+	// Valid WaitReady sync -> updates Seat2 balance and carries into next hand.
+	if err := m.SetSeatBalance(rules.Seat2, 20000); err != nil {
+		t.Fatalf("SetSeatBalance(WaitReady): %v", err)
+	}
+	if got := m.Balances()[rules.Seat2]; got != 20000 {
+		t.Fatalf("Balances()[Seat2] = %d, want 20000", got)
+	}
+
+	// All 4 seats confirm Ready -> next hand starts with Seat2 at 20000.
+	currentDealer = rules.Seat2
+	readyAllSeats(t, m)
+	if got := m.Balances()[rules.Seat2]; got != 20000 {
+		t.Fatalf("post-ready Balances()[Seat2] = %d, want 20000", got)
+	}
+	if _, err := m.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.RedDragon}, 0); err != nil {
+		t.Fatalf("hand 2 discard: %v", err)
+	}
+	evs2, err := m.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, 0)
+	if err != nil {
+		t.Fatalf("hand 2 claim win: %v", err)
+	}
+	var settled2 *rules.HandSettledEvent
+	for _, ev := range evs2 {
+		if hs, ok := ev.(rules.HandSettledEvent); ok {
+			settled2 = &hs
+			break
+		}
+	}
+	if settled2 == nil {
+		t.Fatalf("hand 2 missing HandSettledEvent")
+	}
+	if settled2.Balances[rules.Seat2].Before != 20000 {
+		t.Fatalf("hand 2 Seat2 Before = %d, want 20000", settled2.Balances[rules.Seat2].Before)
+	}
+}

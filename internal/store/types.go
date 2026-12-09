@@ -297,6 +297,13 @@ type AuthResult struct {
 	ReliefGranted bool
 }
 
+// BotReliefResult captures the atomic outcome of a built-in AI bot relief check.
+type BotReliefResult struct {
+	Account       Account
+	OldBalance    int64
+	ReliefGranted bool
+}
+
 // AccountRank captures a player's ranking among all accounts with at least RankMinGames played.
 type AccountRank struct {
 	Qualified bool

@@ -339,3 +339,83 @@ func TestStore_AccountErrorPathsAndBackendConversions(t *testing.T) {
 		}
 	})
 }
+
+func TestStore_GrantBotRelief(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	s, err := OpenSQLite(ctx, ":memory:", WithArgon2Params(testArgon2Params()))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if _, err := s.CreateAccount(ctx, "Alice99", "StrongPass123"); err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+
+	// Validation & role boundary checks.
+	if _, err := s.GrantBotRelief(ctx, "bad name!"); !errors.Is(err, ErrInvalidUsername) {
+		t.Fatalf("GrantBotRelief(invalid) err = %v, want ErrInvalidUsername", err)
+	}
+	if _, err := s.GrantBotRelief(ctx, "GhostBot"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("GrantBotRelief(missing) err = %v, want ErrAccountNotFound", err)
+	}
+	if _, err := s.GrantBotRelief(ctx, "Alice99"); !errors.Is(err, ErrInvalidRole) {
+		t.Fatalf("GrantBotRelief(human) err = %v, want ErrInvalidRole", err)
+	}
+
+	// QKMJ1: < 16 games and negative balance -> no relief.
+	if _, err := s.exec.ExecBatch(ctx, []stmt{{
+		query: "UPDATE accounts SET balance = -1000, games_played = 15 WHERE username_lower = ?",
+		args:  []any{"qkmj1"},
+	}}); err != nil {
+		t.Fatalf("seed QKMJ1: %v", err)
+	}
+	res1, err := s.GrantBotRelief(ctx, "QKMJ1")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(QKMJ1): %v", err)
+	}
+	if res1.ReliefGranted || res1.OldBalance != -1000 || res1.Account.Balance != -1000 {
+		t.Fatalf("QKMJ1 relief = %+v, want ReliefGranted=false balance=-1000", res1)
+	}
+
+	// QKMJ2: >= 16 games and balance >= 20000 -> no relief.
+	if _, err := s.exec.ExecBatch(ctx, []stmt{{
+		query: "UPDATE accounts SET balance = 25000, games_played = 20 WHERE username_lower = ?",
+		args:  []any{"qkmj2"},
+	}}); err != nil {
+		t.Fatalf("seed QKMJ2: %v", err)
+	}
+	res2, err := s.GrantBotRelief(ctx, "QKMJ2")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(QKMJ2): %v", err)
+	}
+	if res2.ReliefGranted || res2.OldBalance != 25000 || res2.Account.Balance != 25000 {
+		t.Fatalf("QKMJ2 relief = %+v, want ReliefGranted=false balance=25000", res2)
+	}
+
+	// QKMJ0: >= 16 games and negative balance -> atomic relief to 20000 (case-insensitive lookup).
+	if _, err := s.exec.ExecBatch(ctx, []stmt{{
+		query: "UPDATE accounts SET balance = -4500, games_played = 16 WHERE username_lower = ?",
+		args:  []any{"qkmj0"},
+	}}); err != nil {
+		t.Fatalf("seed QKMJ0: %v", err)
+	}
+	res0, err := s.GrantBotRelief(ctx, "qkmj0")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(qkmj0): %v", err)
+	}
+	if !res0.ReliefGranted || res0.OldBalance != -4500 || res0.Account.Balance != ReliefThreshold || res0.Account.Username != "QKMJ0" {
+		t.Fatalf("QKMJ0 relief = %+v, want ReliefGranted=true old=-4500 new=%d", res0, ReliefThreshold)
+	}
+
+	// Second call immediately after relief -> idempotent no-op.
+	res0Again, err := s.GrantBotRelief(ctx, "QKMJ0")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(QKMJ0 again): %v", err)
+	}
+	if res0Again.ReliefGranted || res0Again.Account.Balance != ReliefThreshold {
+		t.Fatalf("QKMJ0 second relief = %+v, want ReliefGranted=false balance=%d", res0Again, ReliefThreshold)
+	}
+}

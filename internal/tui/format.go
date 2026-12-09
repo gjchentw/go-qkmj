@@ -262,6 +262,11 @@ func FormatLevelUpLines(ev table.LevelUpEvent, gs GlyphSet) []string {
 	}
 }
 
+// FormatBotReliefNotice formats an in-table system notice when an AI bot receives bankruptcy relief.
+func FormatBotReliefNotice(ev table.BotReliefEvent) string {
+	return fmt.Sprintf("【系統】%s 獲得救濟金，賭幣補回 %d！", ev.Username, ev.NewBalance)
+}
+
 // FormatBlockListLines formats /blocks output.
 func FormatBlockListLines(ev lobby.BlockListEvent, gs GlyphSet) []string {
 	if len(ev.Blocked) == 0 {

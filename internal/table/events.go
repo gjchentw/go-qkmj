@@ -92,3 +92,13 @@ type LevelUpEvent struct {
 }
 
 func (LevelUpEvent) tableEvent() {}
+
+// BotReliefEvent announces that a seated AI bot received bankruptcy relief and had its balance topped up.
+type BotReliefEvent struct {
+	Seat       rules.Seat
+	Username   string
+	OldBalance int
+	NewBalance int
+}
+
+func (BotReliefEvent) tableEvent() {}

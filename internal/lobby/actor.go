@@ -64,6 +64,7 @@ type Lobby struct {
 	accounts       AccountStore
 	handSettler    table.HandSettler
 	botFactory     table.BotFactory
+	botRelief      table.BotReliefGranter
 	blockChecker   table.BlockChecker
 	tableOpts      []table.Option
 	shutdownFn     func()
@@ -114,6 +115,7 @@ func NewLobby(ctx context.Context, accounts AccountStore, opts ...Option) (*Lobb
 		accounts:       accounts,
 		handSettler:    cfg.handSettler,
 		botFactory:     cfg.botFactory,
+		botRelief:      cfg.botRelief,
 		blockChecker:   cfg.blockChecker,
 		tableOpts:      slices.Clone(cfg.tableOpts),
 		shutdownFn:     cfg.shutdownFn,

@@ -122,6 +122,7 @@ func (t *Table) processMatchEvents(actorCtx context.Context, events []rules.Even
 				typed.Elapsed = max(time.Duration(0), t.clock().Sub(t.cycleStartedAt)).Truncate(time.Second)
 			}
 			t.routeSingleRulesEvent(typed)
+			t.grantPostCycleBotRelief(actorCtx)
 		case rules.MatchProgressedEvent:
 			t.advanceHand()
 			if typed.RoundWind == rules.WindEast && typed.Dealer == rules.Seat1 && typed.DealerStreak == 0 {
@@ -146,6 +147,65 @@ func (t *Table) persistSettlement(actorCtx context.Context, ev rules.HandSettled
 		return SettlementResult{}, fmt.Errorf("settle hand %s: %w", req.HandID, err)
 	}
 	return res, nil
+}
+
+func (t *Table) tryGrantBotRelief(actorCtx context.Context, username string) (BotReliefOutcome, bool) {
+	if t.botRelief == nil {
+		return BotReliefOutcome{}, false
+	}
+	reliefCtx, cancel := context.WithTimeout(actorCtx, t.settleTimeout)
+	defer cancel()
+	outcome, err := t.botRelief.GrantBotRelief(reliefCtx, username)
+	if err != nil {
+		t.log().WarnContext(actorCtx, "bot relief grant failed",
+			"table_id", t.id,
+			"username", username,
+			"error", err,
+		)
+		return BotReliefOutcome{}, false
+	}
+	if !outcome.ReliefGranted {
+		return outcome, false
+	}
+	t.log().InfoContext(actorCtx, "bot relief granted",
+		"table_id", t.id,
+		"username", username,
+		"old_balance", outcome.OldBalance,
+		"new_balance", outcome.NewBalance,
+	)
+	return outcome, true
+}
+
+func (t *Table) grantPostCycleBotRelief(actorCtx context.Context) {
+	if t.botRelief == nil {
+		return
+	}
+	for _, s := range rules.AllSeats {
+		slot := t.seats[s]
+		if slot == nil || !slot.identity.IsBot {
+			continue
+		}
+		outcome, granted := t.tryGrantBotRelief(actorCtx, slot.identity.Username)
+		if !granted {
+			continue
+		}
+		if err := t.match.SetSeatBalance(s, outcome.NewBalance); err != nil {
+			t.log().WarnContext(actorCtx, "sync post-cycle bot relief balance into match failed",
+				"table_id", t.id,
+				"seat", s,
+				"username", slot.identity.Username,
+				"error", err,
+			)
+			continue
+		}
+		slot.identity.Balance = outcome.NewBalance
+		t.broadcastEvent(BotReliefEvent{
+			Seat:       s,
+			Username:   slot.identity.Username,
+			OldBalance: outcome.OldBalance,
+			NewBalance: outcome.NewBalance,
+		})
+	}
 }
 
 func (t *Table) broadcastLevelUps(res SettlementResult) {

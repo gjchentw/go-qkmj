@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -873,21 +874,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 		}
 		return true, nil
 	case table.SeatLeftEvent:
-		wasPlaying := m.phase == PhasePlaying
-		if wasPlaying && e.SeatedCount < table.MaxSeats {
-			m.phase = PhaseAtTable
-			m.inputMode = InputModeTalk
-			m.savedGameMode = InputModePlay
-			m.selfRiichi = false
-			m.pendingRiichi = false
-			m.clearCycleStats()
-			m.overlay = OverlayNone
-			m.waitEnterPrompt = ""
-			m.clearActionPrompts()
-			m.clearMessages()
-			m.talkEditor.Clear()
-		}
-		m.appendMessage(fmt.Sprintf("%s 離開此桌，目前人數剩下 %d 人", e.Username, e.SeatedCount), false, true)
+		m.applySeatLeft(e)
 		return true, nil
 	case table.ChatEvent:
 		m.appendMessage(fmt.Sprintf("<%s> %s", e.Username, e.Message), false, false)
@@ -915,10 +902,40 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 		for _, line := range FormatLevelUpLines(e, gs) {
 			m.appendMessage(line, false, true)
 		}
+	case table.BotReliefEvent:
+		m.applyBotRelief(e)
+		return true, nil
 	case table.RulesEvent:
 		return true, m.applyRulesEvent(e.Event)
 	}
 	return false, nil
+}
+
+func (m *Model) applySeatLeft(e table.SeatLeftEvent) {
+	wasPlaying := m.phase == PhasePlaying
+	if wasPlaying && e.SeatedCount < table.MaxSeats {
+		m.phase = PhaseAtTable
+		m.inputMode = InputModeTalk
+		m.savedGameMode = InputModePlay
+		m.selfRiichi = false
+		m.pendingRiichi = false
+		m.clearCycleStats()
+		m.overlay = OverlayNone
+		m.waitEnterPrompt = ""
+		m.clearActionPrompts()
+		m.clearMessages()
+		m.talkEditor.Clear()
+	}
+	m.appendMessage(fmt.Sprintf("%s 離開此桌，目前人數剩下 %d 人", e.Username, e.SeatedCount), false, true)
+}
+
+func (m *Model) applyBotRelief(e table.BotReliefEvent) {
+	for i := range m.tableSummary.Seats {
+		if m.tableSummary.Seats[i].Seat == e.Seat || strings.EqualFold(m.tableSummary.Seats[i].Username, e.Username) {
+			m.tableSummary.Seats[i].Balance = e.NewBalance
+		}
+	}
+	m.appendMessage(FormatBotReliefNotice(e), false, true)
 }
 
 func (m *Model) applyRulesEvent(ev rules.Event) tea.Cmd {
