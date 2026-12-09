@@ -175,7 +175,7 @@ func TestPool_RealTableIntegration_MultiHandMatchWithGoogleClient(t *testing.T) 
 	t.Parallel()
 
 	// Simulated Google AI API server returning 429 for decisions (testing live heuristic fallback)
-	// and a cheerful self-deprecating line for Hydrogen 4 banter.
+	// and a cheerful self-deprecating line for Gemini 3.8 Flash banter.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1beta/decisions" {
 			http.Error(w, "simulated 429 burst", http.StatusTooManyRequests)

@@ -21,9 +21,9 @@ const (
 	DefaultGoogleBaseURL = "https://generativelanguage.googleapis.com"
 	// DefaultDecisionModel is Google's System One single-pass decision model.
 	DefaultDecisionModel = "gemini-decision-1"
-	// DefaultChatModel is Google's Gemini 4 Hydrogen model for low-latency table banter.
-	DefaultChatModel = "gemini-4-hydrogen"
-	// DefaultChatThinkingLevel selects the lowest supported thinking depth on Gemini 4 Hydrogen.
+	// DefaultChatModel is Google's Gemini 3.8 Flash model for low-latency table banter.
+	DefaultChatModel = "gemini-3.8-flash"
+	// DefaultChatThinkingLevel selects the lowest supported thinking depth on Gemini 3.8 Flash.
 	DefaultChatThinkingLevel = "LOW"
 	// DefaultChatMaxOutputTokens leaves sufficient headroom for LOW thinking tokens plus a short reply.
 	DefaultChatMaxOutputTokens = 1024
@@ -91,7 +91,7 @@ func WithChatModel(model string) GoogleOption {
 }
 
 // WithChatThinkingLevel sets generationConfig.thinkingConfig.thinkingLevel for table banter.
-// On gemini-4-hydrogen, valid values are LOW, MEDIUM, HIGH, XHIGH (MINIMAL is rejected).
+// On gemini-3.8-flash, valid values are LOW, MEDIUM, HIGH (MINIMAL and XHIGH are rejected).
 func WithChatThinkingLevel(level string) GoogleOption {
 	return func(c *googleConfig) error {
 		normalized := strings.ToUpper(strings.TrimSpace(level))
@@ -191,7 +191,7 @@ func WithGoogleLogger(logger *slog.Logger) GoogleOption {
 }
 
 // GoogleClient uses a single GEMINI_API_KEY (x-goog-api-key) over Go stdlib net/http
-// to power both Google Decisions API (gemini-decision-1) and GenerateContent table banter (gemini-4-hydrogen).
+// to power both Google Decisions API (gemini-decision-1) and GenerateContent table banter (gemini-3.8-flash).
 type GoogleClient struct {
 	apiKey              string
 	baseURL             string
@@ -243,8 +243,9 @@ func NewGoogleClient(apiKey string, opts ...GoogleOption) (*GoogleClient, error)
 			return nil, err
 		}
 	}
-	if strings.EqualFold(cfg.chatModel, DefaultChatModel) && cfg.chatThinkingLevel == "MINIMAL" {
-		return nil, fmt.Errorf("gemini-4-hydrogen does not support MINIMAL thinking level: %w", ErrInvalidConfig)
+	if strings.EqualFold(cfg.chatModel, DefaultChatModel) &&
+		(cfg.chatThinkingLevel == "MINIMAL" || cfg.chatThinkingLevel == "XHIGH") {
+		return nil, fmt.Errorf("%s does not support %s thinking level: %w", DefaultChatModel, cfg.chatThinkingLevel, ErrInvalidConfig)
 	}
 
 	return &GoogleClient{
@@ -423,8 +424,8 @@ type generateContentResponse struct {
 	} `json:"candidates"`
 }
 
-// GenerateBanter queries Gemini generateContent (default gemini-4-hydrogen, LOW thinking)
-// and returns a sanitized single-line self-deprecating Taiwanese Mahjong banter string.
+// GenerateBanter queries Gemini generateContent (default gemini-3.8-flash, LOW thinking)
+// and returns a sanitized single-line friendly Taiwanese Mahjong banter string.
 func (c *GoogleClient) GenerateBanter(ctx context.Context, req BanterContext) (string, error) {
 	sysPrompt, userPrompt := BuildBanterPrompts(req)
 	genCfg := &generationConfig{

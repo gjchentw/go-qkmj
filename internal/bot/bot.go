@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -503,12 +504,16 @@ func (b *Bot) decideWithFallback(ctx context.Context, req DecisionRequest) (rule
 func (b *Bot) buildBanterJob(tracker *StateTracker, ev table.Event) (banterJob, bool) {
 	view := tracker.Snapshot()
 	base := BanterContext{
-		BotUsername:       b.identity.Username,
-		Persona:           b.persona,
-		RoundWind:         view.RoundWind,
-		DealerStreak:      view.DealerStreak,
-		DrawableRemaining: view.DrawableRemaining,
-		SeatedBots:        tracker.SeatedBotUsernames(),
+		BotUsername:        b.identity.Username,
+		Persona:            b.persona,
+		RoundWind:          view.RoundWind,
+		DealerStreak:       view.DealerStreak,
+		DrawableRemaining:  view.DrawableRemaining,
+		TableSnapshot:      tracker.TablePublicSnapshot(),
+		RecentPublicEvents: tracker.RecentPublicEvents(),
+		MatchStanding:      tracker.MatchStandingSummary(),
+		RecentBanter:       tracker.RecentBanter(),
+		SeatedBots:         tracker.SeatedBotUsernames(),
 	}
 
 	switch e := ev.(type) {
@@ -569,18 +574,17 @@ func (b *Bot) buildRulesBanterJob(tracker *StateTracker, base BanterContext, ev 
 	case rules.RiichiDeclaredEvent:
 		if e.Seat == selfSeat {
 			base.Trigger = BanterTriggerSelfRiichi
-			base.EventSummary = "自己宣告聽牌立直"
 		} else {
 			base.Trigger = BanterTriggerOpponentRiichi
-			base.EventSummary = tracker.RelativeRole(e.Seat) + "宣告立直了"
 		}
+		base.EventSummary = formatRiichiSummary(tracker.RelativeRole(e.Seat), e.Seat == selfSeat, e.IsTianTing)
 		return banterJob{handSeq: handSeq, ctx: base}, true
 	case rules.MeldDeclaredEvent:
 		if e.Seat == selfSeat {
 			return banterJob{}, false
 		}
 		base.Trigger = BanterTriggerMeldStolen
-		base.EventSummary = tracker.RelativeRole(e.Seat) + "宣告鳴牌搶了節奏"
+		base.EventSummary = formatPublicMeldSummary(tracker.RelativeRole(e.Seat), e.Meld, len(tracker.view.PublicMelds[e.Seat]))
 		return banterJob{handSeq: handSeq, ctx: base}, true
 	case rules.HandEndedEvent:
 		return buildHandEndedBanter(tracker, base, e, handSeq)
@@ -592,7 +596,7 @@ func (b *Bot) buildRulesBanterJob(tracker *StateTracker, base BanterContext, ev 
 func buildHandEndedBanter(tracker *StateTracker, base BanterContext, e rules.HandEndedEvent, handSeq uint64) (banterJob, bool) {
 	if e.Reason.IsDraw() {
 		base.Trigger = BanterTriggerHandDraw
-		base.EventSummary = "本局流局"
+		base.EventSummary = formatHandDrawSummary(e.Reason)
 		return banterJob{handSeq: handSeq, ctx: base}, true
 	}
 	if e.Reason != rules.HandEndWin || e.Score == nil {
@@ -602,15 +606,109 @@ func buildHandEndedBanter(tracker *StateTracker, base BanterContext, e rules.Han
 	switch {
 	case e.Score.Winner == tracker.seat:
 		base.Trigger = BanterTriggerHandWon
-		base.EventSummary = fmt.Sprintf("自己胡牌（%d 台）", e.Score.TotalFan)
 	case e.Score.Payer == tracker.seat:
 		base.Trigger = BanterTriggerHandDealtIn
-		base.EventSummary = fmt.Sprintf("自己放槍了（%d 台）", e.Score.TotalFan)
 	default:
 		base.Trigger = BanterTriggerHandLost
-		base.EventSummary = fmt.Sprintf("%s胡牌（%d 台）", tracker.RelativeRole(e.Score.Winner), e.Score.TotalFan)
 	}
+	base.EventSummary = formatHandWinSummary(tracker, e.Score)
 	return banterJob{handSeq: handSeq, ctx: base}, true
+}
+
+func formatHandDrawSummary(reason rules.HandEndReason) string {
+	switch reason {
+	case rules.HandEndExhausted:
+		return "本局海底流局"
+	case rules.HandEndFourWinds:
+		return "本局四風連打流局"
+	case rules.HandEndFourKongs:
+		return "本局四槓散了流局"
+	case rules.HandEndTripleRon:
+		return "本局三家和了流局"
+	case rules.HandEndNineTerminals:
+		return "本局九種九牌流局"
+	case rules.HandEndUnknown, rules.HandEndWin, rules.HandEndAborted:
+		return "本局流局"
+	default:
+		return "本局流局"
+	}
+}
+
+func formatHandWinSummary(tracker *StateTracker, score *rules.ScoreResult) string {
+	tileStr := ""
+	if score.WinTile.Valid() {
+		tileStr = score.WinTile.String()
+	}
+	fanDetail := formatScoreFanDetail(score.TotalFan, score.Fans)
+	winnerRole := tracker.RelativeRole(score.Winner)
+	payerRole := ""
+	if score.Payer.Valid() {
+		payerRole = tracker.RelativeRole(score.Payer)
+	}
+
+	switch {
+	case score.Winner == tracker.seat:
+		return formatWinAction("自己", payerRole, score.WinKind, tileStr) + fanDetail
+	case !score.WinKind.IsAllPay() && score.Payer == tracker.seat:
+		switch score.WinKind {
+		case rules.WinRobKong:
+			return fmt.Sprintf("自己被%s搶槓胡%s", winnerRole, tileStr) + fanDetail
+		case rules.WinSevenRobOne:
+			return fmt.Sprintf("自己被%s七搶一胡牌", winnerRole) + fanDetail
+		case rules.WinUnknown, rules.WinDiscard, rules.WinSelfDraw, rules.WinEightImmortals:
+			return fmt.Sprintf("自己放槍%s給%s", tileStr, winnerRole) + fanDetail
+		default:
+			return fmt.Sprintf("自己放槍%s給%s", tileStr, winnerRole) + fanDetail
+		}
+	default:
+		return formatWinAction(winnerRole, payerRole, score.WinKind, tileStr) + fanDetail
+	}
+}
+
+func formatWinAction(winnerRole, payerRole string, kind rules.WinKind, tileStr string) string {
+	switch kind {
+	case rules.WinSelfDraw:
+		return winnerRole + "自摸" + tileStr
+	case rules.WinRobKong:
+		if payerRole != "" {
+			return fmt.Sprintf("%s搶槓胡%s的%s", winnerRole, payerRole, tileStr)
+		}
+		return winnerRole + "搶槓胡" + tileStr
+	case rules.WinSevenRobOne:
+		return winnerRole + "七搶一胡牌"
+	case rules.WinEightImmortals:
+		return winnerRole + "八仙過海胡牌"
+	case rules.WinDiscard:
+		if payerRole != "" && tileStr != "" {
+			return fmt.Sprintf("%s胡%s放槍的%s", winnerRole, payerRole, tileStr)
+		}
+		if tileStr != "" {
+			return winnerRole + "胡" + tileStr
+		}
+		return winnerRole + "胡牌"
+	case rules.WinUnknown:
+		return winnerRole + "胡牌"
+	default:
+		return winnerRole + "胡牌"
+	}
+}
+
+func formatScoreFanDetail(totalFan int, fans []rules.Fan) string {
+	const maxListedFans = 5
+	names := make([]string, 0, min(len(fans), maxListedFans))
+	for _, f := range fans {
+		if f.Name == "" {
+			continue
+		}
+		names = append(names, f.Name)
+		if len(names) >= maxListedFans {
+			break
+		}
+	}
+	if len(names) == 0 {
+		return fmt.Sprintf("（%d 台）", totalFan)
+	}
+	return fmt.Sprintf("（%d 台：%s）", totalFan, strings.Join(names, "、"))
 }
 
 func (b *Bot) enqueueBanter(job banterJob) {

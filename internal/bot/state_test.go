@@ -2,6 +2,7 @@ package bot
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
@@ -343,5 +344,179 @@ func TestStateTracker_SeatLeaveAbortAndPingPongProtocol(t *testing.T) {
 	}
 	if st.IsBotUsername("   ") {
 		t.Fatal("blank username must not be treated as bot")
+	}
+}
+
+func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *testing.T) {
+	t.Parallel()
+
+	st := NewStateTracker(rules.Seat2, "QKMJ0")
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat1, Player: table.PlayerIdentity{Username: "alice_secret", IsBot: false}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat2, Player: table.PlayerIdentity{Username: "QKMJ0", IsBot: true}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat3, Player: table.PlayerIdentity{Username: "QKMJ1", IsBot: true}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat4, Player: table.PlayerIdentity{Username: "QKMJ2", IsBot: true}})
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+
+	// Flower burst on Seat1 (3 flowers): should coalesce into a single Seat1 flower entry (>= 2 flowers).
+	st.Apply(table.RulesEvent{Event: rules.FlowerExposedEvent{Seat: rules.Seat1, Flower: rules.FlowerSpring, DrawableRemaining: 63}})
+	st.Apply(table.RulesEvent{Event: rules.FlowerExposedEvent{Seat: rules.Seat1, Flower: rules.FlowerSummer, DrawableRemaining: 62}})
+	st.Apply(table.RulesEvent{Event: rules.FlowerExposedEvent{Seat: rules.Seat1, Flower: rules.FlowerAutumn, DrawableRemaining: 61}})
+	if flowerEvents := st.RecentPublicEvents(); len(flowerEvents) != 1 || flowerEvents[0] != "莊家（上家）補花（累計 3 花）" {
+		t.Fatalf("coalesced flower events = %v, want [莊家（上家）補花（累計 3 花）]", flowerEvents)
+	}
+
+	// Opponent Seat1 Pong RedDragon, then Chow Wan2-3-4 (2 melds total).
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat1,
+		Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon}},
+	}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat1,
+		Meld: rules.PublicMeld{Kind: rules.MeldChow, Tiles: []rules.Tile{rules.Wan2, rules.Wan3, rules.Wan4}},
+	}})
+
+	// Self ConcealedKong (even if tiles are populated or recorded via RecordSelfConcealedKong):
+	// public timeline MUST NEVER reveal the tile face (e.g. 白板).
+	st.RecordSelfConcealedKong(rules.WhiteDragon)
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat2,
+		Meld: rules.PublicMeld{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.WhiteDragon, rules.WhiteDragon, rules.WhiteDragon, rules.WhiteDragon}},
+	}})
+
+	// Opponent Seat3 AddedKong & Seat4 TianTing Riichi + extra melds to verify 5-event cap.
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat3,
+		Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.Suo5, rules.Suo5, rules.Suo5}},
+	}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat3,
+		Meld: rules.PublicMeld{Kind: rules.MeldAddedKong, Tiles: []rules.Tile{rules.Suo5, rules.Suo5, rules.Suo5, rules.Suo5}},
+	}})
+	st.Apply(table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat4, IsTianTing: true}})
+
+	// Add 8 discards so River pace is 第 3 巡.
+	for range 8 {
+		st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat3, Tile: rules.Tong1}})
+	}
+
+	events := st.RecentPublicEvents()
+	if len(events) != 5 {
+		t.Fatalf("len(RecentPublicEvents()) = %d, want 5; events=%v", len(events), events)
+	}
+	joined := strings.Join(events, "\n")
+	if strings.Contains(joined, "白板") || strings.Contains(joined, "alice_secret") {
+		t.Fatalf("RecentPublicEvents leaked concealed kong face or username:\n%s", joined)
+	}
+	for _, want := range []string{"莊家（上家）", "二萬三萬四萬", "暗槓", "加槓五索", "對家", "天聽立直"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("RecentPublicEvents missing %q:\n%s", want, joined)
+		}
+	}
+
+	// TablePublicSnapshot summarizes turn pace, multi-meld, multi-flower, and riichi with relative roles only.
+	snap := st.TablePublicSnapshot()
+	if strings.Contains(snap, "alice_secret") || strings.Contains(snap, "白板") {
+		t.Fatalf("TablePublicSnapshot leaked username or concealed face: %q", snap)
+	}
+	for _, want := range []string{"第 3 巡", "莊家（上家）2 副露", "莊家（上家）3 花", "對家立直中"} {
+		if !strings.Contains(snap, want) {
+			t.Fatalf("TablePublicSnapshot missing %q: %q", want, snap)
+		}
+	}
+
+	// HandStartedEvent clears current-hand timeline.
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat2}})
+	if got := st.RecentPublicEvents(); len(got) != 0 {
+		t.Fatalf("expected HandStartedEvent to clear RecentPublicEvents, got %v", got)
+	}
+}
+
+func TestStateTracker_MatchStandingAndRecentAIMemoryLifecycle(t *testing.T) {
+	t.Parallel()
+
+	st := NewStateTracker(rules.Seat2, "QKMJ0")
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat1, Player: table.PlayerIdentity{Username: "human_alice", IsBot: false}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat2, Player: table.PlayerIdentity{Username: "QKMJ0", IsBot: true}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat3, Player: table.PlayerIdentity{Username: "QKMJ1", IsBot: true}})
+	st.Apply(table.SeatJoinedEvent{Seat: rules.Seat4, Player: table.PlayerIdentity{Username: "QKMJ2", IsBot: true}})
+
+	st.Apply(table.RulesEvent{Event: rules.MatchStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	if got := st.MatchStandingSummary(); got != "" {
+		t.Fatalf("expected empty MatchStandingSummary before any hand completes, got %q", got)
+	}
+
+	// Hand 1: Seat4 (對家) wins off Seat2 (self) discard.
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	st.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:   rules.Seat4,
+			WinKind:  rules.WinDiscard,
+			WinTile:  rules.Wan5,
+			Payer:    rules.Seat2,
+			TotalFan: 3,
+			Deltas:   map[rules.Seat]int{rules.Seat4: 800, rules.Seat2: -800},
+		},
+	}})
+
+	// AI chat lines + human chat (human chat MUST NOT enter RecentBanter).
+	st.Apply(table.ChatEvent{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true, Message: "這張放得太痛了"})
+	st.Apply(table.ChatEvent{Seat: rules.Seat1, Username: "human_alice", IsBot: false, Message: "哈哈抓到了"})
+	st.Apply(table.ChatEvent{Seat: rules.Seat3, Username: "QKMJ1", IsBot: true, Message: "對家這把節奏超快"})
+
+	// Hand 2: Seat4 wins again off Seat2 discard (win streak 2, self deal-in streak 2).
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat2}})
+	st.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:   rules.Seat4,
+			WinKind:  rules.WinDiscard,
+			WinTile:  rules.RedDragon,
+			Payer:    rules.Seat2,
+			TotalFan: 5,
+			Deltas:   map[rules.Seat]int{rules.Seat4: 1200, rules.Seat2: -1200},
+		},
+	}})
+
+	standing := st.MatchStandingSummary()
+	if strings.Contains(standing, "human_alice") {
+		t.Fatalf("MatchStandingSummary leaked human username: %q", standing)
+	}
+	for _, want := range []string{"本將已打 2 局", "對家連胡 2 把", "自己連放 2 槍", "領先：對家（+2000）", "落後：自己（-2000，放槍 2 次）"} {
+		if !strings.Contains(standing, want) {
+			t.Fatalf("MatchStandingSummary missing %q: %q", want, standing)
+		}
+	}
+
+	// RecentBanter persists across hands & human chat, caps at 6, and excludes human messages.
+	for i := range 6 {
+		st.Apply(table.ChatEvent{
+			Seat:     rules.Seat4,
+			Username: "QKMJ2",
+			IsBot:    true,
+			Message:  []string{"第3句", "第4句", "第5句", "第6句", "第7句", "第8句"}[i],
+		})
+	}
+	mem := st.RecentBanter()
+	if len(mem) != 6 {
+		t.Fatalf("len(RecentBanter()) = %d, want 6; mem=%+v", len(mem), mem)
+	}
+	for _, line := range mem {
+		if strings.Contains(line.Text, "哈哈抓到了") {
+			t.Fatalf("human chat must never enter RecentBanter: %+v", mem)
+		}
+	}
+	if mem[0].Text != "第3句" || mem[5].Text != "第8句" {
+		t.Fatalf("RecentBanter ring window = [%q..%q], want [第3句..%q]", mem[0].Text, mem[5].Text, "第8句")
+	}
+
+	// Draw interrupts win streak, and MatchStartedEvent resets both match standing and AI memory.
+	st.Apply(table.RulesEvent{Event: rules.HandEndedEvent{Reason: rules.HandEndExhausted}})
+	if strings.Contains(st.MatchStandingSummary(), "連胡") {
+		t.Fatalf("expected draw to reset win streak: %q", st.MatchStandingSummary())
+	}
+	st.Apply(table.RulesEvent{Event: rules.MatchStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	if st.MatchStandingSummary() != "" || len(st.RecentBanter()) != 0 {
+		t.Fatalf("expected MatchStartedEvent to reset standing and AI memory, got standing=%q mem=%v", st.MatchStandingSummary(), st.RecentBanter())
 	}
 }

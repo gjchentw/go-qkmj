@@ -29,7 +29,7 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 		"QKMJ_NODE_NAME":             "env-node",
 		"GEMINI_API_KEY":             "env-gemini-key",
 		"QKMJ_GEMINI_DECISION_MODEL": "gemini-decision-1",
-		"QKMJ_GEMINI_CHAT_MODEL":     "gemini-4-hydrogen",
+		"QKMJ_GEMINI_CHAT_MODEL":     "gemini-3.8-flash",
 		"QKMJ_GEMINI_BASE_URL":       "https://generativelanguage.googleapis.com",
 	}
 	envFn := func(k string) string { return envMap[k] }
@@ -64,6 +64,9 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 	}
 	if cfg3.geminiAPIKey != "" {
 		t.Fatalf("expected empty default geminiAPIKey, got %q", cfg3.geminiAPIKey)
+	}
+	if cfg3.geminiChatModel != "gemini-3.8-flash" {
+		t.Fatalf("default geminiChatModel = %q, want gemini-3.8-flash", cfg3.geminiChatModel)
 	}
 	if cfg3.geminiChatTimeout != 8*time.Second || cfg3.geminiDecisionTimeout != 2*time.Second {
 		t.Fatalf("default AI timeouts = (chat:%v, decision:%v), want (8s, 2s)", cfg3.geminiChatTimeout, cfg3.geminiDecisionTimeout)

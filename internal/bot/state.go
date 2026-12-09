@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -9,9 +10,28 @@ import (
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
+const (
+	maxHandPublicEvents = 5
+	maxRecentAILines    = 6
+)
+
 type seatMeta struct {
 	username string
 	isBot    bool
+}
+
+type handPublicEvent struct {
+	flowerSeat rules.Seat
+	text       string
+}
+
+type matchStats struct {
+	handsPlayed      int
+	netScore         map[rules.Seat]int
+	dealIns          map[rules.Seat]int
+	lastWinner       rules.Seat
+	winStreak        int
+	selfDealInStreak int
 }
 
 // StateTracker maintains a bot's perspective-only view of the current table, hand,
@@ -36,6 +56,9 @@ type StateTracker struct {
 	chainPartnerSeat rules.Seat
 	lastHumanMsg     string
 	skitLines        []BanterLine
+	handEvents       []handPublicEvent
+	match            matchStats
+	recentAILines    []BanterLine
 }
 
 // NewStateTracker creates a perspective-only tracker for the given bot seat and username.
@@ -48,8 +71,18 @@ func NewStateTracker(seat rules.Seat, username string) *StateTracker {
 	if st.seat.Valid() && st.username != "" {
 		st.seats[st.seat] = seatMeta{username: st.username, isBot: true}
 	}
-	st.resetHand()
+	st.resetMatch()
 	return st
+}
+
+func (s *StateTracker) resetMatch() {
+	s.match = matchStats{
+		netScore:   make(map[rules.Seat]int, 4),
+		dealIns:    make(map[rules.Seat]int, 4),
+		lastWinner: rules.SeatUnknown,
+	}
+	s.recentAILines = nil
+	s.resetHand()
 }
 
 func (s *StateTracker) resetHand() {
@@ -62,6 +95,7 @@ func (s *StateTracker) resetHand() {
 	s.chowPrompt = nil
 	s.resetSkit()
 	s.lastHumanMsg = ""
+	s.handEvents = nil
 	s.view = BoardView{
 		Seat:           s.seat,
 		OpponentRiichi: make(map[rules.Seat]bool),
@@ -107,6 +141,85 @@ func (s *StateTracker) BotChatStreak() int { return s.botChatStreak }
 
 // SkitLines returns a cloned slice of prior sanitized lines in the active banter skit window.
 func (s *StateTracker) SkitLines() []BanterLine { return slices.Clone(s.skitLines) }
+
+// RecentBanter returns a cloned slice of recent sanitized AI-only table lines across the current match.
+func (s *StateTracker) RecentBanter() []BanterLine { return slices.Clone(s.recentAILines) }
+
+// RecentPublicEvents returns a cloned slice of recent server-formatted public milestones in the current hand.
+func (s *StateTracker) RecentPublicEvents() []string {
+	if len(s.handEvents) == 0 {
+		return nil
+	}
+	out := make([]string, len(s.handEvents))
+	for i, ev := range s.handEvents {
+		out[i] = ev.text
+	}
+	return out
+}
+
+// TablePublicSnapshot summarizes the current hand's public pace, multi-meld, multi-flower, and riichi states
+// using strictly server-computed relative seat labels (never concealed tiles or raw player usernames).
+func (s *StateTracker) TablePublicSnapshot() string {
+	var parts []string
+	if len(s.view.River) > 0 {
+		parts = append(parts, fmt.Sprintf("第 %d 巡", len(s.view.River)/4+1))
+	}
+	for _, seat := range rules.AllSeats {
+		role := s.RelativeRole(seat)
+		if n := len(s.view.PublicMelds[seat]); n >= 2 {
+			parts = append(parts, fmt.Sprintf("%s%d 副露", role, n))
+		}
+		if n := len(s.view.PublicFlowers[seat]); n >= 2 {
+			parts = append(parts, fmt.Sprintf("%s%d 花", role, n))
+		}
+		if (seat == s.seat && s.view.SelfRiichi) || s.view.OpponentRiichi[seat] {
+			parts = append(parts, role+"立直中")
+		}
+	}
+	return strings.Join(parts, "｜")
+}
+
+// MatchStandingSummary formats a compact single-line cross-hand public standing summary for the current match
+// using strictly server-computed relative seat labels (empty before any hand completes).
+func (s *StateTracker) MatchStandingSummary() string {
+	if s.match.handsPlayed == 0 {
+		return ""
+	}
+	parts := []string{fmt.Sprintf("本將已打 %d 局", s.match.handsPlayed)}
+	if s.match.winStreak >= 2 && s.match.lastWinner.Valid() {
+		parts = append(parts, fmt.Sprintf("%s連胡 %d 把", s.RelativeRole(s.match.lastWinner), s.match.winStreak))
+	}
+	if s.match.selfDealInStreak >= 2 {
+		parts = append(parts, fmt.Sprintf("自己連放 %d 槍", s.match.selfDealInStreak))
+	}
+
+	leaderSeat := rules.SeatUnknown
+	leaderScore := 0
+	trailerSeat := rules.SeatUnknown
+	trailerScore := 0
+	for _, seat := range rules.AllSeats {
+		score := s.match.netScore[seat]
+		if score > leaderScore {
+			leaderScore = score
+			leaderSeat = seat
+		}
+		if score < trailerScore {
+			trailerScore = score
+			trailerSeat = seat
+		}
+	}
+	if leaderSeat.Valid() {
+		parts = append(parts, fmt.Sprintf("領先：%s（+%d）", s.RelativeRole(leaderSeat), leaderScore))
+	}
+	if trailerSeat.Valid() {
+		if di := s.match.dealIns[trailerSeat]; di >= 2 {
+			parts = append(parts, fmt.Sprintf("落後：%s（%d，放槍 %d 次）", s.RelativeRole(trailerSeat), trailerScore, di))
+		} else {
+			parts = append(parts, fmt.Sprintf("落後：%s（%d）", s.RelativeRole(trailerSeat), trailerScore))
+		}
+	}
+	return strings.Join(parts, "｜")
+}
 
 // LastHumanMessage returns the single latest human chat message observed in the current hand (if any).
 func (s *StateTracker) LastHumanMessage() string { return s.lastHumanMsg }
@@ -311,6 +424,12 @@ func (s *StateTracker) applyChatEvent(e table.ChatEvent) {
 		IsSelf:     e.Seat == s.seat,
 		Text:       SanitizeBanter(e.Message),
 	}
+	if line.Text != "" {
+		s.recentAILines = append(s.recentAILines, line)
+		if len(s.recentAILines) > maxRecentAILines {
+			s.recentAILines = slices.Delete(s.recentAILines, 0, len(s.recentAILines)-maxRecentAILines)
+		}
+	}
 	if s.botChatStreak == 1 {
 		s.chainOriginSeat = e.Seat
 		s.chainPartnerSeat = s.NextSeatedBotSeat(e.Seat)
@@ -394,6 +513,11 @@ func (s *StateTracker) applyBoardRulesEvent(ev rules.Event) {
 
 func (s *StateTracker) applyStatusRulesEvent(ev rules.Event) {
 	switch e := ev.(type) {
+	case rules.MatchStartedEvent:
+		s.resetMatch()
+		s.view.RoundWind = e.RoundWind
+		s.view.Dealer = e.Dealer
+		s.view.DealerStreak = e.DealerStreak
 	case rules.RiichiDeclaredEvent:
 		if e.Seat == s.seat {
 			s.view.SelfRiichi = true
@@ -402,12 +526,17 @@ func (s *StateTracker) applyStatusRulesEvent(ev rules.Event) {
 		} else {
 			s.view.OpponentRiichi[e.Seat] = true
 		}
+		s.appendPublicEvent(handPublicEvent{
+			flowerSeat: rules.SeatUnknown,
+			text:       formatRiichiSummary(s.RelativeRole(e.Seat), e.Seat == s.seat, e.IsTianTing),
+		})
 	case rules.PassedWinChangedEvent:
 		if e.Seat == s.seat {
 			s.view.PassedWin = e.Passed
 		}
 	case rules.HandEndedEvent:
 		s.clearPendingPrompts()
+		s.recordHandEnded(e)
 	case rules.WaitReadyEvent:
 		s.clearPendingPrompts()
 		s.awaitReady = true
@@ -416,9 +545,64 @@ func (s *StateTracker) applyStatusRulesEvent(ev rules.Event) {
 			s.awaitReady = false
 		}
 	case rules.MatchAbortedEvent:
-		s.resetHand()
+		s.resetMatch()
 	default:
 		// Informational events need no board state mutation.
+	}
+}
+
+func (s *StateTracker) recordHandEnded(e rules.HandEndedEvent) {
+	if e.Reason.IsDraw() {
+		s.match.handsPlayed++
+		s.match.lastWinner = rules.SeatUnknown
+		s.match.winStreak = 0
+		s.match.selfDealInStreak = 0
+		return
+	}
+	if e.Reason != rules.HandEndWin || e.Score == nil {
+		return
+	}
+	s.match.handsPlayed++
+	for seat, delta := range e.Score.Deltas {
+		if seat.Valid() {
+			s.match.netScore[seat] += delta
+		}
+	}
+	if e.Score.Winner.Valid() {
+		if s.match.lastWinner == e.Score.Winner {
+			s.match.winStreak++
+		} else {
+			s.match.lastWinner = e.Score.Winner
+			s.match.winStreak = 1
+		}
+	}
+	if !e.Score.WinKind.IsAllPay() && e.Score.Payer.Valid() {
+		s.match.dealIns[e.Score.Payer]++
+		if e.Score.Payer == s.seat {
+			s.match.selfDealInStreak++
+		} else {
+			s.match.selfDealInStreak = 0
+		}
+	} else {
+		s.match.selfDealInStreak = 0
+	}
+}
+
+func (s *StateTracker) appendPublicEvent(ev handPublicEvent) {
+	if ev.text == "" {
+		return
+	}
+	if ev.flowerSeat.Valid() {
+		idx := slices.IndexFunc(s.handEvents, func(item handPublicEvent) bool {
+			return item.flowerSeat == ev.flowerSeat
+		})
+		if idx >= 0 {
+			s.handEvents = slices.Delete(s.handEvents, idx, idx+1)
+		}
+	}
+	s.handEvents = append(s.handEvents, ev)
+	if len(s.handEvents) > maxHandPublicEvents {
+		s.handEvents = slices.Delete(s.handEvents, 0, len(s.handEvents)-maxHandPublicEvents)
 	}
 }
 
@@ -488,6 +672,12 @@ func (s *StateTracker) applyFlowerExposed(e rules.FlowerExposedEvent) {
 	if e.Seat == s.seat {
 		s.view.OwnFlowers = append(s.view.OwnFlowers, e.Flower)
 	}
+	if n := len(s.view.PublicFlowers[e.Seat]); n >= 2 {
+		s.appendPublicEvent(handPublicEvent{
+			flowerSeat: e.Seat,
+			text:       fmt.Sprintf("%s補花（累計 %d 花）", s.RelativeRole(e.Seat), n),
+		})
+	}
 }
 
 func (s *StateTracker) applyDiscarded(e rules.DiscardedEvent) {
@@ -510,9 +700,70 @@ func (s *StateTracker) applyMeldDeclared(e rules.MeldDeclaredEvent) {
 
 	if e.Seat == s.seat {
 		s.applySelfMeld(e.Meld, claimedTile)
-		return
+	} else {
+		s.applyOpponentMeld(e.Seat, e.Meld, claimedTile)
 	}
-	s.applyOpponentMeld(e.Seat, e.Meld, claimedTile)
+	s.appendPublicEvent(handPublicEvent{
+		flowerSeat: rules.SeatUnknown,
+		text:       formatPublicMeldSummary(s.RelativeRole(e.Seat), e.Meld, len(s.view.PublicMelds[e.Seat])),
+	})
+}
+
+func formatPublicMeldSummary(role string, meld rules.PublicMeld, meldCount int) string {
+	suffix := ""
+	if meldCount > 0 {
+		suffix = fmt.Sprintf("（第 %d 副露）", meldCount)
+	}
+	switch meld.Kind {
+	case rules.MeldConcealedKong:
+		// Never inspect or reveal concealed kong tile faces in public banter context.
+		return role + "宣告暗槓" + suffix
+	case rules.MeldChow:
+		if seq := joinValidTileNames(meld.Tiles); seq != "" {
+			return role + "吃進" + seq + suffix
+		}
+		return role + "吃牌" + suffix
+	case rules.MeldPong:
+		return formatSingleTileMeld(role, "碰了", "碰牌", meld.Tiles, suffix)
+	case rules.MeldExposedKong:
+		return formatSingleTileMeld(role, "明槓", "明槓", meld.Tiles, suffix)
+	case rules.MeldAddedKong:
+		return formatSingleTileMeld(role, "加槓", "加槓", meld.Tiles, suffix)
+	case rules.MeldUnknown:
+		return role + "宣告鳴牌" + suffix
+	default:
+		return role + "宣告鳴牌" + suffix
+	}
+}
+
+func formatSingleTileMeld(role, verbWithTile, verbFallback string, tiles []rules.Tile, suffix string) string {
+	if len(tiles) > 0 && tiles[0].Valid() {
+		return role + verbWithTile + tiles[0].String() + suffix
+	}
+	return role + verbFallback + suffix
+}
+
+func joinValidTileNames(tiles []rules.Tile) string {
+	var b strings.Builder
+	for _, t := range tiles {
+		if t.Valid() {
+			b.WriteString(t.String())
+		}
+	}
+	return b.String()
+}
+
+func formatRiichiSummary(role string, isSelf, isTianTing bool) string {
+	if isSelf {
+		if isTianTing {
+			return "自己宣告天聽立直"
+		}
+		return "自己宣告聽牌立直"
+	}
+	if isTianTing {
+		return role + "宣告天聽立直了"
+	}
+	return role + "宣告立直了"
 }
 
 func (s *StateTracker) applySelfMeld(meld rules.PublicMeld, claimedTile rules.Tile) {

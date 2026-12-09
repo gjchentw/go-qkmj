@@ -162,19 +162,23 @@ type BanterLine struct {
 // BanterContext deliberately excludes concealed hand tiles, waiting tiles, and raw player usernames
 // at the type level so table banter prompts can never leak hidden information or accept username injection.
 type BanterContext struct {
-	BotUsername       string
-	Persona           Persona
-	Trigger           BanterTriggerKind
-	RoundWind         rules.Wind
-	DealerStreak      int
-	DrawableRemaining int
-	TotalFan          int
-	MoodHint          string
-	EventSummary      string
-	SenderRole        string
-	HumanMessage      string
-	SkitLines         []BanterLine
-	SeatedBots        []string
+	BotUsername        string
+	Persona            Persona
+	Trigger            BanterTriggerKind
+	RoundWind          rules.Wind
+	DealerStreak       int
+	DrawableRemaining  int
+	TotalFan           int
+	MoodHint           string
+	EventSummary       string
+	TableSnapshot      string
+	RecentPublicEvents []string
+	MatchStanding      string
+	SenderRole         string
+	HumanMessage       string
+	SkitLines          []BanterLine
+	RecentBanter       []BanterLine
+	SeatedBots         []string
 }
 
 // Persona describes the static, friendly Taiwanese Mahjong table personality of a built-in bot.

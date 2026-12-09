@@ -949,3 +949,169 @@ func TestBot_TalkativenessModulatesProactiveRateOnly(t *testing.T) {
 		t.Fatalf("baseProb 1.0 allowed %d/50 for quiet bot, want 50", got)
 	}
 }
+
+func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.T) {
+	t.Parallel()
+
+	b, err := NewBot(
+		table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true},
+		NewHeuristicPolicy(),
+		WithBotLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewBot(): %v", err)
+	}
+
+	tr := NewStateTracker(rules.Seat2, "QKMJ0")
+	tr.Apply(table.SeatJoinedEvent{Seat: rules.Seat1, Player: table.PlayerIdentity{Username: "alice_human", IsBot: false}})
+	tr.Apply(table.SeatJoinedEvent{Seat: rules.Seat2, Player: table.PlayerIdentity{Username: "QKMJ0", IsBot: true}})
+	tr.Apply(table.SeatJoinedEvent{Seat: rules.Seat3, Player: table.PlayerIdentity{Username: "QKMJ1", IsBot: true}})
+	tr.Apply(table.SeatJoinedEvent{Seat: rules.Seat4, Player: table.PlayerIdentity{Username: "QKMJ2", IsBot: true}})
+	tr.Apply(table.RulesEvent{Event: rules.MatchStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+
+	// Complete Hand 1 so MatchStanding is populated, and add an AI chat line so RecentBanter is populated.
+	tr.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	tr.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:   rules.Seat4,
+			WinKind:  rules.WinSelfDraw,
+			WinTile:  rules.Wan5,
+			TotalFan: 4,
+			Deltas:   map[rules.Seat]int{rules.Seat4: 1500, rules.Seat1: -500, rules.Seat2: -500, rules.Seat3: -500},
+		},
+	}})
+	tr.Apply(table.ChatEvent{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true, Message: "這把被對家自摸太猛了"})
+
+	// Start Hand 2, create discards and melds, then verify buildBanterJob outputs.
+	tr.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	for range 4 {
+		tr.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat1, Tile: rules.Tong1}})
+	}
+
+	pongEv := table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat4,
+		Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon}},
+	}}
+	tr.Apply(pongEv)
+	job, ok := b.buildBanterJob(tr, pongEv)
+	if !ok {
+		t.Fatal("expected meld banter job")
+	}
+	for _, want := range []string{"對家碰了紅中", "第 1 副露"} {
+		if !strings.Contains(job.ctx.EventSummary, want) {
+			t.Fatalf("pong EventSummary = %q, want %q", job.ctx.EventSummary, want)
+		}
+	}
+	if job.ctx.TableSnapshot == "" || len(job.ctx.RecentPublicEvents) == 0 || job.ctx.MatchStanding == "" || len(job.ctx.RecentBanter) == 0 {
+		t.Fatalf("expected full trusted context propagated on meld job: %+v", job.ctx)
+	}
+
+	// Opponent concealed kong MUST NOT leak tile face even if Tiles is non-empty.
+	ckEv := table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat: rules.Seat4,
+		Meld: rules.PublicMeld{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.GreenDragon, rules.GreenDragon, rules.GreenDragon, rules.GreenDragon}},
+	}}
+	tr.Apply(ckEv)
+	ckJob, ok := b.buildBanterJob(tr, ckEv)
+	if !ok {
+		t.Fatal("expected concealed kong banter job")
+	}
+	if !strings.Contains(ckJob.ctx.EventSummary, "暗槓") || strings.Contains(ckJob.ctx.EventSummary, "青發") {
+		t.Fatalf("concealed kong EventSummary = %q, must mention 暗槓 without tile face", ckJob.ctx.EventSummary)
+	}
+
+	// TianTing riichi summary.
+	riichiEv := table.RulesEvent{Event: rules.RiichiDeclaredEvent{Seat: rules.Seat3, IsTianTing: true}}
+	tr.Apply(riichiEv)
+	riichiJob, ok := b.buildBanterJob(tr, riichiEv)
+	if !ok || !strings.Contains(riichiJob.ctx.EventSummary, "天聽立直") {
+		t.Fatalf("riichi job = (%v, %q), want 天聽立直", ok, riichiJob.ctx.EventSummary)
+	}
+
+	// HandEndedEvent variants: self-draw win, self dealt-in, opponent win, exhausted draw.
+	handEndedCases := []struct {
+		name        string
+		ev          rules.HandEndedEvent
+		wantTrigger BanterTriggerKind
+		wantSubs    []string
+	}{
+		{
+			name: "self draw win with fans",
+			ev: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score: &rules.ScoreResult{
+					Winner:   rules.Seat2,
+					WinKind:  rules.WinSelfDraw,
+					WinTile:  rules.RedDragon,
+					TotalFan: 5,
+					Fans: []rules.Fan{
+						{ID: rules.FanConcealedSelfDraw, Name: "門清一摸三", Points: 3},
+						{ID: rules.FanRedDragon, Name: "紅中", Points: 1},
+					},
+				},
+			},
+			wantTrigger: BanterTriggerHandWon,
+			wantSubs:    []string{"自己自摸紅中", "5 台", "門清一摸三", "紅中"},
+		},
+		{
+			name: "self dealt-in discard with winner and fans",
+			ev: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score: &rules.ScoreResult{
+					Winner:   rules.Seat1,
+					Payer:    rules.Seat2,
+					WinKind:  rules.WinDiscard,
+					WinTile:  rules.Wan5,
+					TotalFan: 3,
+					Fans:     []rules.Fan{{ID: rules.FanAllTriplets, Name: "碰碰胡", Points: 4}},
+				},
+			},
+			wantTrigger: BanterTriggerHandDealtIn,
+			wantSubs:    []string{"自己放槍五萬給莊家（上家）", "3 台", "碰碰胡"},
+		},
+		{
+			name: "opponent rob-kong win",
+			ev: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score: &rules.ScoreResult{
+					Winner:   rules.Seat4,
+					Payer:    rules.Seat3,
+					WinKind:  rules.WinRobKong,
+					WinTile:  rules.Tong5,
+					TotalFan: 4,
+					Fans:     []rules.Fan{{ID: rules.FanRobKong, Name: "搶槓", Points: 1}},
+				},
+			},
+			wantTrigger: BanterTriggerHandLost,
+			wantSubs:    []string{"對家搶槓胡下家", "五筒", "4 台", "搶槓"},
+		},
+		{
+			name:        "exhausted draw",
+			ev:          rules.HandEndedEvent{Reason: rules.HandEndExhausted},
+			wantTrigger: BanterTriggerHandDraw,
+			wantSubs:    []string{"海底流局"},
+		},
+	}
+
+	for _, tc := range handEndedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			j, ok := b.buildBanterJob(tr, table.RulesEvent{Event: tc.ev})
+			if !ok {
+				t.Fatal("expected hand ended banter job")
+			}
+			if j.ctx.Trigger != tc.wantTrigger {
+				t.Fatalf("trigger = %v, want %v", j.ctx.Trigger, tc.wantTrigger)
+			}
+			for _, sub := range tc.wantSubs {
+				if !strings.Contains(j.ctx.EventSummary, sub) {
+					t.Fatalf("EventSummary = %q, missing %q", j.ctx.EventSummary, sub)
+				}
+			}
+			if strings.Contains(j.ctx.EventSummary, "alice_human") {
+				t.Fatalf("EventSummary leaked human username: %q", j.ctx.EventSummary)
+			}
+		})
+	}
+}

@@ -32,9 +32,15 @@ func TestNewGoogleClient_Validation(t *testing.T) {
 			wantErr: ErrAINotConfigured,
 		},
 		{
-			name:    "rejects MINIMAL thinking level on gemini-4-hydrogen",
+			name:    "rejects MINIMAL thinking level on gemini-3.8-flash",
 			apiKey:  "test-key",
 			opts:    []GoogleOption{WithChatThinkingLevel("MINIMAL")},
+			wantErr: ErrInvalidConfig,
+		},
+		{
+			name:    "rejects XHIGH thinking level on gemini-3.8-flash",
+			apiKey:  "test-key",
+			opts:    []GoogleOption{WithChatThinkingLevel("XHIGH")},
 			wantErr: ErrInvalidConfig,
 		},
 		{
@@ -48,6 +54,11 @@ func TestNewGoogleClient_Validation(t *testing.T) {
 			apiKey:  "test-key",
 			opts:    []GoogleOption{WithDecisionTimeout(0)},
 			wantErr: ErrInvalidConfig,
+		},
+		{
+			name:   "allows XHIGH on custom chat model",
+			apiKey: "test-key",
+			opts:   []GoogleOption{WithChatModel("gemini-4-hydrogen"), WithChatThinkingLevel("XHIGH")},
 		},
 		{
 			name:   "valid default config",
@@ -67,6 +78,9 @@ func TestNewGoogleClient_Validation(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("NewGoogleClient() unexpected err = %v", err)
+			}
+			if len(tt.opts) == 0 && (DefaultChatModel != "gemini-3.8-flash" || client.ChatModel() != "gemini-3.8-flash") {
+				t.Fatalf("default chat model = (%q, %q), want gemini-3.8-flash", DefaultChatModel, client.ChatModel())
 			}
 			if !client.IncludeHints() {
 				t.Fatal("expected IncludeHints() default to be true")
@@ -354,7 +368,7 @@ func TestGoogleClient_Decide_FallbacksOnErrors(t *testing.T) {
 	}
 }
 
-func TestGoogleClient_GenerateBanter_Hydrogen4WireFormatAndSanitization(t *testing.T) {
+func TestGoogleClient_GenerateBanter_Gemini38FlashWireFormatAndSanitization(t *testing.T) {
 	t.Parallel()
 
 	var gotKey, gotPath, gotThinking string
@@ -414,7 +428,7 @@ func TestGoogleClient_GenerateBanter_Hydrogen4WireFormatAndSanitization(t *testi
 	if gotKey != "shared-gemini-key" {
 		t.Fatalf("x-goog-api-key = %q, want shared-gemini-key", gotKey)
 	}
-	wantPath := "/v1beta/models/" + DefaultChatModel + ":generateContent"
+	const wantPath = "/v1beta/models/gemini-3.8-flash:generateContent"
 	if gotPath != wantPath {
 		t.Fatalf("path = %q, want %q", gotPath, wantPath)
 	}
