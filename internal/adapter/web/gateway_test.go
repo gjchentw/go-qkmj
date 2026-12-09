@@ -8,12 +8,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gjchentw/go-kittyd/pkg/kittyd"
 	"github.com/gorilla/websocket"
 )
 
@@ -478,4 +480,197 @@ func TestGateway_HeartbeatOptionsAndPongTimeoutEviction(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected PongTimeout to evict stalled WebSocket session, activeCount=%d", gw.activeCount.Load())
+}
+
+type testInjectedUI struct {
+	Title       string  `json:"title"`
+	Lang        string  `json:"lang"`
+	Cols        int     `json:"cols"`
+	Rows        int     `json:"rows"`
+	ScaleMode   string  `json:"scaleMode"`
+	ScaleRatio  float64 `json:"scaleRatio"`
+	MinFontSize int     `json:"minFontSize"`
+	MaxFontSize int     `json:"maxFontSize"`
+	Theme       struct {
+		Background string `json:"background"`
+		Foreground string `json:"foreground"`
+	} `json:"theme"`
+	Scrollback   *int   `json:"scrollback"`
+	CloseMessage string `json:"closeMessage"`
+}
+
+func extractTestInjectedUI(t *testing.T, doc string) testInjectedUI {
+	t.Helper()
+	const startTag = `<script id="kittyd-config" type="application/json">`
+	_, after, ok := strings.Cut(doc, startTag)
+	if !ok {
+		t.Fatalf("HTML missing %s", startTag)
+	}
+	payload, _, ok := strings.Cut(after, `</script>`)
+	if !ok {
+		t.Fatalf("kittyd-config script tag not closed")
+	}
+	var out testInjectedUI
+	if err := json.Unmarshal([]byte(payload), &out); err != nil {
+		t.Fatalf("unmarshal kittyd-config JSON: %v", err)
+	}
+	return out
+}
+
+func TestGateway_DefaultUIConfigAndRootDistConsistency(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	gw, err := NewGateway(
+		&stubLobbyClient{nodeName: "ui-default-node"},
+		WithAddr("127.0.0.1:0"),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	if err := gw.Start(ctx); err != nil {
+		t.Fatalf("gw.Start: %v", err)
+	}
+	httpClient := insecureHTTPSClient()
+	t.Cleanup(func() {
+		httpClient.CloseIdleConnections()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+			t.Errorf("gw.Shutdown: %v", shutErr)
+		}
+	})
+
+	fetch := func(path string) string {
+		t.Helper()
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+gw.Addr()+path, http.NoBody)
+		if reqErr != nil {
+			t.Fatalf("NewRequest(%s): %v", path, reqErr)
+		}
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			t.Fatalf("GET %s: %v", path, doErr)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			t.Fatalf("read %s: %v", path, readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, resp.StatusCode)
+		}
+		return string(body)
+	}
+
+	rootDoc := fetch("/")
+	distDoc := fetch("/dist/")
+	if rootDoc != distDoc {
+		t.Fatalf("GET / and GET /dist/ HTML diverged")
+	}
+	if !strings.Contains(rootDoc, "<title>go-qkmj — 台灣十六張麻將</title>") {
+		t.Fatalf("GET / missing default qkmj title: %s", rootDoc)
+	}
+	if !strings.Contains(rootDoc, "background-color: #000000;") {
+		t.Fatalf("GET / missing #000000 background style")
+	}
+
+	ui := extractTestInjectedUI(t, rootDoc)
+	if ui.Cols != 80 || ui.Rows != 24 {
+		t.Fatalf("grid = %dx%d, want 80x24", ui.Cols, ui.Rows)
+	}
+	if ui.ScaleMode != string(kittyd.ScaleMaximize) || math.Abs(ui.ScaleRatio-0.98) > 1e-9 {
+		t.Fatalf("scale = %q / %v, want maximize / 0.98", ui.ScaleMode, ui.ScaleRatio)
+	}
+	if ui.MinFontSize != 10 || ui.MaxFontSize != 48 {
+		t.Fatalf("font bounds = [%d, %d], want [10, 48]", ui.MinFontSize, ui.MaxFontSize)
+	}
+	if ui.Theme.Background != "#000000" || ui.Theme.Foreground != "#e5e5e5" {
+		t.Fatalf("theme = %+v, want #000000 / #e5e5e5", ui.Theme)
+	}
+	if ui.Scrollback == nil || *ui.Scrollback != 0 {
+		t.Fatalf("scrollback = %v, want 0", ui.Scrollback)
+	}
+	if ui.CloseMessage != "\r\n連線已關閉。\r\n" {
+		t.Fatalf("closeMessage = %q, want Traditional Chinese close message", ui.CloseMessage)
+	}
+}
+
+func TestGateway_UIOptionOverridesAndValidation(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "ui-opt-node"}
+
+	invalidCases := []struct {
+		name string
+		opts []Option
+	}{
+		{"blank title", []Option{WithUITitle("   ")}},
+		{"invalid scale mode", []Option{WithUIScaleMode(kittyd.ScaleMode("bogus"))}},
+		{"zero scale ratio", []Option{WithUIScaleRatio(0)}},
+		{"negative scale ratio", []Option{WithUIScaleRatio(-0.5)}},
+		{"NaN scale ratio", []Option{WithUIScaleRatio(math.NaN())}},
+		{"maximize scale ratio > 1.0", []Option{WithUIScaleRatio(1.5)}},
+		{"maximize scale ratio < 0.1", []Option{WithUIScaleRatio(0.05)}},
+		{"fixed scale ratio > 4.0", []Option{WithUIScaleMode(kittyd.ScaleFixed), WithUIScaleRatio(5.0)}},
+		{"fixed scale ratio < 0.25", []Option{WithUIScaleMode(kittyd.ScaleFixed), WithUIScaleRatio(0.1)}},
+		{"invalid scale mode in full UI config", []Option{WithUIConfig(kittyd.UIConfig{ScaleMode: kittyd.ScaleMode("bad")})}},
+		{"negative scale ratio in full UI config", []Option{WithUIConfig(kittyd.UIConfig{ScaleRatio: -1})}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := NewGateway(lb, tc.opts...); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("NewGateway(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			}
+		})
+	}
+
+	ctx := t.Context()
+	gw, err := NewGateway(
+		lb,
+		WithAddr("127.0.0.1:0"),
+		WithUITitle("自訂麻將站"),
+		WithUIScaleMode(kittyd.ScaleFixed),
+		WithUIScaleRatio(1.25),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway valid overrides: %v", err)
+	}
+	if err := gw.Start(ctx); err != nil {
+		t.Fatalf("gw.Start: %v", err)
+	}
+	httpClient := insecureHTTPSClient()
+	t.Cleanup(func() {
+		httpClient.CloseIdleConnections()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+			t.Errorf("gw.Shutdown: %v", shutErr)
+		}
+	})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+gw.Addr()+"/", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read /: %v", err)
+	}
+
+	doc := string(body)
+	if !strings.Contains(doc, "<title>自訂麻將站</title>") {
+		t.Fatalf("GET / missing overridden title")
+	}
+	ui := extractTestInjectedUI(t, doc)
+	if ui.ScaleMode != string(kittyd.ScaleFixed) || math.Abs(ui.ScaleRatio-1.25) > 1e-9 {
+		t.Fatalf("overridden scale = %q / %v, want fixed / 1.25", ui.ScaleMode, ui.ScaleRatio)
+	}
 }

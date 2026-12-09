@@ -10,7 +10,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/gin-gonic/gin v1.12.0
 	github.com/ginmills/ginmill v1.2.0
-	github.com/gjchentw/go-kittyd v0.2.2
+	github.com/gjchentw/go-kittyd v0.3.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	golang.org/x/crypto v0.59.0
 	modernc.org/sqlite v1.64.0

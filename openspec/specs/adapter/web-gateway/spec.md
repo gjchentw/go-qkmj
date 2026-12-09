@@ -14,14 +14,11 @@
 - **THEN** 伺服器以自動產生之自簽 ECDSA 憑證完成 TLS 1.2+ 握手，啟動資訊包含可驗證之憑證 SHA-256 指紋
 
 ### Requirement: 根路徑 / Protocol Upgrade 分流、Fallback 與 /ws 相容
-`web.Gateway` SHALL 透過 `gin` 與 `ginmill` 註冊路由：
-- `GET /`：偵測為 WebSocket Protocol Upgrade 請求時升級並轉交 `kittyd.WS` 啟動終端機；否則作為 Fallback 直接回傳 `go-kittyd v0.2.1+` 內嵌之 `index.html`（HTTP 200，`text/html; charset=utf-8`，維持網址於 `/`）。
-- `GET /ws`：維持為 WebSocket 終端機別名以直接相容 `go-kittyd v0.2.1+` 內建前端。
-- `GET /dist/*filepath`：提供修正 `requestMode` 降級缺陷之 `xterm.js` 與 `Sarasa Fixed TC` 靜態資產；`GET /healthz`：回傳節點健康與版本 JSON。
+`web.Gateway` SHALL 透過 `gin` 與 `ginmill` 註冊路由：`GET /` 偵測為 WebSocket Protocol Upgrade 請求時升級並轉交 `kittyd.WS`，否則作為 Fallback 回傳經 `go-kittyd v0.3.0+` 伺服器端注入 UI 組態之 `index.html`（HTTP 200，`text/html; charset=utf-8`，維持網址於 `/`）；`GET /ws` 維持為 WebSocket 終端機別名；`GET /dist/*filepath` 提供內嵌前端與字型資產；`GET /healthz` 回傳節點健康 JSON。
 
 #### Scenario: GET / 同時服務瀏覽器頁面與 WebSocket 升級
 - **WHEN** 一般 HTTPS 請求存取 `GET /`，以及帶有 `Upgrade: websocket` 標頭的請求存取 `wss://<host>/` 與 `wss://<host>/ws`
-- **THEN** 一般 `GET /` 回傳 HTTP 200 與內嵌終端機 HTML；`wss://<host>/` 與 `wss://<host>/ws` 皆成功升級為 WebSocket 並進入 `go-qkmj` TUI
+- **THEN** 一般 `GET /` 回傳 HTTP 200 與注入 `go-qkmj` UI 組態之終端機 HTML（與 `GET /dist/` 一致）；`wss://<host>/` 與 `wss://<host>/ws` 皆成功升級為 WebSocket 並進入 `go-qkmj` TUI
 
 #### Scenario: 瀏覽器連線 HTTPS 入口正常處理 DECRQM 並呈現登入畫面
 - **WHEN** 瀏覽器開啟 `https://<host>/` 載入 `go-qkmj` Web Gateway 所供應之 `/dist/assets/*.js` 並建立 `/ws` 連線接收 `bubbletea/v2` 啟動之 DECRQM 查詢（`ESC[?2026$p ESC[?2027$p`）與登入畫面
@@ -52,3 +49,14 @@
 #### Scenario: 進程內橋接輸出正規化裸 LF 為 CRLF 防止網頁終端排版錯位
 - **WHEN** `bubbletea/v2` 於非 OS TTY 模式下透過 `TeaTerminal` 輸出包含裸 `\n`、既有 `\r\n` 或跨 chunk 分割之 `\r` 與 `\n` 序列
 - **THEN** 橋接輸出層將單獨 `\n` 轉為 `\r\n` 且不重複既有 `\r\n`，使瀏覽器 `xterm.js`（`convertEol: false`）於每行正確回到第 1 欄並完整顯示登入與牌桌畫面
+
+### Requirement: Web 終端 80×24 最大化 UI 預設組態與覆寫選項
+`web.Gateway` SHALL 預設透過 `kittyd.Config.UI` 設定繁體中文視窗標題（`go-qkmj — 台灣十六張麻將`）、固定格線 `80×24`、最大化置中縮放模式（`ScaleMaximize`、`ScaleRatio=0.98`、小螢幕由 `go-kittyd` 雙階段縮放保底完整顯示全部 `80×24`）、純黑背景（`#000000`）、停用捲動緩衝（`Scrollback=0`）與繁體中文斷線提示；並提供 `WithUITitle`、`WithUIScaleMode`、`WithUIScaleRatio` 與 `WithUIConfig` 覆寫選項，於建構期驗證非法參數回傳 `ErrInvalidConfig`。
+
+#### Scenario: 預設啟動 web.Gateway 輸出 80×24 最大化與繁體中文客製入口頁
+- **WHEN** 以預設選項建立並啟動 `web.Gateway`，並向 `GET /` 與 `GET /dist/` 發送 HTTPS 請求
+- **THEN** 兩者皆回傳含 `<title>go-qkmj — 台灣十六張麻將</title>`、`background-color: #000000` 與內嵌 `#kittyd-config` JSON（`cols: 80`、`rows: 24`、`scaleMode: "maximize"`、`scaleRatio: 0.98`、`scrollback: 0`、繁體中文 `closeMessage`）之 HTML
+
+#### Scenario: 透過 Functional Options 覆寫 UI 參數並於建構期拒絕非法設定
+- **WHEN** 呼叫端傳入 `WithUITitle("自訂麻將站")` 與 `WithUIScaleRatio(0.95)` 建立 `web.Gateway`；另測試傳入空白標題、非法 `ScaleMode` 或超出範圍之 `ScaleRatio`
+- **THEN** 合法覆寫立即反映於 `GET /` 渲染結果；非法參數於 `NewGateway` 建構期即回傳包裝 `ErrInvalidConfig` 之錯誤

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/ginmills/ginmill"
-	"github.com/gjchentw/go-kittyd/frontend"
 	"github.com/gjchentw/go-kittyd/pkg/kittyd"
 	"github.com/gorilla/websocket"
 
@@ -64,8 +64,75 @@ type gatewayConfig struct {
 	pingInterval        time.Duration
 	pongTimeout         time.Duration
 	writeTimeout        time.Duration
+	ui                  kittyd.UIConfig
 	healthProvider      HealthProvider
 	logger              *slog.Logger
+}
+
+func defaultUIConfig() kittyd.UIConfig {
+	return kittyd.UIConfig{
+		Title:       "go-qkmj — 台灣十六張麻將",
+		Lang:        "zh-Hant",
+		Cols:        80,
+		Rows:        24,
+		ScaleMode:   kittyd.ScaleMaximize,
+		ScaleRatio:  0.98,
+		MinFontSize: 10,
+		MaxFontSize: 48,
+		Theme: kittyd.Theme{
+			Background: "#000000",
+			Foreground: "#e5e5e5",
+		},
+		Scrollback:   new(0),
+		CloseMessage: "\r\n連線已關閉。\r\n",
+	}
+}
+
+func isValidScaleMode(mode kittyd.ScaleMode) bool {
+	switch mode {
+	case kittyd.ScaleFit, kittyd.ScaleMaximize, kittyd.ScaleFixed:
+		return true
+	default:
+		return false
+	}
+}
+
+func effectiveUIScaleMode(ui kittyd.UIConfig) kittyd.ScaleMode {
+	if ui.ScaleMode != "" {
+		return ui.ScaleMode
+	}
+	if ui.Cols > 0 && ui.Rows > 0 {
+		return kittyd.ScaleMaximize
+	}
+	return kittyd.ScaleFit
+}
+
+func validateUIScaleRatio(mode kittyd.ScaleMode, ratio float64) error {
+	if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 {
+		return fmt.Errorf("UI scale ratio %v must be finite and non-negative: %w", ratio, ErrInvalidConfig)
+	}
+	if ratio == 0 {
+		return nil
+	}
+	switch mode {
+	case kittyd.ScaleMaximize:
+		if ratio < 0.1 || ratio > 1.0 {
+			return fmt.Errorf("maximize UI scale ratio %v must be in [0.1, 1.0]: %w", ratio, ErrInvalidConfig)
+		}
+	case kittyd.ScaleFixed:
+		if ratio < 0.25 || ratio > 4.0 {
+			return fmt.Errorf("fixed UI scale ratio %v must be in [0.25, 4.0]: %w", ratio, ErrInvalidConfig)
+		}
+	case kittyd.ScaleFit:
+	}
+	return nil
+}
+
+func validateUIConfig(ui kittyd.UIConfig) error {
+	if ui.ScaleMode != "" && !isValidScaleMode(ui.ScaleMode) {
+		return fmt.Errorf("invalid UI scale mode %q: %w", ui.ScaleMode, ErrInvalidConfig)
+	}
+	return validateUIScaleRatio(effectiveUIScaleMode(ui), ui.ScaleRatio)
 }
 
 // Option configures a Web Gateway with construction-time validation.
@@ -168,6 +235,48 @@ func WithWriteTimeout(d time.Duration) Option {
 	}
 }
 
+// WithUITitle overrides the browser window title injected into the web terminal HTML.
+func WithUITitle(title string) Option {
+	return func(c *gatewayConfig) error {
+		trimmed := strings.TrimSpace(title)
+		if trimmed == "" {
+			return fmt.Errorf("UI title must not be blank: %w", ErrInvalidConfig)
+		}
+		c.ui.Title = trimmed
+		return nil
+	}
+}
+
+// WithUIScaleMode overrides the browser terminal scaling mode (fit, maximize, or fixed).
+func WithUIScaleMode(mode kittyd.ScaleMode) Option {
+	return func(c *gatewayConfig) error {
+		if !isValidScaleMode(mode) {
+			return fmt.Errorf("invalid UI scale mode %q: %w", mode, ErrInvalidConfig)
+		}
+		c.ui.ScaleMode = mode
+		return nil
+	}
+}
+
+// WithUIScaleRatio overrides the browser terminal scale ratio (viewport fill fraction or font multiplier).
+func WithUIScaleRatio(ratio float64) Option {
+	return func(c *gatewayConfig) error {
+		if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio <= 0 {
+			return fmt.Errorf("UI scale ratio %v must be finite and positive: %w", ratio, ErrInvalidConfig)
+		}
+		c.ui.ScaleRatio = ratio
+		return nil
+	}
+}
+
+// WithUIConfig replaces the full go-kittyd browser terminal UI configuration.
+func WithUIConfig(ui kittyd.UIConfig) Option {
+	return func(c *gatewayConfig) error {
+		c.ui = ui
+		return nil
+	}
+}
+
 // WithHealthProvider overrides the JSON payload served on GET /healthz.
 func WithHealthProvider(fn HealthProvider) Option {
 	return func(c *gatewayConfig) error {
@@ -221,6 +330,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		pingInterval:        defaultWSPingInterval,
 		pongTimeout:         defaultWSPongTimeout,
 		writeTimeout:        defaultWSWriteTimeout,
+		ui:                  defaultUIConfig(),
 		logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
@@ -230,6 +340,9 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		if err := opt(&cfg); err != nil {
 			return nil, err
 		}
+	}
+	if err := validateUIConfig(cfg.ui); err != nil {
+		return nil, err
 	}
 	cfg.addr = cmp.Or(cfg.addr, defaultWebAddr)
 	if cfg.healthProvider == nil {
@@ -247,12 +360,6 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		return nil, err
 	}
 
-	distFS := frontend.GetFileSystem()
-	indexHTML, err := loadEmbeddedIndexHTML(distFS)
-	if err != nil {
-		return nil, err
-	}
-
 	g := &Gateway{
 		client:     client,
 		cfg:        cfg,
@@ -265,17 +372,22 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 	if kittydPing == 0 {
 		kittydPing = -1 // explicitly disable go-kittyd default ping loop
 	}
+	kittydCfg := kittyd.Config{
+		SessionFactory: g.newSession,
+		Logger:         slogKittydLogger{logger: cfg.logger},
+		CheckOrigin:    buildOriginChecker(cfg.allowedOrigins),
+		PingInterval:   kittydPing,
+		PongTimeout:    cfg.pongTimeout,
+		WriteTimeout:   cfg.writeTimeout,
+		UI:             cfg.ui,
+	}
+	indexHTML, err := kittydCfg.RenderIndexHTML()
+	if err != nil {
+		return nil, fmt.Errorf("render kittyd index.html: %w", err)
+	}
 	k := guardedKittyd{
-		IKittyd: kittyd.New(kittyd.Config{
-			SessionFactory: g.newSession,
-			Dist:           distFS,
-			Logger:         slogKittydLogger{logger: cfg.logger},
-			CheckOrigin:    buildOriginChecker(cfg.allowedOrigins),
-			PingInterval:   kittydPing,
-			PongTimeout:    cfg.pongTimeout,
-			WriteTimeout:   cfg.writeTimeout,
-		}),
-		gw: g,
+		IKittyd: kittyd.New(kittydCfg),
+		gw:      g,
 	}
 
 	ginReleaseModeOnce.Do(func() {
@@ -432,19 +544,6 @@ func (g *Gateway) newSession() (kittyd.Terminal, error) {
 		}
 	}()
 	return term, nil
-}
-
-func loadEmbeddedIndexHTML(distFS http.FileSystem) ([]byte, error) {
-	f, err := distFS.Open("/index.html")
-	if err != nil {
-		return nil, fmt.Errorf("open embedded kittyd index.html: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, fmt.Errorf("read embedded kittyd index.html: %w", err)
-	}
-	return data, nil
 }
 
 func buildOriginChecker(allowedOrigins []string) func(*http.Request) bool {
