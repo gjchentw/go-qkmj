@@ -173,7 +173,7 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	fs.StringVar(&cfg.webTLSCert, "web-tls-cert", defaultWebTLSCert, "optional PEM certificate path for Web TLS gateway")
 	fs.StringVar(&cfg.webTLSKey, "web-tls-key", defaultWebTLSKey, "optional PEM private key path for Web TLS gateway")
 	fs.StringVar(&rawWebTLSHosts, "web-tls-hosts", defaultWebTLSHosts, "comma-separated extra SAN DNS/IP hosts for self-signed Web TLS cert")
-	fs.StringVar(&rawWebOrigins, "web-allowed-origins", defaultWebAllowedOrigins, "comma-separated extra allowed origins for WebSocket CSWSH check")
+	fs.StringVar(&rawWebOrigins, "web-allowed-origins", defaultWebAllowedOrigins, "optional comma-separated WebSocket origin allowlist (default allows any origin)")
 	fs.StringVar(&cfg.healthAddr, "health-addr", defaultHealthAddr, "optional HTTP healthcheck listen address (empty to disable)")
 	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")

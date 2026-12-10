@@ -295,6 +295,32 @@ func readUntilContains(t *testing.T, conn *websocket.Conn, substr string) {
 func TestBuildOriginChecker_EdgeCases(t *testing.T) {
 	t.Parallel()
 
+	t.Run("default empty or blank allowlist allows all origins", func(t *testing.T) {
+		t.Parallel()
+
+		for _, allowlist := range [][]string{nil, {}, {"", "   "}} {
+			check := buildOriginChecker(allowlist)
+			for _, origin := range []string{
+				"",
+				"https://any-frontend.example",
+				"http://reverse-proxy.local:3000",
+				"https://play.local:8443",
+			} {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://internal.local:8443/", http.NoBody)
+				if err != nil {
+					t.Fatalf("NewRequest: %v", err)
+				}
+				req.Host = "internal.local:8443"
+				if origin != "" {
+					req.Header.Set("Origin", origin)
+				}
+				if !check(req) {
+					t.Fatalf("buildOriginChecker(%v)(origin=%q) = false, want true", allowlist, origin)
+				}
+			}
+		}
+	})
+
 	check := buildOriginChecker([]string{"https://play.qkmj.example", "http://LOCAL.TEST:8443"})
 	cases := []struct {
 		name   string
@@ -328,6 +354,46 @@ func TestBuildOriginChecker_EdgeCases(t *testing.T) {
 				t.Fatalf("check(host=%q, origin=%q) = %v, want %v", tc.host, tc.origin, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGateway_DefaultAllowsCrossOriginWebSocketUpgrade(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	gw, err := NewGateway(
+		&stubLobbyClient{nodeName: "open-origin"},
+		WithAddr("127.0.0.1:0"),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	if err := gw.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+			t.Errorf("gw.Shutdown: %v", shutErr)
+		}
+	}()
+
+	dialer := insecureWSDialer()
+	wsBase := "wss://" + gw.Addr()
+	crossOriginHdr := http.Header{"Origin": []string{"https://external-frontend.example"}}
+
+	for _, path := range []string{"/", "/ws"} {
+		conn, resp, dialErr := dialer.DialContext(ctx, wsBase+path, crossOriginHdr)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if dialErr != nil {
+			t.Fatalf("default gateway rejected cross-origin upgrade on %s: %v", path, dialErr)
+		}
+		readUntilContains(t, conn, "open-origin")
+		_ = conn.Close()
 	}
 }
 

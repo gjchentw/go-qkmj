@@ -25,11 +25,15 @@
 - **THEN** 內嵌 JS bundle 不含 `evanw/esbuild#4508` 未宣告變數賦值缺陷，瀏覽器 Console 零 `ReferenceError`，終端機正常回覆 DECRPM 並完整呈現 `go-qkmj` 登入畫面
 
 ### Requirement: Same-Origin CSWSH 防護與外部 L7 代理白名單
-`web.Gateway` MUST 預設啟用同源（Same-Origin）CSWSH 驗證，比對 `Origin` 標頭之主機與請求 `Host`（同時支援經由 L7 Load Balancer 轉發之同源主機），拒絕不符來源之 WebSocket 升級（`403 Forbidden`）；亦 SHALL 透過 `WithAllowedOrigins(origins)` 支援明確白名單供跨網域反向代理部署使用。
+`web.Gateway` 預設 MUST NOT 於 WebSocket 升級入口（`GET /` 與 `GET /ws`）強制阻擋跨來源 `Origin`（未設定 `WithAllowedOrigins` 或僅含空白項目時，允許任意 `Origin` 升級連線），以相容反向代理、L7 Load Balancer、Tunnel 與跨網域前端部署。若呼叫端明確設定非空之 `WithAllowedOrigins(origins)`，則 SHALL 啟用來源白名單驗證，僅放行白名單內來源、同源 `https://<Host>` 與無 `Origin` 標頭之非瀏覽器客戶端，並以 `403 Forbidden` 拒絕其餘跨站升級請求。
+
+#### Scenario: 預設未設定白名單時不卡同源限制，跨來源皆可升級連線
+- **WHEN** `web.Gateway` 未設定 `WithAllowedOrigins`（或僅傳入空白字串），且來自不同網域（如 `https://any-frontend.example`）或無 `Origin` 標頭的客戶端嘗試升級 `GET /` 與 `GET /ws`
+- **THEN** 閘道層直接放行 WebSocket 升級並建立獨立 TUI 會話，不回傳 `403 Forbidden`
 
 #### Scenario: 跨站 WebSocket 升級被拒絕且白名單來源放行
-- **WHEN** 來自 `https://evil.example` 的請求嘗試升級 `/` 或 `/ws`，以及來自已列入 `AllowedOrigins` 的 `https://play.qkmj.example` 嘗試升級
-- **THEN** `evil.example` 收到 `403 Forbidden` 且不建立 TUI 會話；白名單來源成功升級連線
+- **WHEN** `web.Gateway` 明確設定 `WithAllowedOrigins("https://play.qkmj.example")`，來自未列入白名單之 `https://evil.example` 嘗試升級 `/` 或 `/ws`，以及來自已列入白名單的 `https://play.qkmj.example` 或同源 `https://<Host>` 嘗試升級
+- **THEN** `evil.example` 收到 `403 Forbidden` 且不建立 TUI 會話；白名單來源與同源請求皆成功升級連線
 
 ### Requirement: Bounded In-Process kittyd.Terminal 橋接、背壓隔離與協調關閉
 `web.Gateway` SHALL 實作純進程內（零 `os/exec`）之 `kittyd.Terminal` 橋接每個 WebSocket 會話至獨立 `bubbletea/v2`（`tui.Model`），並透過 `WithPingInterval`／`WithPongTimeout`／`WithWriteTimeout` 向 `go-kittyd` 啟用 Ping/Pong 心跳與寫入逾時；維持 TrueColor、`80×24` 預設尺寸、輸出裸 `\n` 正規化為 `\r\n`、首發 `Resize` 保序、有界背壓佇列與外層 `recover()`。當連線關閉、心跳逾時、背壓驅逐或 `Shutdown` 結束會話時，MUST 於 `Done()` 關閉前執行 `Model.Close` 通知 `Lobby.Disconnect`（背壓送 `DisconnectSlowConsumer`，其餘送 `DisconnectClientClosed`）。

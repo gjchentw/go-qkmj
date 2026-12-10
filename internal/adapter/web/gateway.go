@@ -171,8 +171,10 @@ func WithTLSHosts(hosts ...string) Option {
 	}
 }
 
-// WithAllowedOrigins configures additional explicit origins allowed to upgrade WebSocket connections
-// beyond Same-Origin (useful behind cross-domain L7 reverse proxies).
+// WithAllowedOrigins configures an optional explicit WebSocket Origin allowlist.
+// When empty (default), WebSocket upgrades accept any Origin because go-qkmj
+// authenticates interactively in the TUI rather than via browser cookies.
+// When non-empty, only listed origins, https://<r.Host>, and empty Origin headers are allowed.
 func WithAllowedOrigins(origins ...string) Option {
 	return func(c *gatewayConfig) error {
 		c.allowedOrigins = append(c.allowedOrigins, origins...)
@@ -558,6 +560,11 @@ func buildOriginChecker(allowedOrigins []string) func(*http.Request) bool {
 			continue
 		}
 		allowedSet[strings.ToLower(trimmed)] = struct{}{}
+	}
+	if len(allowedSet) == 0 {
+		// Explicitly return true instead of nil so gorilla/websocket does not enforce Same-Origin.
+		// Safe because go-qkmj uses interactive TUI login with zero cookie/ambient browser credentials.
+		return func(*http.Request) bool { return true }
 	}
 
 	return func(r *http.Request) bool {
