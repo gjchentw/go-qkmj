@@ -74,28 +74,29 @@ type Model struct {
 	savedModePrePass InputMode
 
 	// Active table & hand state
-	tableID         string
-	hostUsername    string
-	viewerSeat      rules.Seat
-	tbl             *table.Table
-	playerSess      *table.PlayerSession
-	tableSummary    table.Summary
-	snapshot        *rules.HandSnapshot
-	snapshotSeq     uint64
-	settled         *rules.HandSettledEvent
-	cycleStats      *rules.RoundCycleCompletedEvent
-	cycleConfirmed  bool
-	lastDiscard     *LastDiscardDisplay
-	selectedTileIdx int
-	actionOpts      ActionBarState
-	pendingSelf     *rules.SelfDeclarePromptEvent
-	pendingClaim    *rules.ClaimPromptEvent
-	subChoice       *SubChoiceState
-	turnStartedAt   time.Time
-	turnSeat        rules.Seat
-	timerRunning    bool
-	selfRiichi      bool
-	pendingRiichi   bool
+	tableID           string
+	hostUsername      string
+	viewerSeat        rules.Seat
+	tbl               *table.Table
+	playerSess        *table.PlayerSession
+	tableSummary      table.Summary
+	snapshot          *rules.HandSnapshot
+	snapshotSeq       uint64
+	settled           *rules.HandSettledEvent
+	cycleStats        *rules.RoundCycleCompletedEvent
+	cycleConfirmed    bool
+	pendingBotReliefs []table.BotReliefEvent
+	lastDiscard       *LastDiscardDisplay
+	selectedTileIdx   int
+	actionOpts        ActionBarState
+	pendingSelf       *rules.SelfDeclarePromptEvent
+	pendingClaim      *rules.ClaimPromptEvent
+	subChoice         *SubChoiceState
+	turnStartedAt     time.Time
+	turnSeat          rules.Seat
+	timerRunning      bool
+	selfRiichi        bool
+	pendingRiichi     bool
 
 	// UI buffers
 	messages        []ChatLine
@@ -730,13 +731,10 @@ func (m *Model) detachTable(reason string) {
 	m.viewerSeat = rules.SeatUnknown
 	m.snapshot = nil
 	m.snapshotSeq++
-	m.settled = nil
-	m.clearCycleStats()
+	m.clearSettlementState()
 	m.lastDiscard = nil
 	m.selfRiichi = false
 	m.pendingRiichi = false
-	m.overlay = OverlayNone
-	m.waitEnterPrompt = ""
 	m.clearActionPrompts()
 
 	m.phase = PhaseLobby
@@ -890,9 +888,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 		m.detachTable("牌桌已解散，已返回大廳")
 	case table.SettlementFailedEvent:
 		m.pendingRiichi = false
-		m.clearCycleStats()
-		m.overlay = OverlayNone
-		m.waitEnterPrompt = ""
+		m.clearSettlementState()
 		m.clearActionPrompts()
 		m.timerRunning = false
 		m.tableSummary.State = table.StateOpen
@@ -919,9 +915,7 @@ func (m *Model) applySeatLeft(e table.SeatLeftEvent) {
 		m.savedGameMode = InputModePlay
 		m.selfRiichi = false
 		m.pendingRiichi = false
-		m.clearCycleStats()
-		m.overlay = OverlayNone
-		m.waitEnterPrompt = ""
+		m.clearSettlementState()
 		m.clearActionPrompts()
 		m.clearMessages()
 		m.talkEditor.Clear()
@@ -935,7 +929,29 @@ func (m *Model) applyBotRelief(e table.BotReliefEvent) {
 			m.tableSummary.Seats[i].Balance = e.NewBalance
 		}
 	}
+	if isPreSettlementOverlay(m.overlay) {
+		m.pendingBotReliefs = append(m.pendingBotReliefs, e)
+		return
+	}
 	m.appendMessage(FormatBotReliefNotice(e), false, true)
+}
+
+func (m *Model) flushPendingBotReliefNotices() {
+	if len(m.pendingBotReliefs) == 0 {
+		return
+	}
+	for _, ev := range m.pendingBotReliefs {
+		m.appendMessage(FormatBotReliefNotice(ev), false, true)
+	}
+	m.pendingBotReliefs = nil
+}
+
+func (m *Model) clearSettlementState() {
+	m.settled = nil
+	m.pendingBotReliefs = nil
+	m.clearCycleStats()
+	m.overlay = OverlayNone
+	m.waitEnterPrompt = ""
 }
 
 func (m *Model) applyRulesEvent(ev rules.Event) tea.Cmd {
@@ -956,13 +972,11 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 	case rules.MatchStartedEvent:
 		m.enterPlayingScreen()
 	case rules.HandStartedEvent:
-		m.settled = nil
-		m.clearCycleStats()
+		m.flushPendingBotReliefNotices()
+		m.clearSettlementState()
 		m.lastDiscard = nil
 		m.selfRiichi = false
 		m.pendingRiichi = false
-		m.overlay = OverlayNone
-		m.waitEnterPrompt = ""
 		m.clearActionPrompts()
 		m.playSub = PlaySubWait
 		m.resetTileSelectionToRightmost()
@@ -980,9 +994,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 	case rules.MatchAbortedEvent:
 		m.selfRiichi = false
 		m.pendingRiichi = false
-		m.clearCycleStats()
-		m.overlay = OverlayNone
-		m.waitEnterPrompt = ""
+		m.clearSettlementState()
 		m.clearActionPrompts()
 	default:
 		return false
@@ -1182,9 +1194,14 @@ func (m *Model) clearCycleStats() {
 }
 
 func (m *Model) handleHandSettled(e rules.HandSettledEvent) {
-	cp := e
-	m.settled = &cp
+	m.settled = new(e)
+	for i := range m.tableSummary.Seats {
+		if change, ok := e.Balances[m.tableSummary.Seats[i].Seat]; ok {
+			m.tableSummary.Seats[i].Balance = change.After
+		}
+	}
 	m.pendingRiichi = false
+	m.pendingBotReliefs = nil
 	m.cycleStats = nil
 	m.cycleConfirmed = false
 	m.clearActionPrompts()

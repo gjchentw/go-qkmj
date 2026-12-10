@@ -150,10 +150,12 @@ func (m *Model) handleWaitEnterKey(key tea.Key) tea.Cmd {
 		m.cycleConfirmed = false
 		m.inputMode = InputModeTalk
 		m.savedGameMode = InputModeContinue
+		m.flushPendingBotReliefNotices()
 		return nil
 	}
 	m.overlay = OverlayNone
 	m.waitEnterPrompt = ""
+	m.flushPendingBotReliefNotices()
 	m.appendMessage("已確認下一局，等待其他玩家...", false, true)
 	return m.submitActionCmd(rules.PlayerAction{
 		Seat: m.viewerSeat,

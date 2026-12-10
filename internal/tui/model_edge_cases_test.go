@@ -2006,3 +2006,339 @@ func TestModel_Close_LifecycleAndRaceProtection(t *testing.T) {
 		}
 	})
 }
+
+func assertRightPanelBalances(t *testing.T, m *Model, want [4]string) {
+	t.Helper()
+	canvas, _, _ := m.RenderCanvas()
+	for idx, w := range want {
+		balRow := 5 + 2*idx
+		got := strings.TrimSpace(canvasColText(canvas, balRow, 64, 73))
+		if got != w {
+			t.Errorf("seat %d row %d right-panel balance = %q, want %q", idx+1, balRow, got, w)
+		}
+	}
+}
+
+func TestModel_SettledBalanceDisplay_RapidEnterWithoutSnapshot(t *testing.T) {
+	t.Parallel()
+
+	m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	var submitted []rules.PlayerAction
+	m.submitActionFn = func(_ context.Context, a rules.PlayerAction) error {
+		submitted = append(submitted, a)
+		return nil
+	}
+	m.phase = PhasePlaying
+	m.tableID = "t1"
+	m.viewerSeat = rules.Seat1
+	m.tableSummary = table.Summary{
+		TableID: "t1",
+		State:   table.StatePlaying,
+		Seats: []table.SeatSummary{
+			{Seat: rules.Seat1, Username: "Alice", Balance: 20000},
+			{Seat: rules.Seat2, Username: "Bob", Balance: 21500},
+			{Seat: rules.Seat3, Username: "Carol", Balance: 19000},
+			{Seat: rules.Seat4, Username: "Dave", Balance: 19500},
+		},
+	}
+
+	settledEv := rules.HandSettledEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:   rules.Seat2,
+			Payer:    rules.Seat4,
+			WinKind:  rules.WinDiscard,
+			WinTile:  rules.Wan5,
+			TotalFan: 3,
+			Fans:     []rules.Fan{{Name: "門清", Points: 1}},
+		},
+		Balances: map[rules.Seat]rules.SeatBalanceChange{
+			rules.Seat1: {Before: 20000, Delta: 0, After: 20000},
+			rules.Seat2: {Before: 21500, Delta: 2300, After: 23800},
+			rules.Seat3: {Before: 19000, Delta: 0, After: 19000},
+			rules.Seat4: {Before: 19500, Delta: -2300, After: 17200},
+		},
+	}
+
+	// Deliver HandSettledEvent WITHOUT delivering any async tableSnapshotMsg.
+	m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: settledEv}})
+	if m.overlay != OverlayWin {
+		t.Fatalf("overlay = %v, want OverlayWin", m.overlay)
+	}
+	assertRightPanelBalances(t, m, [4]string{"20000", "21500", "19000", "19500"})
+
+	// 1st Enter: OverlayWin -> OverlaySettle; right panel still displays pre-settlement balances.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.overlay != OverlaySettle {
+		t.Fatalf("overlay after 1st Enter = %v, want OverlaySettle", m.overlay)
+	}
+	assertRightPanelBalances(t, m, [4]string{"20000", "21500", "19000", "19500"})
+
+	// 2nd Enter: OverlaySettle -> OverlayNone; right panel immediately flips to After even without snapshotMsg.
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.overlay != OverlayNone {
+		t.Fatalf("overlay after 2nd Enter = %v, want OverlayNone", m.overlay)
+	}
+	if cmd != nil {
+		_ = cmd()
+	}
+	if len(submitted) != 1 || submitted[0].Kind != rules.ActionReady {
+		t.Fatalf("submitted actions = %+v, want [ActionReady]", submitted)
+	}
+	assertRightPanelBalances(t, m, [4]string{"20000", "23800", "19000", "17200"})
+}
+
+func messageIndex(msgs []ChatLine, substr string) int {
+	for i, line := range msgs {
+		if strings.Contains(line.Text, substr) {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestModel_PostCycleBotReliefDeferredUntilLeaveSettle(t *testing.T) {
+	t.Parallel()
+
+	newCycleModel := func(t *testing.T) *Model {
+		t.Helper()
+		m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		m.phase = PhasePlaying
+		m.tableID = "t1"
+		m.viewerSeat = rules.Seat1
+		m.tableSummary = table.Summary{
+			TableID: "t1",
+			State:   table.StatePlaying,
+			Seats: []table.SeatSummary{
+				{Seat: rules.Seat1, Username: "Alice", Balance: 25000},
+				{Seat: rules.Seat2, Username: "QKMJ0", Balance: 1000, IsBot: true},
+				{Seat: rules.Seat3, Username: "QKMJ1", Balance: 500, IsBot: true},
+				{Seat: rules.Seat4, Username: "QKMJ2", Balance: 22000, IsBot: true},
+			},
+		}
+		return m
+	}
+
+	settledEv := rules.HandSettledEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:   rules.Seat1,
+			WinKind:  rules.WinSelfDraw,
+			WinTile:  rules.Wan1,
+			TotalFan: 5,
+			Fans:     []rules.Fan{{Name: "自摸", Points: 1}},
+		},
+		Balances: map[rules.Seat]rules.SeatBalanceChange{
+			rules.Seat1: {Before: 25000, Delta: 9000, After: 34000},
+			rules.Seat2: {Before: 1000, Delta: -3000, After: -2000},
+			rules.Seat3: {Before: 500, Delta: -3000, After: -2500},
+			rules.Seat4: {Before: 22000, Delta: -3000, After: 19000},
+		},
+	}
+	cycleEv := rules.RoundCycleCompletedEvent{
+		CycleNumber: 1,
+		Elapsed:     600 * time.Second,
+		Stats: map[rules.Seat]rules.SeatCycleStats{
+			rules.Seat1: {NetDelta: 9000, SelfDrawWins: 1},
+			rules.Seat2: {NetDelta: -3000},
+			rules.Seat3: {NetDelta: -3000},
+			rules.Seat4: {NetDelta: -3000},
+		},
+	}
+	relief0 := table.BotReliefEvent{Seat: rules.Seat2, Username: "QKMJ0", OldBalance: -2000, NewBalance: 20000}
+	relief1 := table.BotReliefEvent{Seat: rules.Seat3, Username: "QKMJ1", OldBalance: -2500, NewBalance: 20000}
+	notice0 := FormatBotReliefNotice(relief0)
+	notice1 := FormatBotReliefNotice(relief1)
+
+	t.Run("deferred_during_win_and_settle_then_revealed_on_cycle_stats", func(t *testing.T) {
+		t.Parallel()
+		m := newCycleModel(t)
+
+		m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+			table.RulesEvent{Event: settledEv},
+			table.RulesEvent{Event: cycleEv},
+			relief0,
+			relief1,
+		}})
+
+		if m.overlay != OverlayWin {
+			t.Fatalf("overlay = %v, want OverlayWin", m.overlay)
+		}
+		assertRightPanelBalances(t, m, [4]string{"25000", "1000", "500", "22000"})
+		if idx := messageIndex(m.messages, notice0); idx != -1 {
+			t.Fatalf("relief notice0 must not appear during OverlayWin, found at %d", idx)
+		}
+		if idx := messageIndex(m.messages, notice1); idx != -1 {
+			t.Fatalf("relief notice1 must not appear during OverlayWin, found at %d", idx)
+		}
+
+		// 1st Enter: OverlayWin -> OverlaySettle; balances stay Before and notices stay deferred.
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if m.overlay != OverlaySettle {
+			t.Fatalf("overlay after 1st Enter = %v, want OverlaySettle", m.overlay)
+		}
+		assertRightPanelBalances(t, m, [4]string{"25000", "1000", "500", "22000"})
+		if messageIndex(m.messages, notice0) != -1 || messageIndex(m.messages, notice1) != -1 {
+			t.Fatalf("relief notices must stay deferred during OverlaySettle: %+v", m.messages)
+		}
+
+		// 2nd Enter: OverlaySettle -> OverlayCycleStats; balances flip (bots -> 20000) and notices flush in order.
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if m.overlay != OverlayCycleStats {
+			t.Fatalf("overlay after 2nd Enter = %v, want OverlayCycleStats", m.overlay)
+		}
+		assertRightPanelBalances(t, m, [4]string{"34000", "20000", "20000", "19000"})
+		idx0 := messageIndex(m.messages, notice0)
+		idx1 := messageIndex(m.messages, notice1)
+		if idx0 == -1 || idx1 == -1 || idx0 >= idx1 {
+			t.Fatalf("expected relief notices flushed in order (idx0=%d, idx1=%d) in %+v", idx0, idx1, m.messages)
+		}
+	})
+
+	t.Run("hand_started_flushes_any_pending_relief_notices", func(t *testing.T) {
+		t.Parallel()
+		m := newCycleModel(t)
+
+		m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+			table.RulesEvent{Event: settledEv},
+			relief0,
+		}})
+		if messageIndex(m.messages, notice0) != -1 {
+			t.Fatalf("relief notice0 must be deferred while in OverlayWin")
+		}
+
+		m.Update(tableEventMsg{tableID: "t1", ev: table.RulesEvent{Event: rules.HandStartedEvent{}}})
+		if m.overlay != OverlayNone {
+			t.Fatalf("overlay after HandStartedEvent = %v, want OverlayNone", m.overlay)
+		}
+		if messageIndex(m.messages, notice0) == -1 {
+			t.Fatalf("expected HandStartedEvent to flush pending relief notice0, got %+v", m.messages)
+		}
+		assertRightPanelBalances(t, m, [4]string{"34000", "20000", "-2500", "19000"})
+	})
+
+	t.Run("draw_overlay_enter_flushes_pending_relief_before_ready_message", func(t *testing.T) {
+		t.Parallel()
+		m := newCycleModel(t)
+		m.submitActionFn = func(_ context.Context, _ rules.PlayerAction) error { return nil }
+
+		m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+			table.RulesEvent{Event: rules.HandSettledEvent{Reason: rules.HandEndExhausted}},
+			relief0,
+		}})
+		if m.overlay != OverlayDraw || messageIndex(m.messages, notice0) != -1 {
+			t.Fatalf("expected OverlayDraw with deferred relief notice")
+		}
+
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		idxNotice := messageIndex(m.messages, notice0)
+		idxReady := messageIndex(m.messages, "已確認下一局")
+		if idxNotice == -1 || idxReady == -1 || idxNotice >= idxReady {
+			t.Fatalf("expected relief notice (%d) flushed before ready notice (%d)", idxNotice, idxReady)
+		}
+	})
+
+	t.Run("non_overlay_playing_preserves_immediate_relief_without_stealing_talk", func(t *testing.T) {
+		t.Parallel()
+		m := newCycleModel(t)
+		m.overlay = OverlayNone
+		m.inputMode = InputModeTalk
+		m.talkEditor.SetValue("等等")
+
+		m.Update(tableEventMsg{tableID: "t1", ev: relief0})
+		if m.inputMode != InputModeTalk || m.talkEditor.Value() != "等等" {
+			t.Fatalf("ModeTalk stolen: mode=%v draft=%q", m.inputMode, m.talkEditor.Value())
+		}
+		if messageIndex(m.messages, notice0) == -1 {
+			t.Fatalf("expected immediate relief notice outside settlement overlay")
+		}
+		assertRightPanelBalances(t, m, [4]string{"25000", "20000", "500", "22000"})
+	})
+}
+
+func TestModel_DeferredBotReliefClearedOnAbortLeaveFailureAndDissolve(t *testing.T) {
+	t.Parallel()
+
+	settledEv := rules.HandSettledEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:  rules.Seat1,
+			WinKind: rules.WinSelfDraw,
+			WinTile: rules.Wan1,
+		},
+		Balances: map[rules.Seat]rules.SeatBalanceChange{
+			rules.Seat1: {Before: 25000, Delta: 3000, After: 28000},
+			rules.Seat2: {Before: 1000, Delta: -3000, After: -2000},
+		},
+	}
+	relief := table.BotReliefEvent{Seat: rules.Seat2, Username: "QKMJ0", OldBalance: -2000, NewBalance: 20000}
+	notice := FormatBotReliefNotice(relief)
+
+	cases := []struct {
+		name  string
+		event table.Event
+	}{
+		{
+			name:  "seat_left_returns_to_at_table",
+			event: table.SeatLeftEvent{Username: "Bob", SeatedCount: 3},
+		},
+		{
+			name:  "match_aborted",
+			event: table.RulesEvent{Event: rules.MatchAbortedEvent{}},
+		},
+		{
+			name:  "settlement_failed",
+			event: table.SettlementFailedEvent{HandID: "h1"},
+		},
+		{
+			name:  "dissolved",
+			event: table.DissolvedEvent{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := NewModel(newStubLobbyClient(), WithGlyphMode(GlyphModeNarrow))
+			if err != nil {
+				t.Fatalf("NewModel: %v", err)
+			}
+			m.phase = PhasePlaying
+			m.tableID = "t1"
+			m.viewerSeat = rules.Seat1
+			m.tableSummary = table.Summary{
+				TableID: "t1",
+				State:   table.StatePlaying,
+				Seats: []table.SeatSummary{
+					{Seat: rules.Seat1, Username: "Alice", Balance: 25000},
+					{Seat: rules.Seat2, Username: "QKMJ0", Balance: 1000, IsBot: true},
+				},
+			}
+
+			m.Update(tableEventMsg{tableID: "t1", events: []table.Event{
+				table.RulesEvent{Event: settledEv},
+				relief,
+			}})
+			if len(m.pendingBotReliefs) != 1 || m.settled == nil {
+				t.Fatalf("setup failed: pendingBotReliefs=%d settled=%v", len(m.pendingBotReliefs), m.settled)
+			}
+
+			m.Update(tableEventMsg{tableID: "t1", ev: tc.event})
+			if len(m.pendingBotReliefs) != 0 {
+				t.Fatalf("pendingBotReliefs = %d, want 0 after %s", len(m.pendingBotReliefs), tc.name)
+			}
+			if m.settled != nil {
+				t.Fatalf("settled must be nil after %s", tc.name)
+			}
+			if messageIndex(m.messages, notice) != -1 {
+				t.Fatalf("stale relief notice must not be flushed after %s", tc.name)
+			}
+		})
+	}
+}

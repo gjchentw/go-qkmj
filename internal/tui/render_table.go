@@ -201,6 +201,10 @@ func renderInfoPanel(c *Canvas, state TableRenderState) {
 	c.WriteString(2, 74, "張", CellStyle{})
 }
 
+func isPreSettlementOverlay(overlay OverlayKind) bool {
+	return overlay == OverlayWin || overlay == OverlaySettle || overlay == OverlayDraw
+}
+
 func renderPlayerList(c *Canvas, state TableRenderState) {
 	bySeat := make(map[rules.Seat]table.SeatSummary, 4)
 	for _, s := range state.Summary.Seats {
@@ -210,6 +214,7 @@ func renderPlayerList(c *Canvas, state TableRenderState) {
 	if state.Snapshot != nil {
 		dealer = state.Snapshot.Dealer
 	}
+	showPreSettlement := state.Settled != nil && isPreSettlementOverlay(state.Overlay)
 	for idx, seat := range rules.AllSeats {
 		nameRow := 4 + 2*idx
 		balRow := nameRow + 1
@@ -217,9 +222,9 @@ func renderPlayerList(c *Canvas, state TableRenderState) {
 		if s, ok := bySeat[seat]; ok {
 			c.WriteStringClipped(nameRow, 64, 10, s.Username, CellStyle{})
 			bal := s.Balance
-			if state.Settled != nil {
+			if showPreSettlement {
 				if change, has := state.Settled.Balances[seat]; has {
-					bal = change.After
+					bal = change.Before
 				}
 			}
 			c.WriteString(balRow, 62, "＄", CellStyle{})

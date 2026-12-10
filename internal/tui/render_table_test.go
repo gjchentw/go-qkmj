@@ -1241,3 +1241,118 @@ func TestRenderTableCanvas_FourSeatChowCenterAndWinRevealSlot(t *testing.T) {
 		}
 	})
 }
+
+func canvasColText(c *Canvas, row, startCol, endCol int) string {
+	var b strings.Builder
+	for col := startCol; col < endCol; col++ {
+		cell := c.CellAt(row, col)
+		if cell.Continuation {
+			continue
+		}
+		b.WriteRune(cell.Rune)
+	}
+	return b.String()
+}
+
+func TestRenderTableCanvas_PlayerListBalancesAcrossOverlays(t *testing.T) {
+	t.Parallel()
+
+	// Seat3 simulates a bot whose post-cycle balance was already relieved to 20000 in Summary,
+	// while Seat2 won +2300 from Seat4.
+	settled := &rules.HandSettledEvent{
+		Reason: rules.HandEndWin,
+		Score: &rules.ScoreResult{
+			Winner:  rules.Seat2,
+			Payer:   rules.Seat4,
+			WinKind: rules.WinDiscard,
+			WinTile: rules.Wan5,
+		},
+		Balances: map[rules.Seat]rules.SeatBalanceChange{
+			rules.Seat1: {Before: 20000, Delta: 0, After: 20000},
+			rules.Seat2: {Before: 21500, Delta: 2300, After: 23800},
+			rules.Seat3: {Before: 1000, Delta: -4000, After: -3000},
+			rules.Seat4: {Before: 19500, Delta: -2300, After: 17200},
+		},
+	}
+	cycleStats := &rules.RoundCycleCompletedEvent{
+		CycleNumber: 1,
+		Stats: map[rules.Seat]rules.SeatCycleStats{
+			rules.Seat1: {NetDelta: 0},
+			rules.Seat2: {NetDelta: 2300, DiscardWins: 1},
+			rules.Seat3: {NetDelta: -4000, DealIns: 1},
+			rules.Seat4: {NetDelta: -2300, DealIns: 1},
+		},
+	}
+
+	cases := []struct {
+		name           string
+		overlay        OverlayKind
+		withCycleStats bool
+		wantBalances   [4]string // Seat1..Seat4 right-panel balance strings
+		checkLedger    bool
+	}{
+		{
+			name:         "overlay_win_shows_pre_settlement_before",
+			overlay:      OverlayWin,
+			wantBalances: [4]string{"20000", "21500", "1000", "19500"},
+		},
+		{
+			name:         "overlay_settle_shows_pre_settlement_before_with_center_ledger",
+			overlay:      OverlaySettle,
+			wantBalances: [4]string{"20000", "21500", "1000", "19500"},
+			checkLedger:  true,
+		},
+		{
+			name:         "overlay_draw_shows_pre_settlement_before",
+			overlay:      OverlayDraw,
+			wantBalances: [4]string{"20000", "21500", "1000", "19500"},
+		},
+		{
+			name:         "overlay_none_shows_latest_summary_balances",
+			overlay:      OverlayNone,
+			wantBalances: [4]string{"20000", "23800", "20000", "17200"},
+		},
+		{
+			name:           "overlay_cycle_stats_shows_latest_summary_including_bot_relief",
+			overlay:        OverlayCycleStats,
+			withCycleStats: true,
+			wantBalances:   [4]string{"20000", "23800", "20000", "17200"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := sampleTableRenderState()
+			// Summary already reflects server-committed post-settlement + post-cycle bot relief balances.
+			state.Summary.Seats[0].Balance = 20000
+			state.Summary.Seats[1].Balance = 23800
+			state.Summary.Seats[2].Balance = 20000
+			state.Summary.Seats[3].Balance = 17200
+			state.Overlay = tc.overlay
+			state.Settled = settled
+			if tc.withCycleStats {
+				state.CycleStats = cycleStats
+			}
+
+			canvas, _, _ := RenderTableCanvas(state)
+			for idx, want := range tc.wantBalances {
+				balRow := 5 + 2*idx
+				gotRight := strings.TrimSpace(canvasColText(canvas, balRow, 64, 73))
+				if gotRight != want {
+					t.Errorf("seat %d row %d right-panel balance = %q, want %q", idx+1, balRow, gotRight, want)
+				}
+			}
+			if tc.checkLedger {
+				seat2Ledger := strings.Join(strings.Fields(canvasColText(canvas, 9, 12, 46)), " ")
+				if seat2Ledger != "南家： 21500 + 2300 = 23800" {
+					t.Errorf("center settle ledger row 9 = %q, want %q", seat2Ledger, "南家： 21500 + 2300 = 23800")
+				}
+				seat4Ledger := strings.Join(strings.Fields(canvasColText(canvas, 11, 12, 46)), " ")
+				if seat4Ledger != "北家： 19500 - 2300 = 17200" {
+					t.Errorf("center settle ledger row 11 = %q, want %q", seat4Ledger, "北家： 19500 - 2300 = 17200")
+				}
+			}
+		})
+	}
+}
