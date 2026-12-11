@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
@@ -486,4 +488,192 @@ func TestPool_RandomSelectionOfFreeBots(t *testing.T) {
 			t.Fatalf("expected default RNG to vary first summoned bot across 20 pools, only saw %v", distinctFirst)
 		}
 	})
+}
+
+func TestPool_WithMaxActiveBots(t *testing.T) {
+	t.Parallel()
+
+	if DefaultMaxBots != 10 {
+		t.Fatalf("DefaultMaxBots = %d, want 10", DefaultMaxBots)
+	}
+
+	t.Run("rejects non-positive and exceeding-pool-size limits", func(t *testing.T) {
+		t.Parallel()
+		for _, limit := range []int{-2, -1, 0, 11} {
+			if _, err := NewPool(sampleBotAccounts(10), NewHeuristicPolicy(), WithMaxActiveBots(limit)); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("NewPool(WithMaxActiveBots(%d)) err = %v, want ErrInvalidConfig", limit, err)
+			}
+		}
+	})
+
+	t.Run("defaults to total account count when unset", func(t *testing.T) {
+		t.Parallel()
+		pool, err := NewPool(sampleBotAccounts(10), NewHeuristicPolicy())
+		if err != nil {
+			t.Fatalf("NewPool(): %v", err)
+		}
+		if got := pool.MaxActive(); got != 10 {
+			t.Fatalf("MaxActive() = %d, want 10", got)
+		}
+	})
+
+	t.Run("enforces concurrent active cap while randomly sampling across all 10 personas", func(t *testing.T) {
+		t.Parallel()
+		pool, err := NewPool(
+			sampleBotAccounts(10),
+			NewHeuristicPolicy(),
+			WithPoolRNG(rand.NewPCG(42, 99)),
+			WithMaxActiveBots(3),
+		)
+		if err != nil {
+			t.Fatalf("NewPool(): %v", err)
+		}
+		if got := pool.MaxActive(); got != 3 {
+			t.Fatalf("MaxActive() = %d, want 3", got)
+		}
+
+		seenAcrossRounds := make(map[string]bool, 10)
+		for range 12 {
+			held := make([]table.BotHandle, 0, 3)
+			inRound := make(map[string]bool, 3)
+			for i := range 3 {
+				h, acqErr := pool.AcquireBot(t.Context(), "tbl", nil)
+				if acqErr != nil {
+					t.Fatalf("AcquireBot(%d): %v", i, acqErr)
+				}
+				name := h.Identity().Username
+				if inRound[name] {
+					t.Fatalf("duplicate bot %q in same round", name)
+				}
+				inRound[name] = true
+				seenAcrossRounds[name] = true
+				held = append(held, h)
+			}
+			if got := pool.InUseCount(); got != 3 {
+				t.Fatalf("InUseCount() = %d, want 3", got)
+			}
+			if _, capErr := pool.AcquireBot(t.Context(), "tbl", nil); !errors.Is(capErr, ErrNoAvailableBot) {
+				t.Fatalf("4th AcquireBot() err = %v, want ErrNoAvailableBot", capErr)
+			}
+
+			// Releasing one frees exactly one slot.
+			pool.ReleaseBot(held[0])
+			replacement, acqErr := pool.AcquireBot(t.Context(), "tbl", nil)
+			if acqErr != nil {
+				t.Fatalf("AcquireBot after release: %v", acqErr)
+			}
+			if replacement.Identity().Username == held[1].Identity().Username || replacement.Identity().Username == held[2].Identity().Username {
+				t.Fatalf("replacement duplicated active bot %q", replacement.Identity().Username)
+			}
+			seenAcrossRounds[replacement.Identity().Username] = true
+			if _, capErr := pool.AcquireBot(t.Context(), "tbl", nil); !errors.Is(capErr, ErrNoAvailableBot) {
+				t.Fatalf("AcquireBot at cap again err = %v, want ErrNoAvailableBot", capErr)
+			}
+
+			pool.ReleaseBot(replacement)
+			pool.ReleaseBot(held[1])
+			pool.ReleaseBot(held[2])
+		}
+
+		if len(seenAcrossRounds) <= 3 {
+			t.Fatalf("expected random selection across all 10 personas, only saw %v", seenAcrossRounds)
+		}
+	})
+}
+
+func TestNewGooglePool_EmptyChatModelOmitsBanterGenerator(t *testing.T) {
+	t.Parallel()
+
+	var chatCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1beta/decisions" {
+			if _, err := w.Write([]byte(`{"answers":{"move":{"type":"choice","choice":"discard_w1","confidence":0.95}}}`)); err != nil {
+				t.Errorf("write decisions response: %v", err)
+			}
+			return
+		}
+		chatCalls.Add(1)
+		http.Error(w, "unexpected chat request", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	pool, client, err := NewGooglePool(
+		"secret-key",
+		sampleBotAccounts(4),
+		[]GoogleOption{
+			WithBaseURL(srv.URL),
+			WithChatModel(""),
+			WithHTTPClient(srv.Client()),
+		},
+		WithPoolBotOptions(WithBanterProbability(1.0), WithBanterCooldown(0)),
+	)
+	if err != nil {
+		t.Fatalf("NewGooglePool(empty chat model) err = %v", err)
+	}
+	if client.ChatEnabled() {
+		t.Fatal("client.ChatEnabled() = true, want false")
+	}
+
+	h, err := pool.AcquireBot(t.Context(), "tbl", nil)
+	if err != nil {
+		t.Fatalf("AcquireBot(): %v", err)
+	}
+	defer pool.ReleaseBot(h)
+
+	botImpl, ok := h.(*Bot)
+	if !ok {
+		t.Fatalf("AcquireBot() returned %T, want *Bot", h)
+	}
+	if botImpl.banter != nil {
+		t.Fatalf("bot.banter = %v, want nil when chat model is empty", botImpl.banter)
+	}
+
+	// Verify active bot plays through a real Table with chat events and sends zero chat messages or chat HTTP requests.
+	tbl, hostSess, err := table.NewTable(
+		t.Context(),
+		"t-nochat",
+		table.PlayerIdentity{Username: "Host", Balance: 20000},
+		rand.NewPCG(1, 2),
+		table.WithBotFactory(pool),
+	)
+	if err != nil {
+		t.Fatalf("NewTable(): %v", err)
+	}
+	defer tbl.Close()
+
+	if _, err := tbl.AddBot(t.Context(), "Host"); err != nil {
+		t.Fatalf("AddBot(): %v", err)
+	}
+	if err := tbl.SendChat(t.Context(), "Host", "哈囉大家早安"); err != nil {
+		t.Fatalf("SendChat(): %v", err)
+	}
+	// Drain brief window to verify no bot chat arrives.
+	drainTimer := time.NewTimer(50 * time.Millisecond)
+	defer drainTimer.Stop()
+	for done := false; !done; {
+		select {
+		case ev := <-hostSess.Events():
+			if ce, isChat := ev.(table.ChatEvent); isChat && ce.IsBot {
+				t.Fatalf("unexpected bot chat event when chat disabled: %+v", ce)
+			}
+		case <-drainTimer.C:
+			done = true
+		}
+	}
+
+	// Also confirm direct decision on the disabled-chat client still works cleanly.
+	act, err := client.Decide(t.Context(), DecisionRequest{
+		Kind:       DecisionDiscard,
+		PromptText: "test",
+		Options: []CandidateOption{
+			{Key: "discard_w1", Label: "打一萬", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan1}},
+			{Key: "discard_w2", Label: "打二萬", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan2}},
+		},
+	})
+	if err != nil || act.Tile != rules.Wan1 {
+		t.Fatalf("client.Decide() = (%+v, %v), want Wan1", act, err)
+	}
+	if got := chatCalls.Load(); got != 0 {
+		t.Fatalf("chat HTTP calls = %d, want 0", got)
+	}
 }

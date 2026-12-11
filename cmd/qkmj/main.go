@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -70,6 +71,16 @@ func writeVersion(stdout io.Writer, info buildInfo) error {
 	return nil
 }
 
+type envLookupFunc func(string) (string, bool)
+
+func lookupEnvString(lookup envLookupFunc, key string) string {
+	if lookup == nil {
+		return ""
+	}
+	val, _ := lookup(key)
+	return val
+}
+
 type appConfig struct {
 	storeDriver           string
 	storeDSN              string
@@ -84,6 +95,7 @@ type appConfig struct {
 	webTLSHosts           []string
 	webAllowedOrigins     []string
 	healthAddr            string
+	maxBots               int
 	geminiAPIKey          string
 	geminiDecisionModel   string
 	geminiChatModel       string
@@ -103,7 +115,7 @@ func mainExit() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout, logger); err != nil {
+	if err := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, logger); err != nil {
 		logger.Error("qkmj exited with error", "err", err)
 		return 1
 	}
@@ -125,9 +137,26 @@ func parseDurationEnv(name, raw string, fallback time.Duration) (time.Duration, 
 	return d, nil
 }
 
-func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
+func parseIntRangeEnv(name, raw string, fallback, minVal, maxVal int) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s %q: %w", name, trimmed, err)
+	}
+	if n < minVal || n > maxVal {
+		return 0, fmt.Errorf("%s %d must be between %d and %d", name, n, minVal, maxVal)
+	}
+	return n, nil
+}
+
+func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	fs := flag.NewFlagSet("qkmj", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+
+	getenv := func(k string) string { return lookupEnvString(lookupEnv, k) }
 
 	defaultDriver := cmp.Or(strings.TrimSpace(getenv("QKMJ_STORE_DRIVER")), "sqlite")
 	defaultDSN := cmp.Or(strings.TrimSpace(getenv("QKMJ_STORE_DSN")), "qkmj.db")
@@ -142,9 +171,18 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	defaultWebTLSHosts := strings.TrimSpace(getenv("QKMJ_WEB_TLS_HOSTS"))
 	defaultWebAllowedOrigins := strings.TrimSpace(getenv("QKMJ_WEB_ALLOWED_ORIGINS"))
 	defaultHealthAddr := cmp.Or(strings.TrimSpace(getenv("QKMJ_HEALTH_ADDR")), ":8081")
+	defaultMaxBots, err := parseIntRangeEnv("QKMJ_MAX_BOTS", getenv("QKMJ_MAX_BOTS"), bot.DefaultMaxBots, 0, bot.DefaultMaxBots)
+	if err != nil {
+		return appConfig{}, err
+	}
 	defaultGeminiKey := strings.TrimSpace(getenv("GEMINI_API_KEY"))
 	defaultDecisionModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_DECISION_MODEL")), bot.DefaultDecisionModel)
-	defaultChatModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_CHAT_MODEL")), bot.DefaultChatModel)
+	defaultChatModel := bot.DefaultChatModel
+	if lookupEnv != nil {
+		if rawChatModel, ok := lookupEnv("QKMJ_GEMINI_CHAT_MODEL"); ok {
+			defaultChatModel = strings.TrimSpace(rawChatModel)
+		}
+	}
 	defaultBaseURL := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_BASE_URL")), bot.DefaultGoogleBaseURL)
 	defaultDecisionTimeout, err := parseDurationEnv("QKMJ_GEMINI_DECISION_TIMEOUT", getenv("QKMJ_GEMINI_DECISION_TIMEOUT"), bot.DefaultDecisionTimeout)
 	if err != nil {
@@ -175,15 +213,19 @@ func parseConfig(args []string, getenv func(string) string) (appConfig, error) {
 	fs.StringVar(&rawWebTLSHosts, "web-tls-hosts", defaultWebTLSHosts, "comma-separated extra SAN DNS/IP hosts for self-signed Web TLS cert")
 	fs.StringVar(&rawWebOrigins, "web-allowed-origins", defaultWebAllowedOrigins, "optional comma-separated WebSocket origin allowlist (default allows any origin)")
 	fs.StringVar(&cfg.healthAddr, "health-addr", defaultHealthAddr, "optional HTTP healthcheck listen address (empty to disable)")
+	fs.IntVar(&cfg.maxBots, "max-bots", defaultMaxBots, "maximum concurrent AI bots allowed across the node (0 disables AI, range 0..10)")
 	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
-	fs.StringVar(&cfg.geminiChatModel, "gemini-chat-model", defaultChatModel, "Google GenerateContent model ID for table banter")
+	fs.StringVar(&cfg.geminiChatModel, "gemini-chat-model", defaultChatModel, "Google GenerateContent model ID for table banter (explicit empty disables AI chat)")
 	fs.StringVar(&cfg.geminiBaseURL, "gemini-base-url", defaultBaseURL, "Google AI API base URL")
 	fs.DurationVar(&cfg.geminiDecisionTimeout, "gemini-decision-timeout", defaultDecisionTimeout, "Google Decisions API per-request timeout")
 	fs.DurationVar(&cfg.geminiChatTimeout, "gemini-chat-timeout", defaultChatTimeout, "Google GenerateContent table banter per-request timeout")
 
 	if err := fs.Parse(args); err != nil {
 		return appConfig{}, fmt.Errorf("parse flags: %w", err)
+	}
+	if cfg.maxBots < 0 || cfg.maxBots > bot.DefaultMaxBots {
+		return appConfig{}, fmt.Errorf("max-bots %d must be between 0 and %d", cfg.maxBots, bot.DefaultMaxBots)
 	}
 	if cfg.geminiDecisionTimeout <= 0 {
 		return appConfig{}, fmt.Errorf("gemini-decision-timeout %v must be positive", cfg.geminiDecisionTimeout)
@@ -229,36 +271,36 @@ type startupHooks struct {
 	runTUI         func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error
 }
 
-func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer, logger *slog.Logger) error {
-	return runWithBuildInfo(ctx, args, getenv, stdout, logger, currentBuildInfo(), nil)
+func run(ctx context.Context, args []string, lookupEnv envLookupFunc, stdout io.Writer, logger *slog.Logger) error {
+	return runWithBuildInfo(ctx, args, lookupEnv, stdout, logger, currentBuildInfo(), nil)
 }
 
-func runWithReady(ctx context.Context, args []string, getenv func(string) string, logger *slog.Logger, readyCh chan<- string) error {
-	return runWithBuildInfo(ctx, args, getenv, io.Discard, logger, currentBuildInfo(), readyCh)
+func runWithReady(ctx context.Context, args []string, lookupEnv envLookupFunc, logger *slog.Logger, readyCh chan<- string) error {
+	return runWithBuildInfo(ctx, args, lookupEnv, io.Discard, logger, currentBuildInfo(), readyCh)
 }
 
 func runWithBuildInfo(
 	ctx context.Context,
 	args []string,
-	getenv func(string) string,
+	lookupEnv envLookupFunc,
 	stdout io.Writer,
 	logger *slog.Logger,
 	info buildInfo,
 	readyCh chan<- string,
 ) error {
-	return runWithHooks(ctx, args, getenv, stdout, logger, info, startupHooks{readyAddr: readyCh})
+	return runWithHooks(ctx, args, lookupEnv, stdout, logger, info, startupHooks{readyAddr: readyCh})
 }
 
 func runWithHooks(
 	ctx context.Context,
 	args []string,
-	getenv func(string) string,
+	lookupEnv envLookupFunc,
 	stdout io.Writer,
 	logger *slog.Logger,
 	info buildInfo,
 	hooks startupHooks,
 ) error {
-	cfg, err := parseConfig(args, getenv)
+	cfg, err := parseConfig(args, lookupEnv)
 	if err != nil {
 		return err
 	}
@@ -290,7 +332,7 @@ func runWithHooks(
 	}
 
 	if cfg.localTUI {
-		return runLocalTUI(runCtx, rt.lobby, info.version, getenv, logger, hooks.runTUI)
+		return runLocalTUI(runCtx, rt.lobby, info.version, lookupEnv, logger, hooks.runTUI)
 	}
 
 	logger.Info("qkmj store ready",
@@ -371,12 +413,19 @@ func setupRuntime(
 }
 
 func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (table.BotFactory, bool, error) {
+	if cfg.maxBots == 0 {
+		logger.Info("qkmj ai disabled",
+			"node", cfg.nodeName,
+			"reason", "max_bots is 0",
+		)
+		return nil, false, nil
+	}
 	botFactory, aiEnabled, err := initAI(ctx, cfg, st, botCount, logger)
 	if err != nil {
 		return nil, false, err
 	}
 	if botFactory == nil && cfg.localTUI {
-		localPool, poolErr := buildLocalBotFactory(ctx, st, logger)
+		localPool, poolErr := buildLocalBotFactory(ctx, cfg.maxBots, st, logger)
 		if poolErr != nil {
 			return nil, false, poolErr
 		}
@@ -385,7 +434,7 @@ func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount i
 	return botFactory, aiEnabled, nil
 }
 
-func buildLocalBotFactory(ctx context.Context, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
+func buildLocalBotFactory(ctx context.Context, maxBots int, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
 	identities, err := loadBotIdentities(ctx, st)
 	if err != nil {
 		return nil, fmt.Errorf("load local bot identities: %w", err)
@@ -393,6 +442,7 @@ func buildLocalBotFactory(ctx context.Context, st *store.Store, logger *slog.Log
 	pool, err := bot.NewPool(
 		identities,
 		bot.NewHeuristicPolicy(),
+		bot.WithMaxActiveBots(min(maxBots, len(identities))),
 		bot.WithAccountLoader(func(loadCtx context.Context) ([]table.PlayerIdentity, error) {
 			return loadBotIdentities(loadCtx, st)
 		}),
@@ -409,14 +459,14 @@ func runLocalTUI(
 	ctx context.Context,
 	lb *lobby.Lobby,
 	appVersion string,
-	getenv func(string) string,
+	lookupEnv envLookupFunc,
 	logger *slog.Logger,
 	runner func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error,
 ) error {
 	model, err := tui.NewModel(
 		lb,
 		tui.WithVersion(appVersion),
-		tui.WithNoColor(strings.TrimSpace(getenv("NO_COLOR")) != ""),
+		tui.WithNoColor(strings.TrimSpace(lookupEnvString(lookupEnv, "NO_COLOR")) != ""),
 		tui.WithLogger(logger),
 	)
 	if err != nil {
@@ -659,6 +709,13 @@ func waitForShutdown(
 }
 
 func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (table.BotFactory, bool, error) {
+	if cfg.maxBots == 0 {
+		logger.Info("qkmj ai disabled",
+			"node", cfg.nodeName,
+			"reason", "max_bots is 0",
+		)
+		return nil, false, nil
+	}
 	botFactory, err := buildBotFactory(ctx, cfg, st, logger)
 	if errors.Is(err, bot.ErrAINotConfigured) {
 		logger.Info("qkmj ai disabled",
@@ -676,8 +733,10 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 	logger.Info("qkmj ai ready",
 		"node", cfg.nodeName,
 		"bots", botCount,
+		"max_bots", cfg.maxBots,
 		"decision_model", cfg.geminiDecisionModel,
 		"chat_model", cfg.geminiChatModel,
+		"chat_enabled", cfg.geminiChatModel != "",
 		"decision_timeout", cfg.geminiDecisionTimeout,
 		"chat_timeout", cfg.geminiChatTimeout,
 	)
@@ -685,7 +744,7 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 }
 
 func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
-	if cfg.geminiAPIKey == "" {
+	if cfg.maxBots == 0 || cfg.geminiAPIKey == "" {
 		return nil, bot.ErrAINotConfigured
 	}
 	identities, err := loadBotIdentities(ctx, st)
@@ -704,6 +763,7 @@ func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger
 		cfg.geminiAPIKey,
 		identities,
 		googleOpts,
+		bot.WithMaxActiveBots(min(cfg.maxBots, len(identities))),
 		bot.WithAccountLoader(func(loadCtx context.Context) ([]table.PlayerIdentity, error) {
 			return loadBotIdentities(loadCtx, st)
 		}),

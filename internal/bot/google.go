@@ -79,13 +79,10 @@ func WithDecisionModel(model string) GoogleOption {
 }
 
 // WithChatModel overrides the Gemini generateContent model ID used for table banter.
+// Passing an empty or whitespace-only model explicitly disables AI table banter.
 func WithChatModel(model string) GoogleOption {
 	return func(c *googleConfig) error {
-		trimmed := strings.TrimSpace(model)
-		if trimmed == "" {
-			return fmt.Errorf("chat model must not be empty: %w", ErrInvalidConfig)
-		}
-		c.chatModel = trimmed
+		c.chatModel = strings.TrimSpace(model)
 		return nil
 	}
 }
@@ -271,8 +268,11 @@ func (c *GoogleClient) IncludeHints() bool { return c.includeHints }
 // DecisionModel returns the configured Google Decisions API model ID.
 func (c *GoogleClient) DecisionModel() string { return c.decisionModel }
 
-// ChatModel returns the configured Gemini GenerateContent model ID.
+// ChatModel returns the configured Gemini GenerateContent model ID (empty when chat is disabled).
 func (c *GoogleClient) ChatModel() string { return c.chatModel }
+
+// ChatEnabled reports whether table banter generation is enabled (non-empty chat model).
+func (c *GoogleClient) ChatEnabled() bool { return c.chatModel != "" }
 
 type decisionsRequest struct {
 	Model     string                      `json:"model"`
@@ -426,7 +426,11 @@ type generateContentResponse struct {
 
 // GenerateBanter queries Gemini generateContent (default gemini-3.8-flash, LOW thinking)
 // and returns a sanitized single-line friendly Taiwanese Mahjong banter string.
+// When chatModel is empty, it immediately returns ("", nil) without issuing any HTTP request.
 func (c *GoogleClient) GenerateBanter(ctx context.Context, req BanterContext) (string, error) {
+	if c.chatModel == "" {
+		return "", nil
+	}
 	sysPrompt, userPrompt := BuildBanterPrompts(req)
 	genCfg := &generationConfig{
 		MaxOutputTokens: c.chatMaxOutputTokens,

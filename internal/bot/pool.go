@@ -14,10 +14,14 @@ import (
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
+// DefaultMaxBots is the default maximum number of concurrent AI bots allowed across a node (QKMJ0..QKMJ9).
+const DefaultMaxBots = 10
+
 type poolConfig struct {
 	accountLoader AccountLoader
 	botOpts       []Option
 	rng           rand.Source
+	maxActive     int
 	logger        *slog.Logger
 }
 
@@ -57,6 +61,18 @@ func WithPoolRNG(src rand.Source) PoolOption {
 	}
 }
 
+// WithMaxActiveBots caps how many AI bots may be simultaneously checked out of the pool
+// while preserving random selection across all configured bot accounts.
+func WithMaxActiveBots(limit int) PoolOption {
+	return func(c *poolConfig) error {
+		if limit <= 0 {
+			return fmt.Errorf("max active bots %d must be positive: %w", limit, ErrInvalidConfig)
+		}
+		c.maxActive = limit
+		return nil
+	}
+}
+
 // WithPoolLogger injects a structured logger for pool diagnostics.
 func WithPoolLogger(logger *slog.Logger) PoolOption {
 	return func(c *poolConfig) error {
@@ -74,6 +90,7 @@ type Pool struct {
 	policy        DecisionPolicy
 	accountLoader AccountLoader
 	botOpts       []Option
+	maxActive     int
 	logger        *slog.Logger
 
 	mu       sync.Mutex
@@ -121,6 +138,13 @@ func NewPool(accounts []table.PlayerIdentity, policy DecisionPolicy, opts ...Poo
 		cleaned = append(cleaned, acc)
 	}
 
+	maxActive := cfg.maxActive
+	if maxActive == 0 {
+		maxActive = len(cleaned)
+	} else if maxActive > len(cleaned) {
+		return nil, fmt.Errorf("max active bots %d exceeds pool size %d: %w", maxActive, len(cleaned), ErrInvalidConfig)
+	}
+
 	rngSrc := cfg.rng
 	if rngSrc == nil {
 		rngSrc = defaultCryptoSeededPoolRNG()
@@ -130,6 +154,7 @@ func NewPool(accounts []table.PlayerIdentity, policy DecisionPolicy, opts ...Poo
 		policy:        policy,
 		accountLoader: cfg.accountLoader,
 		botOpts:       slices.Clone(cfg.botOpts),
+		maxActive:     maxActive,
 		logger:        cfg.logger,
 		accounts:      cleaned,
 		inUse:         make(map[string]bool, len(cleaned)),
@@ -148,7 +173,8 @@ func defaultCryptoSeededPoolRNG() rand.Source {
 }
 
 // NewGooglePool constructs a single shared GoogleClient (requiring a non-empty GEMINI_API_KEY)
-// and wires it as both DecisionPolicy and BanterGenerator for a Pool of built-in bot accounts.
+// and wires it as DecisionPolicy (and BanterGenerator when ChatEnabled() is true) for a Pool
+// of built-in bot accounts.
 func NewGooglePool(
 	apiKey string,
 	accounts []table.PlayerIdentity,
@@ -160,7 +186,9 @@ func NewGooglePool(
 		return nil, nil, err
 	}
 	mergedPoolOpts := make([]PoolOption, 0, 1+len(poolOpts))
-	mergedPoolOpts = append(mergedPoolOpts, WithPoolBotOptions(WithBanterGenerator(client)))
+	if client.ChatEnabled() {
+		mergedPoolOpts = append(mergedPoolOpts, WithPoolBotOptions(WithBanterGenerator(client)))
+	}
 	mergedPoolOpts = append(mergedPoolOpts, poolOpts...)
 
 	pool, err := NewPool(accounts, client, mergedPoolOpts...)
@@ -225,6 +253,9 @@ func (p *Pool) reserveAccount(refreshed map[string]int, excluded map[string]bool
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if len(p.inUse) >= p.maxActive {
+		return table.PlayerIdentity{}, "", false
+	}
 	if refreshed != nil {
 		for i := range p.accounts {
 			if bal, exists := refreshed[strings.ToLower(p.accounts[i].Username)]; exists {
@@ -269,4 +300,9 @@ func (p *Pool) InUseCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.inUse)
+}
+
+// MaxActive returns the configured maximum number of AI bot accounts allowed to be simultaneously checked out.
+func (p *Pool) MaxActive() int {
+	return p.maxActive
 }

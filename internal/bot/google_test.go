@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -453,7 +454,6 @@ func TestGoogleClient_OptionsAccessorsAndEdgeCases(t *testing.T) {
 		{name: "nil option", opt: nil},
 		{name: "invalid base URL", opt: WithBaseURL("ftp://bad-scheme")},
 		{name: "empty decision model", opt: WithDecisionModel("  ")},
-		{name: "empty chat model", opt: WithChatModel("")},
 		{name: "unsupported thinking level", opt: WithChatThinkingLevel("ULTRA")},
 		{name: "non-positive max output tokens", opt: WithChatMaxOutputTokens(0)},
 		{name: "non-positive chat timeout", opt: WithChatTimeout(0)},
@@ -508,8 +508,8 @@ func TestGoogleClient_OptionsAccessorsAndEdgeCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewGoogleClient(custom) err = %v", err)
 		}
-		if client.DecisionModel() != "custom-dec" || client.ChatModel() != "custom-chat" {
-			t.Fatalf("models = (%q, %q)", client.DecisionModel(), client.ChatModel())
+		if client.DecisionModel() != "custom-dec" || client.ChatModel() != "custom-chat" || !client.ChatEnabled() {
+			t.Fatalf("models = (%q, %q, enabled=%v)", client.DecisionModel(), client.ChatModel(), client.ChatEnabled())
 		}
 		if client.decisionTimeout != 3*time.Second || client.chatTimeout != time.Second {
 			t.Fatalf("timeouts = (%v, %v), want (3s, 1s)", client.decisionTimeout, client.chatTimeout)
@@ -545,4 +545,69 @@ func TestGoogleClient_OptionsAccessorsAndEdgeCases(t *testing.T) {
 			t.Fatal("expected error for HTTP 500")
 		}
 	})
+}
+
+func TestGoogleClient_EmptyChatModelDisablesBanter(t *testing.T) {
+	t.Parallel()
+
+	for _, rawModel := range []string{"", "   "} {
+		t.Run("chat_model_"+strings.ReplaceAll(rawModel, " ", "space"), func(t *testing.T) {
+			t.Parallel()
+
+			var decisionCalls, chatCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1beta/decisions" {
+					decisionCalls.Add(1)
+					if _, err := w.Write([]byte(`{"answers":{"move":{"type":"choice","choice":"discard_w2","confidence":0.95}}}`)); err != nil {
+						t.Errorf("write decisions response: %v", err)
+					}
+					return
+				}
+				chatCalls.Add(1)
+				http.Error(w, "chat endpoint must not be called", http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+
+			client, err := NewGoogleClient("secret-key",
+				WithBaseURL(srv.URL),
+				WithChatModel(rawModel),
+				WithHTTPClient(srv.Client()),
+			)
+			if err != nil {
+				t.Fatalf("NewGoogleClient(WithChatModel(%q)) err = %v", rawModel, err)
+			}
+			if client.ChatEnabled() {
+				t.Fatalf("ChatEnabled() = true, want false for %q", rawModel)
+			}
+			if client.ChatModel() != "" {
+				t.Fatalf("ChatModel() = %q, want empty", client.ChatModel())
+			}
+
+			line, err := client.GenerateBanter(t.Context(), BanterContext{
+				BotUsername: "QKMJ0",
+				Trigger:     BanterTriggerHandWon,
+				RoundWind:   rules.WindEast,
+			})
+			if err != nil || line != "" {
+				t.Fatalf("GenerateBanter() = (%q, %v), want (\"\", nil)", line, err)
+			}
+			if got := chatCalls.Load(); got != 0 {
+				t.Fatalf("chat HTTP calls = %d, want 0", got)
+			}
+
+			opt1 := CandidateOption{Key: "discard_w1", Label: "打一萬", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan1}}
+			opt2 := CandidateOption{Key: "discard_w2", Label: "打二萬", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan2}}
+			act, err := client.Decide(t.Context(), DecisionRequest{
+				Kind:       DecisionDiscard,
+				PromptText: "test",
+				Options:    []CandidateOption{opt1, opt2},
+			})
+			if err != nil || act != opt2.Action {
+				t.Fatalf("Decide() = (%+v, %v), want %+v", act, err, opt2.Action)
+			}
+			if got := decisionCalls.Load(); got != 1 {
+				t.Fatalf("decision HTTP calls = %d, want 1", got)
+			}
+		})
+	}
 }

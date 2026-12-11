@@ -17,7 +17,7 @@ import (
 func TestParseConfig_LocalTUIFlag(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := parseConfig([]string{"--local-tui", "--store-dsn=:memory:"}, func(string) string { return "" })
+	cfg, err := parseConfig([]string{"--local-tui", "--store-dsn=:memory:"}, emptyLookupEnv)
 	if err != nil {
 		t.Fatalf("parseConfig(--local-tui): %v", err)
 	}
@@ -42,12 +42,7 @@ func TestRun_LocalTUIFallbackHeuristicAIAndGracefulShutdown(t *testing.T) {
 			"--store-dsn=:memory:",
 			"--node-name=local-demo",
 		},
-		func(k string) string {
-			if k == "NO_COLOR" {
-				return "1"
-			}
-			return ""
-		},
+		mapLookupEnv(map[string]string{"NO_COLOR": "1"}),
 		io.Discard,
 		logger,
 		currentBuildInfo(),
@@ -107,7 +102,7 @@ func TestRunLocalTUI_DeferredCloseAndCleanCancelExit(t *testing.T) {
 	defer lb.Close()
 
 	// Drive login through the tui.Model inside runner, then return context.Canceled without /quit.
-	err = runLocalTUI(ctx, lb, "v-test", func(string) string { return "" }, logger, func(_ context.Context, _ *lobby.Lobby, m *tui.Model) error {
+	err = runLocalTUI(ctx, lb, "v-test", emptyLookupEnv, logger, func(_ context.Context, _ *lobby.Lobby, m *tui.Model) error {
 		driveLocalTUIRegister(m, "LocalGuy", "SecretPass1!") //nolint:contextcheck // tea.Model.Update does not accept context.Context
 		sum, sumErr := lb.Summary(ctx)
 		if sumErr != nil || sum.OnlineCount != 1 {
@@ -149,4 +144,90 @@ func driveLocalTUIRegister(m *tui.Model, username, password string) {
 	if regCmd != nil {
 		m.Update(regCmd())
 	}
+}
+
+func TestRun_LocalTUI_MaxBotsCapAndZeroDisable(t *testing.T) {
+	t.Parallel()
+
+	t.Run("max_bots=0 disables local heuristic AI pool", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := runWithHooks(
+			t.Context(),
+			[]string{"--local-tui", "--store-driver=sqlite", "--store-dsn=:memory:", "--max-bots=0"},
+			emptyLookupEnv,
+			io.Discard,
+			logger,
+			currentBuildInfo(),
+			startupHooks{
+				runTUI: func(ctx context.Context, lb *lobby.Lobby, _ *tui.Model) error {
+					alice, _, err := lb.Register(ctx, "Alice", "StrongPass123!")
+					if err != nil {
+						return err
+					}
+					if err := lb.ExecuteLine(ctx, alice.ID(), "/serv"); err != nil {
+						return err
+					}
+					_ = expectLobbyEvent[lobby.TableAttachedEvent](t, alice.Events())
+					_ = expectLobbyEvent[lobby.NoticeEvent](t, alice.Events())
+
+					if err := lb.ExecuteLine(ctx, alice.ID(), "/ai"); err != nil {
+						return err
+					}
+					if n := expectLobbyEvent[lobby.NoticeEvent](t, alice.Events()); !n.IsError {
+						t.Fatalf("expected /ai error when --max-bots=0, got %+v", n)
+					}
+					return nil
+				},
+			},
+		)
+		if err != nil {
+			t.Fatalf("runWithHooks(--local-tui --max-bots=0): %v", err)
+		}
+	})
+
+	t.Run("max_bots=2 allows two bots and rejects third /ai", func(t *testing.T) {
+		t.Parallel()
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := runWithHooks(
+			t.Context(),
+			[]string{"--local-tui", "--store-driver=sqlite", "--store-dsn=:memory:", "--max-bots=2"},
+			emptyLookupEnv,
+			io.Discard,
+			logger,
+			currentBuildInfo(),
+			startupHooks{
+				runTUI: func(ctx context.Context, lb *lobby.Lobby, _ *tui.Model) error {
+					alice, _, err := lb.Register(ctx, "Alice", "StrongPass123!")
+					if err != nil {
+						return err
+					}
+					if err := lb.ExecuteLine(ctx, alice.ID(), "/serv"); err != nil {
+						return err
+					}
+					_ = expectLobbyEvent[lobby.TableAttachedEvent](t, alice.Events())
+					_ = expectLobbyEvent[lobby.NoticeEvent](t, alice.Events())
+
+					for i := range 2 {
+						if err := lb.ExecuteLine(ctx, alice.ID(), "/ai"); err != nil {
+							return err
+						}
+						if n := expectLobbyEvent[lobby.NoticeEvent](t, alice.Events()); n.IsError {
+							t.Fatalf("/ai #%d failed unexpectedly: %+v", i+1, n)
+						}
+					}
+					if err := lb.ExecuteLine(ctx, alice.ID(), "/ai"); err != nil {
+						return err
+					}
+					if n := expectLobbyEvent[lobby.NoticeEvent](t, alice.Events()); !n.IsError {
+						t.Fatalf("expected 3rd /ai error at --max-bots=2, got %+v", n)
+					}
+					return nil
+				},
+			},
+		)
+		if err != nil {
+			t.Fatalf("runWithHooks(--local-tui --max-bots=2): %v", err)
+		}
+	})
 }

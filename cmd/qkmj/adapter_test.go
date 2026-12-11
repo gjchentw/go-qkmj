@@ -370,7 +370,7 @@ func TestRun_AdminShutdownCommandGracefulShutdown(t *testing.T) {
 			"--node-name=shutdown-node",
 			"--bootstrap-admin=Admin",
 			"--health-addr=127.0.0.1:0",
-		}, func(string) string { return "" }, io.Discard, logger, currentBuildInfo(), startupHooks{
+		}, emptyLookupEnv, io.Discard, logger, currentBuildInfo(), startupHooks{
 			readyAddr:  addrCh,
 			readyLobby: lobbyCh,
 		})

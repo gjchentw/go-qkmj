@@ -32,7 +32,7 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 		"QKMJ_GEMINI_CHAT_MODEL":     "gemini-3.8-flash",
 		"QKMJ_GEMINI_BASE_URL":       "https://generativelanguage.googleapis.com",
 	}
-	envFn := func(k string) string { return envMap[k] }
+	envFn := mapLookupEnv(envMap)
 
 	cfg, err := parseConfig(nil, envFn)
 	if err != nil {
@@ -55,7 +55,7 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 	}
 
 	// Empty env & flags generates a readable Docker-style random Node Name (adjective-noun).
-	cfg3, err := parseConfig(nil, func(string) string { return "" })
+	cfg3, err := parseConfig(nil, emptyLookupEnv)
 	if err != nil {
 		t.Fatalf("parseConfig(defaults): %v", err)
 	}
@@ -82,7 +82,7 @@ func TestParseConfig_GeminiTimeoutsAndInitAILogging(t *testing.T) {
 			"QKMJ_GEMINI_CHAT_TIMEOUT":     "12s",
 			"QKMJ_GEMINI_DECISION_TIMEOUT": "3500ms",
 		}
-		envFn := func(k string) string { return envMap[k] }
+		envFn := mapLookupEnv(envMap)
 
 		cfgEnv, err := parseConfig(nil, envFn)
 		if err != nil {
@@ -120,7 +120,7 @@ func TestParseConfig_GeminiTimeoutsAndInitAILogging(t *testing.T) {
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			envFn := func(k string) string { return tc.env[k] }
+			envFn := mapLookupEnv(tc.env)
 			if _, err := parseConfig(tc.args, envFn); err == nil {
 				t.Fatalf("parseConfig(%v, %v) succeeded, want validation error", tc.args, tc.env)
 			}
@@ -138,12 +138,7 @@ func TestParseConfig_GeminiTimeoutsAndInitAILogging(t *testing.T) {
 		const secretKey = "super-secret-gemini-key-xyz"
 		cfg, err := parseConfig(
 			[]string{"--gemini-chat-timeout=11s", "--gemini-decision-timeout=3s"},
-			func(k string) string {
-				if k == "GEMINI_API_KEY" {
-					return secretKey
-				}
-				return ""
-			},
+			mapLookupEnv(map[string]string{"GEMINI_API_KEY": secretKey}),
 		)
 		if err != nil {
 			t.Fatalf("parseConfig: %v", err)
@@ -181,7 +176,7 @@ func TestBuildBotFactory_DisabledWithoutKeyAndEnabledWithKey(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	// Without GEMINI_API_KEY: factory MUST be nil with bot.ErrAINotConfigured (all AI disabled).
-	cfgNoKey, err := parseConfig(nil, func(string) string { return "" })
+	cfgNoKey, err := parseConfig(nil, emptyLookupEnv)
 	if err != nil {
 		t.Fatalf("parseConfig(no key): %v", err)
 	}
@@ -194,12 +189,7 @@ func TestBuildBotFactory_DisabledWithoutKeyAndEnabledWithKey(t *testing.T) {
 	}
 
 	// With GEMINI_API_KEY: factory is wired with built-in QKMJ0..QKMJ9 accounts.
-	cfgWithKey, err := parseConfig(nil, func(k string) string {
-		if k == "GEMINI_API_KEY" {
-			return "test-gemini-key"
-		}
-		return ""
-	})
+	cfgWithKey, err := parseConfig(nil, mapLookupEnv(map[string]string{"GEMINI_API_KEY": "test-gemini-key"}))
 	if err != nil {
 		t.Fatalf("parseConfig(with key): %v", err)
 	}
@@ -241,12 +231,7 @@ func TestRun_SQLiteBootstrapAndGracefulShutdown(t *testing.T) {
 			"--ssh-addr=127.0.0.1:0",
 			"--web-addr=127.0.0.1:0",
 			"--health-addr=127.0.0.1:0",
-		}, func(k string) string {
-			if k == "GEMINI_API_KEY" {
-				return secretKey
-			}
-			return ""
-		}, logger, readyCh)
+		}, mapLookupEnv(map[string]string{"GEMINI_API_KEY": secretKey}), logger, readyCh)
 	}()
 
 	var boundAddr string
@@ -312,7 +297,7 @@ func TestRun_RejectsUnsupportedDriver(t *testing.T) {
 	t.Parallel()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := run(t.Context(), []string{"--store-driver=postgres"}, func(string) string { return "" }, io.Discard, logger)
+	err := run(t.Context(), []string{"--store-driver=postgres"}, emptyLookupEnv, io.Discard, logger)
 	if err == nil {
 		t.Fatal("expected error for unsupported store driver, got nil")
 	}
@@ -374,7 +359,7 @@ func TestSplitEndpoints(t *testing.T) {
 func TestRun_StartupEdgeCasesAndErrors(t *testing.T) {
 	t.Parallel()
 
-	emptyEnv := func(string) string { return "" }
+	emptyEnv := emptyLookupEnv
 
 	t.Run("invalid flag returns parse error", func(t *testing.T) {
 		t.Parallel()
@@ -539,7 +524,7 @@ func TestFormatBuildInfoAndDefaultVersion(t *testing.T) {
 func TestParseConfig_VersionFlag(t *testing.T) {
 	t.Parallel()
 
-	emptyEnv := func(string) string { return "" }
+	emptyEnv := emptyLookupEnv
 	tests := []struct {
 		name string
 		args []string
@@ -568,7 +553,7 @@ func TestParseConfig_VersionFlag(t *testing.T) {
 func TestRun_VersionFlagExitsBeforeStoreAndHealthInit(t *testing.T) {
 	t.Parallel()
 
-	emptyEnv := func(string) string { return "" }
+	emptyEnv := emptyLookupEnv
 
 	t.Run("does not create sqlite file or start health server", func(t *testing.T) {
 		t.Parallel()
@@ -685,7 +670,7 @@ func TestRunWithBuildInfo_CustomVersionInHealthzAndStartupLog(t *testing.T) {
 			"--ssh-addr=127.0.0.1:0",
 			"--web-addr=127.0.0.1:0",
 			"--health-addr=127.0.0.1:0",
-		}, func(string) string { return "" }, io.Discard, logger, custom, readyCh)
+		}, emptyLookupEnv, io.Discard, logger, custom, readyCh)
 	}()
 
 	var boundAddr string
@@ -726,4 +711,240 @@ func TestRunWithBuildInfo_CustomVersionInHealthzAndStartupLog(t *testing.T) {
 	if !strings.Contains(logBuf.String(), "version=v0.9.0-test") {
 		t.Fatalf("startup log missing version=v0.9.0-test: %s", logBuf.String())
 	}
+}
+
+func emptyLookupEnv(string) (string, bool) { return "", false }
+
+func mapLookupEnv(m map[string]string) envLookupFunc {
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		return v, ok
+	}
+}
+
+func TestParseConfig_MaxBotsAndChatModelDisable(t *testing.T) {
+	t.Parallel()
+
+	t.Run("max_bots default, env, flag override, and zero", func(t *testing.T) {
+		t.Parallel()
+
+		cfgDef, err := parseConfig(nil, emptyLookupEnv)
+		if err != nil {
+			t.Fatalf("parseConfig(default): %v", err)
+		}
+		if cfgDef.maxBots != bot.DefaultMaxBots {
+			t.Fatalf("default maxBots = %d, want %d", cfgDef.maxBots, bot.DefaultMaxBots)
+		}
+
+		cfgEnv, err := parseConfig(nil, mapLookupEnv(map[string]string{"QKMJ_MAX_BOTS": "3"}))
+		if err != nil {
+			t.Fatalf("parseConfig(env=3): %v", err)
+		}
+		if cfgEnv.maxBots != 3 {
+			t.Fatalf("env maxBots = %d, want 3", cfgEnv.maxBots)
+		}
+
+		cfgFlag, err := parseConfig([]string{"--max-bots=2"}, mapLookupEnv(map[string]string{"QKMJ_MAX_BOTS": "3"}))
+		if err != nil {
+			t.Fatalf("parseConfig(flag=2): %v", err)
+		}
+		if cfgFlag.maxBots != 2 {
+			t.Fatalf("flag maxBots = %d, want 2", cfgFlag.maxBots)
+		}
+
+		cfgZero, err := parseConfig(nil, mapLookupEnv(map[string]string{"QKMJ_MAX_BOTS": "0"}))
+		if err != nil {
+			t.Fatalf("parseConfig(env=0): %v", err)
+		}
+		if cfgZero.maxBots != 0 {
+			t.Fatalf("zero maxBots = %d, want 0", cfgZero.maxBots)
+		}
+	})
+
+	t.Run("max_bots rejects invalid and out-of-range values", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name string
+			args []string
+			env  map[string]string
+		}{
+			{name: "negative env", env: map[string]string{"QKMJ_MAX_BOTS": "-1"}},
+			{name: "exceeds 10 env", env: map[string]string{"QKMJ_MAX_BOTS": "11"}},
+			{name: "non-int env", env: map[string]string{"QKMJ_MAX_BOTS": "abc"}},
+			{name: "negative flag", args: []string{"--max-bots=-1"}},
+			{name: "exceeds 10 flag", args: []string{"--max-bots=11"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if _, err := parseConfig(tc.args, mapLookupEnv(tc.env)); err == nil {
+					t.Fatalf("parseConfig(%v, %v) succeeded, want error", tc.args, tc.env)
+				}
+			})
+		}
+	})
+
+	t.Run("chat_model LookupEnv distinguishes unset from explicitly empty", func(t *testing.T) {
+		t.Parallel()
+
+		// 1. Unset -> default gemini-3.8-flash.
+		cfgUnset, err := parseConfig(nil, emptyLookupEnv)
+		if err != nil {
+			t.Fatalf("parseConfig(unset): %v", err)
+		}
+		if cfgUnset.geminiChatModel != bot.DefaultChatModel {
+			t.Fatalf("unset chatModel = %q, want %q", cfgUnset.geminiChatModel, bot.DefaultChatModel)
+		}
+
+		// 2. Explicitly empty or whitespace env -> empty (chat disabled).
+		for _, raw := range []string{"", "   "} {
+			cfgEmpty, err := parseConfig(nil, mapLookupEnv(map[string]string{"QKMJ_GEMINI_CHAT_MODEL": raw}))
+			if err != nil {
+				t.Fatalf("parseConfig(env=%q): %v", raw, err)
+			}
+			if cfgEmpty.geminiChatModel != "" {
+				t.Fatalf("explicit empty env (%q) chatModel = %q, want empty", raw, cfgEmpty.geminiChatModel)
+			}
+		}
+
+		// 3. Empty env overridden by non-empty flag -> flag wins (chat enabled).
+		cfgFlagEnable, err := parseConfig(
+			[]string{"--gemini-chat-model=gemini-2.5-flash"},
+			mapLookupEnv(map[string]string{"QKMJ_GEMINI_CHAT_MODEL": ""}),
+		)
+		if err != nil {
+			t.Fatalf("parseConfig(flag override enable): %v", err)
+		}
+		if cfgFlagEnable.geminiChatModel != "gemini-2.5-flash" {
+			t.Fatalf("flag override chatModel = %q, want gemini-2.5-flash", cfgFlagEnable.geminiChatModel)
+		}
+
+		// 4. Default/non-empty env overridden by empty flag -> flag wins (chat disabled).
+		cfgFlagDisable, err := parseConfig(
+			[]string{"--gemini-chat-model="},
+			mapLookupEnv(map[string]string{"QKMJ_GEMINI_CHAT_MODEL": "gemini-3.8-flash"}),
+		)
+		if err != nil {
+			t.Fatalf("parseConfig(flag override disable): %v", err)
+		}
+		if cfgFlagDisable.geminiChatModel != "" {
+			t.Fatalf("flag disable chatModel = %q, want empty", cfgFlagDisable.geminiChatModel)
+		}
+	})
+}
+
+func TestRuntime_MaxBotsAndDisabledChatModel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("max_bots=0 disables AI even when GEMINI_API_KEY is configured and /healthz reports disabled", func(t *testing.T) {
+		t.Parallel()
+
+		dbPath := filepath.Join(t.TempDir(), "maxbots0.db")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		readyCh := make(chan string, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runWithReady(ctx, []string{
+				"--store-driver=sqlite",
+				"--store-dsn=" + dbPath,
+				"--node-name=zero-bot-node",
+				"--ssh-addr=",
+				"--web-addr=",
+				"--health-addr=127.0.0.1:0",
+			}, mapLookupEnv(map[string]string{
+				"GEMINI_API_KEY": "secret-key",
+				"QKMJ_MAX_BOTS":  "0",
+			}), logger, readyCh)
+		}()
+
+		var boundAddr string
+		select {
+		case boundAddr = <-readyCh:
+		case err := <-errCh:
+			t.Fatalf("runWithReady exited early: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for health endpoint")
+		}
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+boundAddr+"/healthz", http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /healthz: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var payload map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode /healthz: %v", err)
+		}
+		if payload["ai"] != "disabled" {
+			t.Fatalf("/healthz ai = %q, want disabled (payload=%+v)", payload["ai"], payload)
+		}
+
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("shutdown err = %v", err)
+		}
+		if !strings.Contains(logBuf.String(), "qkmj ai disabled") {
+			t.Fatalf("expected ai disabled log, got: %s", logBuf.String())
+		}
+	})
+
+	t.Run("max_bots=2 caps Google AI pool to 2 concurrent bots and empty chat model logs chat_enabled=false", func(t *testing.T) {
+		t.Parallel()
+
+		st, err := store.OpenSQLite(t.Context(), ":memory:")
+		if err != nil {
+			t.Fatalf("OpenSQLite: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		cfg, err := parseConfig(nil, mapLookupEnv(map[string]string{
+			"GEMINI_API_KEY":         "secret-key",
+			"QKMJ_MAX_BOTS":          "2",
+			"QKMJ_GEMINI_CHAT_MODEL": "",
+		}))
+		if err != nil {
+			t.Fatalf("parseConfig: %v", err)
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		factory, enabled, err := initBotPool(t.Context(), cfg, st, 10, logger)
+		if err != nil {
+			t.Fatalf("initBotPool: %v", err)
+		}
+		if !enabled || factory == nil {
+			t.Fatalf("initBotPool = (enabled=%v, factory=%v), want true and non-nil", enabled, factory)
+		}
+
+		h1, err := factory.AcquireBot(t.Context(), "tbl", nil)
+		if err != nil {
+			t.Fatalf("1st AcquireBot: %v", err)
+		}
+		defer factory.ReleaseBot(h1)
+		h2, err := factory.AcquireBot(t.Context(), "tbl", nil)
+		if err != nil {
+			t.Fatalf("2nd AcquireBot: %v", err)
+		}
+		defer factory.ReleaseBot(h2)
+		if _, err := factory.AcquireBot(t.Context(), "tbl", nil); !errors.Is(err, bot.ErrNoAvailableBot) {
+			t.Fatalf("3rd AcquireBot err = %v, want ErrNoAvailableBot", err)
+		}
+
+		logged := logBuf.String()
+		if !strings.Contains(logged, "max_bots=2") || !strings.Contains(logged, "chat_enabled=false") {
+			t.Fatalf("startup log missing max_bots=2 or chat_enabled=false: %s", logged)
+		}
+		if strings.Contains(logged, "secret-key") {
+			t.Fatalf("startup log leaked API key: %s", logged)
+		}
+	})
 }

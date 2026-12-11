@@ -35,7 +35,7 @@ func TestParseConfig_SSHAndWebFlagsAndEnv(t *testing.T) {
 		"QKMJ_WEB_TLS_HOSTS":       "play.qkmj.example, 10.0.0.10",
 		"QKMJ_WEB_ALLOWED_ORIGINS": "https://play.qkmj.example, https://alt.qkmj.example",
 	}
-	cfg, err := parseConfig(nil, func(k string) string { return envMap[k] })
+	cfg, err := parseConfig(nil, mapLookupEnv(envMap))
 	if err != nil {
 		t.Fatalf("parseConfig(env): %v", err)
 	}
@@ -52,7 +52,7 @@ func TestParseConfig_SSHAndWebFlagsAndEnv(t *testing.T) {
 	}
 
 	// Default ports when env/flags are unset.
-	defCfg, err := parseConfig(nil, func(string) string { return "" })
+	defCfg, err := parseConfig(nil, emptyLookupEnv)
 	if err != nil {
 		t.Fatalf("parseConfig(default): %v", err)
 	}
@@ -62,7 +62,7 @@ func TestParseConfig_SSHAndWebFlagsAndEnv(t *testing.T) {
 	}
 
 	// Empty flags explicitly disable gateways.
-	disabledCfg, err := parseConfig([]string{"--ssh-addr=", "--web-addr=", "--health-addr="}, func(string) string { return "" })
+	disabledCfg, err := parseConfig([]string{"--ssh-addr=", "--web-addr=", "--health-addr="}, emptyLookupEnv)
 	if err != nil {
 		t.Fatalf("parseConfig(disable): %v", err)
 	}
@@ -100,7 +100,6 @@ func TestRun_PersistentSSHFingerprintAcrossRestartsAndFileOverride(t *testing.T)
 
 	dbPath := filepath.Join(t.TempDir(), "persist.db")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	emptyEnv := func(string) string { return "" }
 
 	bootOnce := func(extraArgs ...string) (ep readyEndpoints, sshFP string) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -116,7 +115,7 @@ func TestRun_PersistentSSHFingerprintAcrossRestartsAndFileOverride(t *testing.T)
 		}, extraArgs...)
 
 		go func() {
-			errCh <- runWithHooks(ctx, args, emptyEnv, io.Discard, logger, currentBuildInfo(), startupHooks{
+			errCh <- runWithHooks(ctx, args, emptyLookupEnv, io.Discard, logger, currentBuildInfo(), startupHooks{
 				readyEndpoints: epCh,
 			})
 		}()
@@ -230,7 +229,7 @@ func TestRun_CrossGatewaySSHAndWebPlayersSameTable(t *testing.T) {
 			"--ssh-addr=127.0.0.1:0",
 			"--web-addr=127.0.0.1:0",
 			"--health-addr=127.0.0.1:0",
-		}, func(string) string { return "" }, io.Discard, logger, currentBuildInfo(), startupHooks{
+		}, emptyLookupEnv, io.Discard, logger, currentBuildInfo(), startupHooks{
 			readyEndpoints: epCh,
 			readyLobby:     lobbyCh,
 		})
