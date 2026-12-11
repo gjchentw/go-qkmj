@@ -1,6 +1,6 @@
 module github.com/gjchentw/go-qkmj
 
-go 1.27.4
+go 1.27.5
 
 require (
 	charm.land/bubbletea/v2 v2.2.0
@@ -12,7 +12,7 @@ require (
 	github.com/ginmills/ginmill v1.2.0
 	github.com/gjchentw/go-kittyd v0.3.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
-	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto v0.61.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -66,10 +66,10 @@ require (
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
 	golang.org/x/arch v0.23.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	modernc.org/libc v1.82.14 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
