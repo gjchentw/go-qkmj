@@ -518,3 +518,158 @@ func TestTeaTerminal_CloseReasonDistinguishesClientCloseAndSlowConsumer(t *testi
 		}
 	})
 }
+
+func TestTeaTerminal_TelnetIAC(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "iac-node"}
+
+	t.Run("filters init_naws and replies to timing mark", func(t *testing.T) {
+		t.Parallel()
+
+		cm := &closableBridgeModel{closedCh: make(chan lobby.DisconnectReason, 2)}
+		term, err := NewTeaTerminal(
+			t.Context(),
+			lb,
+			withBridgeModelFactory(func() (tea.Model, error) { return cm, nil }),
+		)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = term.Close()
+			<-term.Done()
+		})
+
+		initAndTimingMark := []byte{
+			0xFF, 0xFB, 0x1F, // IAC WILL NAWS
+			0xFF, 0xFA, 0x1F, 0x00, 0x64, 0x00, 0x1E, 0xFF, 0xF0, // IAC SB NAWS 100x30 IAC SE
+			0xFF, 0xFB, 0x18, // IAC WILL TTYPE
+			0xFF, 0xFD, 0x06, // IAC DO TIMING-MARK
+		}
+		n, err := term.Write(initAndTimingMark)
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if n != len(initAndTimingMark) {
+			t.Fatalf("Write n = %d, want %d", n, len(initAndTimingMark))
+		}
+
+		// Verify NAWS updated terminal dimensions to 100x30.
+		term.sizeMu.Lock()
+		gotCols, gotRows := term.cols, term.rows
+		term.sizeMu.Unlock()
+		if gotCols != 100 || gotRows != 30 {
+			t.Fatalf("size = %dx%d, want 100x30", gotCols, gotRows)
+		}
+
+		// Read output stream and confirm IAC WONT TIMING-MARK (FF FC 06) arrives.
+		want := []byte{0xFF, 0xFC, 0x06}
+		deadline := time.After(time.Second)
+		var seen []byte
+		buf := make([]byte, 4096)
+		for !bytes.Contains(seen, want) {
+			type readResult struct {
+				n   int
+				err error
+			}
+			readCh := make(chan readResult, 1)
+			go func() {
+				rn, rerr := term.Read(buf)
+				readCh <- readResult{n: rn, err: rerr}
+			}()
+			select {
+			case res := <-readCh:
+				if res.err != nil && !errors.Is(res.err, io.EOF) {
+					t.Fatalf("term.Read: %v", res.err)
+				}
+				if res.n > 0 {
+					seen = append(seen, buf[:res.n]...)
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for IAC WONT TIMING-MARK reply; saw %x", seen)
+			}
+		}
+	})
+
+	t.Run("timing mark reply does not block when outCh is full", func(t *testing.T) {
+		t.Parallel()
+
+		cm := &closableBridgeModel{flood: true, closedCh: make(chan lobby.DisconnectReason, 2)}
+		term, err := NewTeaTerminal(
+			t.Context(),
+			lb,
+			WithOutputQueueSize(1),
+			WithBackpressureTimeout(2*time.Second),
+			withBridgeModelFactory(func() (tea.Model, error) { return cm, nil }),
+		)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = term.Close()
+			<-term.Done()
+		})
+
+		// Let flood fill outCh.
+		time.Sleep(20 * time.Millisecond)
+
+		done := make(chan error, 1)
+		go func() {
+			_, werr := term.Write([]byte{0xFF, 0xFD, 0x06})
+			done <- werr
+		}()
+
+		select {
+		case werr := <-done:
+			if werr != nil {
+				t.Fatalf("Write with full outCh returned error: %v", werr)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("Write blocked when outCh was full")
+		}
+	})
+
+	t.Run("invalid NAWS dimensions keep session alive", func(t *testing.T) {
+		t.Parallel()
+
+		term, err := NewTeaTerminal(t.Context(), lb)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = term.Close()
+			<-term.Done()
+		})
+
+		if _, err := term.Write([]byte{0xFF, 0xFA, 0x1F, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xF0}); err != nil {
+			t.Fatalf("Write invalid NAWS: %v", err)
+		}
+		if _, err := term.Write([]byte("x")); err != nil {
+			t.Fatalf("Write after invalid NAWS failed: %v", err)
+		}
+	})
+
+	t.Run("concurrent write with IAC and close is race-free", func(t *testing.T) {
+		t.Parallel()
+
+		term, err := NewTeaTerminal(t.Context(), lb)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range 20 {
+					if _, werr := term.Write([]byte{0xFF, 0xFD, 0x06, 'a'}); werr != nil && !errors.Is(werr, io.ErrClosedPipe) {
+						t.Errorf("unexpected Write error: %v", werr)
+					}
+				}
+			})
+		}
+		time.Sleep(5 * time.Millisecond)
+		_ = term.Close()
+		wg.Wait()
+		<-term.Done()
+	})
+}

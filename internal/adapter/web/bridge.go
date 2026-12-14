@@ -193,6 +193,8 @@ type TeaTerminal struct {
 	evictedSlow  atomic.Bool
 	inR          *io.PipeReader
 	inW          *io.PipeWriter
+	iacMu        sync.Mutex
+	iacFilter    *telnetIACFilter
 	outCh        chan []byte
 	readMu       sync.Mutex
 	pending      []byte
@@ -265,6 +267,11 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
 	}
+	t.iacFilter = newTelnetIACFilter(
+		withIACLogger(cfg.logger),
+		withIACResize(t.Resize),
+		withIACReply(t.enqueueIACReply),
+	)
 
 	outW := &boundedWriter{
 		outCh:   outCh,
@@ -393,14 +400,41 @@ func (t *TeaTerminal) Read(p []byte) (int, error) {
 	}
 }
 
-// Write forwards raw keyboard bytes from WebSocket into the in-process bubbletea/v2 input pipe.
+// Write filters Telnet IAC commands and forwards clean input bytes into the in-process bubbletea/v2 input pipe.
 func (t *TeaTerminal) Write(p []byte) (int, error) {
 	select {
 	case <-t.stopCh:
 		return 0, io.ErrClosedPipe
 	default:
 	}
-	return t.inW.Write(p)
+
+	t.iacMu.Lock()
+	clean := t.iacFilter.Process(p)
+	t.iacMu.Unlock()
+	if len(clean) == 0 {
+		return len(p), nil
+	}
+	if _, err := t.inW.Write(clean); err != nil {
+		return 0, fmt.Errorf("write terminal input: %w", err)
+	}
+	return len(p), nil
+}
+
+func (t *TeaTerminal) enqueueIACReply(reply []byte) {
+	if len(reply) == 0 {
+		return
+	}
+	select {
+	case <-t.stopCh:
+		return
+	default:
+	}
+	select {
+	case t.outCh <- bytes.Clone(reply):
+	case <-t.stopCh:
+	default:
+		t.logger.Debug("dropping telnet IAC reply due to full output queue", "bytes", len(reply))
+	}
 }
 
 // Resize validates terminal dimensions and coalesces the latest WindowSizeMsg into bubbletea/v2.

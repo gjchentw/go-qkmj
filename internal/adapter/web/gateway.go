@@ -59,6 +59,7 @@ type gatewayConfig struct {
 	tlsKeyPath          string
 	tlsHosts            []string
 	allowedOrigins      []string
+	subprotocols        []string
 	maxSessions         int
 	backpressureTimeout time.Duration
 	pingInterval        time.Duration
@@ -180,6 +181,41 @@ func WithAllowedOrigins(origins ...string) Option {
 		c.allowedOrigins = append(c.allowedOrigins, origins...)
 		return nil
 	}
+}
+
+// WithSubprotocols configures WebSocket subprotocols negotiated in server preference order.
+// Defaults to []string{"telnet"} for compatibility with BBS/Telnet-over-WSS clients.
+// Passing no arguments disables Sec-WebSocket-Protocol negotiation headers.
+func WithSubprotocols(subprotocols ...string) Option {
+	return func(c *gatewayConfig) error {
+		if len(subprotocols) == 0 {
+			c.subprotocols = nil
+			return nil
+		}
+		validated := make([]string, 0, len(subprotocols))
+		for _, proto := range subprotocols {
+			if err := validateSubprotocol(proto); err != nil {
+				return err
+			}
+			validated = append(validated, proto)
+		}
+		c.subprotocols = validated
+		return nil
+	}
+}
+
+func validateSubprotocol(proto string) error {
+	if proto == "" {
+		return fmt.Errorf("subprotocol must not be empty: %w", ErrInvalidConfig)
+	}
+	for i := range len(proto) {
+		b := proto[i]
+		// Reject control characters, whitespace, and comma separators.
+		if b < 0x21 || b > 0x7E || b == ',' {
+			return fmt.Errorf("invalid subprotocol %q: %w", proto, ErrInvalidConfig)
+		}
+	}
+	return nil
 }
 
 // WithMaxSessions limits the number of concurrent interactive WebSocket terminal sessions.
@@ -316,6 +352,7 @@ type Gateway struct {
 	activeCount  atomic.Int64
 	sessionsWG   sync.WaitGroup
 	started      bool
+	stopping     bool
 	shutdownOnce sync.Once
 }
 
@@ -327,6 +364,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 	cfg := gatewayConfig{
 		addr:                defaultWebAddr,
 		version:             "dev",
+		subprotocols:        []string{"telnet"},
 		maxSessions:         defaultWebMaxSessions,
 		backpressureTimeout: defaultBackpressureTimeout,
 		pingInterval:        defaultWSPingInterval,
@@ -378,6 +416,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		SessionFactory: g.newSession,
 		Logger:         slogKittydLogger{logger: cfg.logger},
 		CheckOrigin:    buildOriginChecker(cfg.allowedOrigins),
+		Subprotocols:   cfg.subprotocols,
 		PingInterval:   kittydPing,
 		PongTimeout:    cfg.pongTimeout,
 		WriteTimeout:   cfg.writeTimeout,
@@ -483,6 +522,10 @@ func (g *Gateway) Start(ctx context.Context) error {
 func (g *Gateway) Shutdown(ctx context.Context) error {
 	var shutErr error
 	g.shutdownOnce.Do(func() {
+		g.mu.Lock()
+		g.stopping = true
+		g.mu.Unlock()
+
 		// Signal all active TeaTerminals first so WebSocket read/write pumps unblock cleanly.
 		g.stopOnce.Do(func() { close(g.stopCh) })
 
@@ -508,15 +551,18 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 }
 
 func (g *Gateway) newSession() (kittyd.Terminal, error) {
-	select {
-	case <-g.stopCh:
+	g.mu.Lock()
+	if g.stopping {
+		g.mu.Unlock()
 		return nil, http.ErrServerClosed
-	default:
 	}
+	g.sessionsWG.Add(1)
+	g.mu.Unlock()
 
 	cur := g.activeCount.Add(1)
 	if cur > int64(g.cfg.maxSessions) {
 		g.activeCount.Add(-1)
+		g.sessionsWG.Done()
 		return nil, ErrMaxSessionsReached
 	}
 
@@ -529,10 +575,10 @@ func (g *Gateway) newSession() (kittyd.Terminal, error) {
 	)
 	if err != nil {
 		g.activeCount.Add(-1)
+		g.sessionsWG.Done()
 		return nil, err
 	}
 
-	g.sessionsWG.Add(1)
 	go func() {
 		defer func() {
 			g.activeCount.Add(-1)

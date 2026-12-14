@@ -740,3 +740,156 @@ func TestGateway_UIOptionOverridesAndValidation(t *testing.T) {
 		t.Fatalf("overridden scale = %q / %v, want fixed / 1.25", ui.ScaleMode, ui.ScaleRatio)
 	}
 }
+
+func TestGateway_SubprotocolsAndWaterballCompat(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default negotiates telnet subprotocol on root and /ws and handles waterball frames", func(t *testing.T) {
+		t.Parallel()
+
+		lb := &stubLobbyClient{nodeName: "wb-node"}
+		ctx := t.Context()
+		gw, err := NewGateway(lb, WithAddr("127.0.0.1:0"))
+		if err != nil {
+			t.Fatalf("NewGateway: %v", err)
+		}
+		if err := gw.Start(ctx); err != nil {
+			t.Fatalf("gw.Start: %v", err)
+		}
+		t.Cleanup(func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+				t.Errorf("gw.Shutdown: %v", shutErr)
+			}
+		})
+
+		dialer := websocket.Dialer{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			Subprotocols:    []string{"telnet"},
+		}
+		hdr := http.Header{"Origin": []string{"https://term.ptt.cc"}}
+
+		for _, path := range []string{"/", "/ws"} {
+			conn, resp, derr := dialer.DialContext(ctx, "wss://"+gw.Addr()+path, hdr)
+			if derr != nil {
+				t.Fatalf("dial %s: %v", path, derr)
+			}
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "telnet" {
+				_ = conn.Close()
+				t.Fatalf("%s Sec-WebSocket-Protocol = %q, want %q", path, got, "telnet")
+			}
+
+			// Simulate waterball init_naws + IAC DO TIMING-MARK.
+			wbInit := []byte{
+				0xFF, 0xFB, 0x1F,
+				0xFF, 0xFA, 0x1F, 0x00, 0x50, 0x00, 0x18, 0xFF, 0xF0,
+				0xFF, 0xFB, 0x18,
+				0xFF, 0xFD, 0x06,
+			}
+			if werr := conn.WriteMessage(websocket.BinaryMessage, wbInit); werr != nil {
+				_ = conn.Close()
+				t.Fatalf("%s write wbInit: %v", path, werr)
+			}
+
+			wantReply := []byte{0xFF, 0xFC, 0x06}
+			if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				_ = conn.Close()
+				t.Fatalf("%s SetReadDeadline: %v", path, err)
+			}
+			var gotStream []byte
+			for !bytes.Contains(gotStream, wantReply) {
+				_, data, rerr := conn.ReadMessage()
+				if rerr != nil {
+					_ = conn.Close()
+					t.Fatalf("%s read before IAC WONT TIMING-MARK: %v (saw %d bytes)", path, rerr, len(gotStream))
+				}
+				gotStream = append(gotStream, data...)
+			}
+			_ = conn.Close()
+		}
+	})
+
+	t.Run("browser without subprotocol still upgrades cleanly", func(t *testing.T) {
+		t.Parallel()
+
+		lb := &stubLobbyClient{nodeName: "browser-node"}
+		ctx := t.Context()
+		gw, err := NewGateway(lb, WithAddr("127.0.0.1:0"))
+		if err != nil {
+			t.Fatalf("NewGateway: %v", err)
+		}
+		if err := gw.Start(ctx); err != nil {
+			t.Fatalf("gw.Start: %v", err)
+		}
+		t.Cleanup(func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+				t.Errorf("gw.Shutdown: %v", shutErr)
+			}
+		})
+
+		dialer := websocket.Dialer{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
+		conn, resp, derr := dialer.DialContext(ctx, "wss://"+gw.Addr()+"/ws", nil)
+		if derr != nil {
+			t.Fatalf("dial /ws: %v", derr)
+		}
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "" {
+			t.Fatalf("Sec-WebSocket-Protocol = %q, want empty", got)
+		}
+	})
+
+	t.Run("WithSubprotocols empty disables negotiation and invalid rejects", func(t *testing.T) {
+		t.Parallel()
+
+		lb := &stubLobbyClient{nodeName: "subproto-node"}
+		ctx := t.Context()
+
+		for _, bad := range [][]string{{""}, {" "}, {"a,b"}, {"tel\x00net"}, {"tel net"}} {
+			if _, err := NewGateway(lb, WithSubprotocols(bad...)); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("WithSubprotocols(%q) err = %v, want ErrInvalidConfig", bad, err)
+			}
+		}
+
+		gw, err := NewGateway(lb, WithAddr("127.0.0.1:0"), WithSubprotocols())
+		if err != nil {
+			t.Fatalf("NewGateway WithSubprotocols(): %v", err)
+		}
+		if err := gw.Start(ctx); err != nil {
+			t.Fatalf("gw.Start: %v", err)
+		}
+		t.Cleanup(func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+				t.Errorf("gw.Shutdown: %v", shutErr)
+			}
+		})
+
+		dialer := websocket.Dialer{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			Subprotocols:    []string{"telnet"},
+		}
+		conn, resp, derr := dialer.DialContext(ctx, "wss://"+gw.Addr()+"/ws", nil)
+		if derr != nil {
+			t.Fatalf("dial /ws: %v", derr)
+		}
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "" {
+			t.Fatalf("Sec-WebSocket-Protocol = %q, want empty when disabled", got)
+		}
+	})
+}
