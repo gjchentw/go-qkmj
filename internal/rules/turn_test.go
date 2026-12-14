@@ -1253,3 +1253,252 @@ func TestTurnEngine_ClaimChow_PlacesClaimedTileInCenter(t *testing.T) {
 		})
 	}
 }
+
+func TestTurnEngine_ThinkingTimeByPhase(t *testing.T) {
+	t.Parallel()
+
+	t.Run("self_declare_pass_and_discard_accumulate_sequentially", func(t *testing.T) {
+		t.Parallel()
+		hands := defaultTurnHands(t)
+		// Give Seat1 a pre-existing quad (four GreenDragon, unused in defaultTurnHands) so Start() enters PhaseWaitSelfDeclare.
+		hands[rules.Seat1] = mustTiles(t, "一萬 二萬 三萬 青發 青發 青發 青發 七索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 西風")
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{rules.EastWind, rules.SouthWind})
+
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindEast,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+		if eng.Phase() != rules.PhaseWaitSelfDeclare {
+			t.Fatalf("Phase() = %v, want PhaseWaitSelfDeclare", eng.Phase())
+		}
+
+		if _, err := eng.Apply(rules.PlayerAction{
+			Seat:        rules.Seat1,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclarePass,
+		}, 4*time.Second); err != nil {
+			t.Fatalf("SelfDeclarePass: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat1); got != 4*time.Second {
+			t.Fatalf("after SelfDeclarePass: ThinkingTime(Seat1) = %v, want 4s", got)
+		}
+
+		discEvents, err := eng.Apply(rules.PlayerAction{
+			Seat: rules.Seat1,
+			Kind: rules.ActionDiscard,
+			Tile: rules.WestWind,
+		}, 3*time.Second)
+		if err != nil {
+			t.Fatalf("Discard: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat1); got != 7*time.Second {
+			t.Fatalf("after Discard: ThinkingTime(Seat1) = %v, want 7s", got)
+		}
+		if !hasDiscardedEvent(discEvents, rules.Seat1, rules.WestWind, 7*time.Second) {
+			t.Fatalf("missing DiscardedEvent with 7s thinking time in %+v", discEvents)
+		}
+	})
+
+	t.Run("self_declare_concealed_kong_accumulates_and_wait_draw_does_not", func(t *testing.T) {
+		t.Parallel()
+		hands := defaultTurnHands(t)
+		hands[rules.Seat1] = mustTiles(t, "一萬 二萬 三萬 青發 青發 青發 青發 七索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 西風")
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{rules.EastWind, rules.SouthWind})
+
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindEast,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+
+		if _, err := eng.Apply(rules.PlayerAction{
+			Seat:        rules.Seat1,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclareConcealedKong,
+			Tile:        rules.GreenDragon,
+		}, 5*time.Second); err != nil {
+			t.Fatalf("SelfDeclareConcealedKong: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat1); got != 5*time.Second {
+			t.Fatalf("after ConcealedKong: ThinkingTime(Seat1) = %v, want 5s", got)
+		}
+		if eng.Phase() != rules.PhaseWaitDraw {
+			t.Fatalf("Phase() = %v, want PhaseWaitDraw", eng.Phase())
+		}
+
+		// Waiting to draw supplement does not accumulate thinking time.
+		if _, err := eng.Apply(rules.PlayerAction{
+			Seat: rules.Seat1,
+			Kind: rules.ActionDraw,
+		}, 6*time.Second); err != nil {
+			t.Fatalf("ActionDraw supplement: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat1); got != 5*time.Second {
+			t.Fatalf("after WaitDraw: ThinkingTime(Seat1) = %v, want 5s", got)
+		}
+	})
+
+	t.Run("self_declare_added_kong_accumulates_and_wait_claims_does_not", func(t *testing.T) {
+		t.Parallel()
+		// GreenDragon: 1 in Seat1, 2 in Seat2, 1 drawn by Seat2 (total 4).
+		hands := defaultTurnHands(t)
+		hands[rules.Seat1] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風 青發")
+		hands[rules.Seat2] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一索 三索 五索 四索 五索 六索 一筒 二筒 青發 青發")
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{
+			rules.WestWind, rules.NorthWind, rules.RedDragon, rules.GreenDragon, rules.WhiteDragon,
+		})
+
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindEast,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+
+		// Seat1 discards GreenDragon (2s) -> Seat2 Pong prompt (PhaseWaitClaims).
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.GreenDragon}, 2*time.Second); err != nil {
+			t.Fatalf("Seat1 discard GreenDragon: %v", err)
+		}
+		if eng.Phase() != rules.PhaseWaitClaims {
+			t.Fatalf("Phase() = %v, want PhaseWaitClaims", eng.Phase())
+		}
+		// Seat2 claims Pong after 8s -> WaitClaims MUST NOT accumulate to anyone.
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimPong}, 8*time.Second); err != nil {
+			t.Fatalf("Seat2 Pong: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat1); got != 2*time.Second {
+			t.Fatalf("after claim: ThinkingTime(Seat1) = %v, want 2s", got)
+		}
+		if got := eng.ThinkingTime(rules.Seat2); got != 0 {
+			t.Fatalf("after claim: ThinkingTime(Seat2) = %v, want 0", got)
+		}
+
+		// Cycle back to Seat2 drawing the 4th GreenDragon -> SelfDeclareAddedKong (5s).
+		steps := []rules.PlayerAction{
+			{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Tong1},
+			{Seat: rules.Seat3, Kind: rules.ActionDraw},
+			{Seat: rules.Seat3, Kind: rules.ActionDiscard, Tile: rules.WestWind},
+			{Seat: rules.Seat4, Kind: rules.ActionDraw},
+			{Seat: rules.Seat4, Kind: rules.ActionDiscard, Tile: rules.NorthWind},
+			{Seat: rules.Seat1, Kind: rules.ActionDraw},
+			{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.RedDragon},
+			{Seat: rules.Seat2, Kind: rules.ActionDraw},
+		}
+		for _, act := range steps {
+			if _, err := eng.Apply(act, 0); err != nil {
+				t.Fatalf("Apply(%+v): %v", act, err)
+			}
+		}
+		if eng.Phase() != rules.PhaseWaitSelfDeclare || eng.CurrentTurn() != rules.Seat2 {
+			t.Fatalf("phase=%v turn=%v, want WaitSelfDeclare Seat2", eng.Phase(), eng.CurrentTurn())
+		}
+		if _, err := eng.Apply(rules.PlayerAction{
+			Seat:        rules.Seat2,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclareAddedKong,
+			Tile:        rules.GreenDragon,
+		}, 5*time.Second); err != nil {
+			t.Fatalf("Seat2 AddedKong: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat2); got != 5*time.Second {
+			t.Fatalf("after AddedKong: ThinkingTime(Seat2) = %v, want 5s", got)
+		}
+	})
+
+	t.Run("self_declare_self_win_accumulates", func(t *testing.T) {
+		t.Parallel()
+		hands := defaultTurnHands(t)
+		hands[rules.Seat1] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七萬 八萬 九萬 一索 二索 三索 四筒 五筒 六筒 紅中 紅中")
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{rules.GreenDragon})
+
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindEast,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+		if eng.Phase() != rules.PhaseWaitSelfDeclare {
+			t.Fatalf("Phase() = %v, want PhaseWaitSelfDeclare", eng.Phase())
+		}
+
+		if _, err := eng.Apply(rules.PlayerAction{
+			Seat:        rules.Seat1,
+			Kind:        rules.ActionSelfDeclare,
+			SelfDeclare: rules.SelfDeclareSelfWin,
+		}, 4*time.Second); err != nil {
+			t.Fatalf("SelfDeclareSelfWin: %v", err)
+		}
+		if got := eng.ThinkingTime(rules.Seat1); got != 4*time.Second {
+			t.Fatalf("after SelfWin: ThinkingTime(Seat1) = %v, want 4s", got)
+		}
+	})
+
+	t.Run("wait_claims_pass_and_wait_draw_do_not_accumulate", func(t *testing.T) {
+		t.Parallel()
+		hands := defaultTurnHands(t)
+		// GreenDragon: 1 in Seat1, 2 in Seat2 -> Seat1 discards GreenDragon -> Seat2 Pong claim window.
+		hands[rules.Seat1] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風 青發")
+		hands[rules.Seat2] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 一索 三索 五索 四索 五索 六索 一筒 二筒 青發 青發")
+		wall := makePreparedWall(t, hands, nil, []rules.Tile{rules.WestWind})
+
+		eng, err := rules.NewTurnEngine(rules.TurnConfig{
+			Wall:      wall,
+			RoundWind: rules.WindEast,
+			SeatWinds: defaultSeatWinds(),
+			Dealer:    rules.Seat1,
+			Hands:     hands,
+		})
+		if err != nil {
+			t.Fatalf("NewTurnEngine: %v", err)
+		}
+		eng.Start()
+
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.GreenDragon}, 3*time.Second); err != nil {
+			t.Fatalf("Seat1 discard GreenDragon: %v", err)
+		}
+		if eng.Phase() != rules.PhaseWaitClaims {
+			t.Fatalf("Phase() = %v, want PhaseWaitClaims", eng.Phase())
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimPass}, 8*time.Second); err != nil {
+			t.Fatalf("Seat2 ClaimPass: %v", err)
+		}
+		if eng.Phase() != rules.PhaseWaitDraw || eng.CurrentTurn() != rules.Seat2 {
+			t.Fatalf("phase=%v turn=%v, want WaitDraw Seat2", eng.Phase(), eng.CurrentTurn())
+		}
+		if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDraw}, 6*time.Second); err != nil {
+			t.Fatalf("Seat2 ActionDraw: %v", err)
+		}
+
+		if got := eng.ThinkingTime(rules.Seat1); got != 3*time.Second {
+			t.Fatalf("ThinkingTime(Seat1) = %v, want 3s", got)
+		}
+		for _, s := range []rules.Seat{rules.Seat2, rules.Seat3, rules.Seat4} {
+			if got := eng.ThinkingTime(s); got != 0 {
+				t.Fatalf("ThinkingTime(%v) = %v, want 0", s, got)
+			}
+		}
+	})
+}

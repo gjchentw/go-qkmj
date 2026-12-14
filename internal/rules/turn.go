@@ -346,7 +346,7 @@ func cloneSelfDeclarePrompt(p SelfDeclarePromptEvent) SelfDeclarePromptEvent {
 	return p
 }
 
-func (e *TurnEngine) applySelfDeclare(action PlayerAction, _ time.Duration) ([]Event, error) {
+func (e *TurnEngine) applySelfDeclare(action PlayerAction, thinkElapsed time.Duration) ([]Event, error) {
 	if action.Kind != ActionSelfDeclare {
 		return nil, fmt.Errorf("expected self declare in WaitSelfDeclare: %w", ErrInvalidPhase)
 	}
@@ -356,6 +356,8 @@ func (e *TurnEngine) applySelfDeclare(action PlayerAction, _ time.Duration) ([]E
 	if err := e.validateSelfDeclareChoice(action); err != nil {
 		return nil, err
 	}
+
+	e.thinkingTime[action.Seat] += thinkElapsed
 
 	var events []Event
 	if e.selfPrompt.CanSelfWin && action.SelfDeclare != SelfDeclareSelfWin && !e.passedWin[action.Seat] {

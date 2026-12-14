@@ -94,6 +94,9 @@ type Model struct {
 	subChoice         *SubChoiceState
 	turnStartedAt     time.Time
 	turnSeat          rules.Seat
+	liveTurnPhase     rules.TurnPhase
+	liveTurnBase      time.Duration
+	timerFrozen       bool
 	timerRunning      bool
 	selfRiichi        bool
 	pendingRiichi     bool
@@ -736,6 +739,7 @@ func (m *Model) detachTable(reason string) {
 	m.selfRiichi = false
 	m.pendingRiichi = false
 	m.clearActionPrompts()
+	m.resetLiveTimer()
 
 	m.phase = PhaseLobby
 	m.inputMode = InputModeTalk
@@ -784,10 +788,7 @@ func (m *Model) syncSelectedTileIdx(snap *rules.HandSnapshot, wasWaitThrow bool)
 }
 
 func (m *Model) syncFromSnapshot(snap *rules.HandSnapshot) {
-	if snap.CurrentTurn.Valid() && snap.CurrentTurn != m.turnSeat {
-		m.turnSeat = snap.CurrentTurn
-		m.turnStartedAt = m.clock()
-	}
+	m.syncLiveTimerFromSnapshot(snap)
 	wasWaitThrow := m.playSub == PlaySubWaitThrow
 	m.selfRiichi = snap.Riichi[m.viewerSeat]
 	if m.overlay == OverlayNone {
@@ -890,6 +891,7 @@ func (m *Model) applyTableEvent(ev table.Event) (needSnapshot bool, cmd tea.Cmd)
 		m.pendingRiichi = false
 		m.clearSettlementState()
 		m.clearActionPrompts()
+		m.resetLiveTimer()
 		m.timerRunning = false
 		m.tableSummary.State = table.StateOpen
 		m.appendMessage("結算寫入失敗，本場已安全中止，請稍後再試", true, false)
@@ -917,6 +919,7 @@ func (m *Model) applySeatLeft(e table.SeatLeftEvent) {
 		m.pendingRiichi = false
 		m.clearSettlementState()
 		m.clearActionPrompts()
+		m.resetLiveTimer()
 		m.clearMessages()
 		m.talkEditor.Clear()
 	}
@@ -978,6 +981,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.selfRiichi = false
 		m.pendingRiichi = false
 		m.clearActionPrompts()
+		m.resetLiveTimer()
 		m.playSub = PlaySubWait
 		m.resetTileSelectionToRightmost()
 		if m.inputMode != InputModeTalk && m.inputMode != InputModePrompt {
@@ -996,6 +1000,7 @@ func (m *Model) applyRulesLifecycleEvent(ev rules.Event) bool {
 		m.pendingRiichi = false
 		m.clearSettlementState()
 		m.clearActionPrompts()
+		m.resetLiveTimer()
 	default:
 		return false
 	}
@@ -1008,8 +1013,7 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 	}
 	switch e := ev.(type) {
 	case rules.TurnChangedEvent:
-		m.turnSeat = e.Seat
-		m.turnStartedAt = m.clock()
+		m.handleTurnChangedTimer(e)
 	case rules.DrawPromptEvent:
 		m.handleDrawPrompt(e)
 	case rules.TileDrawnEvent:
@@ -1019,6 +1023,7 @@ func (m *Model) applyRulesTurnEvent(ev rules.Event) {
 		m.clearActionPrompts()
 	case rules.DiscardedEvent:
 		m.lastDiscard = &LastDiscardDisplay{Seat: e.Seat, Tile: e.Tile}
+		m.freezeLiveTimerOnDiscard(e)
 		if e.Seat == m.viewerSeat {
 			m.pendingRiichi = false
 			m.playSub = PlaySubWait
@@ -1212,21 +1217,4 @@ func (m *Model) handleHandSettled(e rules.HandSettledEvent) {
 		return
 	}
 	m.overlay = OverlayDraw
-}
-
-func (m *Model) computeLiveThinking() map[rules.Seat]time.Duration {
-	if m.snapshot == nil {
-		return nil
-	}
-	out := make(map[rules.Seat]time.Duration, len(rules.AllSeats))
-	for _, s := range rules.AllSeats {
-		base := m.snapshot.ThinkingTime[s]
-		if s == m.turnSeat && !m.turnStartedAt.IsZero() && m.overlay == OverlayNone {
-			if delta := m.clock().Sub(m.turnStartedAt); delta > 0 {
-				base += delta
-			}
-		}
-		out[s] = base
-	}
-	return out
 }

@@ -414,6 +414,151 @@ func TestTable_ThinkingTimeAccumulatedOnDiscard(t *testing.T) {
 	}
 }
 
+func TestTable_ThinkingTimeAcrossPhases(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	hands, extra := immediateSelfWinHands()
+	tbl, hostSess, err := table.NewTable(
+		ctx,
+		"tbl-think-phases",
+		table.PlayerIdentity{Username: "Alice", Balance: 20000},
+		nil,
+		table.WithClock(clock),
+		table.WithMatchOptions(
+			rules.WithWallFactory(func(rand.Source) (*rules.Wall, error) {
+				return buildTableTestWall(t, rules.Seat1, hands, extra, []rules.Tile{rules.EastWind}), nil
+			}),
+			rules.WithDoorSeatPicker(func(rand.Source) rules.Seat { return rules.Seat1 }),
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	defer tbl.Close()
+
+	for _, name := range []string{"Bob", "Carol", "Dave"} {
+		if _, err := tbl.Join(ctx, table.PlayerIdentity{Username: name, Balance: 20000}, ""); err != nil {
+			t.Fatalf("Join %s: %v", name, err)
+		}
+	}
+
+	// 1. WaitSelfDeclare (2s) -> SelfDeclarePass -> ThinkingTime[Seat1] == 2s.
+	advance(2 * time.Second)
+	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+		Seat:        rules.Seat1,
+		Kind:        rules.ActionSelfDeclare,
+		SelfDeclare: rules.SelfDeclarePass,
+	}); err != nil {
+		t.Fatalf("Pass SelfDeclare: %v", err)
+	}
+	view, err := tbl.SnapshotFor(ctx, rules.Seat1)
+	if err != nil {
+		t.Fatalf("Snapshot after SelfDeclarePass: %v", err)
+	}
+	if got := view.Hand.ThinkingTime[rules.Seat1]; got != 2*time.Second {
+		t.Fatalf("after SelfDeclarePass: ThinkingTime[Seat1] = %v, want 2s", got)
+	}
+
+	// 2. WaitDiscard (3s) -> Discard Suo4 (triggers Seat2 Chow claim window) -> ThinkingTime[Seat1] == 5s.
+	advance(3 * time.Second)
+	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+		Seat: rules.Seat1,
+		Kind: rules.ActionDiscard,
+		Tile: rules.Suo4,
+	}); err != nil {
+		t.Fatalf("Discard Suo4: %v", err)
+	}
+	for {
+		re := waitForEvent[table.RulesEvent](t, hostSess.Events())
+		if de, ok := re.Event.(rules.DiscardedEvent); ok && de.Seat == rules.Seat1 {
+			if de.ThinkingTime != 5*time.Second {
+				t.Fatalf("Seat1 DiscardedEvent.ThinkingTime = %v, want 5s", de.ThinkingTime)
+			}
+			break
+		}
+	}
+
+	view, err = tbl.SnapshotFor(ctx, rules.Seat1)
+	if err != nil {
+		t.Fatalf("Snapshot in WaitClaims: %v", err)
+	}
+	if view.Hand.TurnPhase != rules.PhaseWaitClaims {
+		t.Fatalf("TurnPhase = %v, want PhaseWaitClaims", view.Hand.TurnPhase)
+	}
+
+	// 3. WaitClaims (5s) -> Seat2 ClaimPass -> no seat accumulates time.
+	advance(5 * time.Second)
+	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+		Seat:  rules.Seat2,
+		Kind:  rules.ActionClaim,
+		Claim: rules.ClaimPass,
+	}); err != nil {
+		t.Fatalf("Seat2 ClaimPass: %v", err)
+	}
+	view, err = tbl.SnapshotFor(ctx, rules.Seat2)
+	if err != nil {
+		t.Fatalf("Snapshot in WaitDraw: %v", err)
+	}
+	if view.Hand.TurnPhase != rules.PhaseWaitDraw {
+		t.Fatalf("TurnPhase = %v, want PhaseWaitDraw", view.Hand.TurnPhase)
+	}
+	if got := view.Hand.ThinkingTime[rules.Seat1]; got != 5*time.Second {
+		t.Fatalf("after WaitClaims: ThinkingTime[Seat1] = %v, want 5s", got)
+	}
+	if got := view.Hand.ThinkingTime[rules.Seat2]; got != 0 {
+		t.Fatalf("after WaitClaims: ThinkingTime[Seat2] = %v, want 0", got)
+	}
+
+	// 4. WaitDraw (4s) -> Seat2 ActionDraw -> still 0s for Seat2.
+	advance(4 * time.Second)
+	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+		Seat: rules.Seat2,
+		Kind: rules.ActionDraw,
+	}); err != nil {
+		t.Fatalf("Seat2 ActionDraw: %v", err)
+	}
+	view, err = tbl.SnapshotFor(ctx, rules.Seat2)
+	if err != nil {
+		t.Fatalf("Snapshot after Draw: %v", err)
+	}
+	if got := view.Hand.ThinkingTime[rules.Seat2]; got != 0 {
+		t.Fatalf("after WaitDraw: ThinkingTime[Seat2] = %v, want 0", got)
+	}
+
+	// 5. WaitDiscard (6s) -> Seat2 Discard -> ThinkingTime[Seat2] == 6s (not 15s).
+	advance(6 * time.Second)
+	if err := tbl.SubmitAction(ctx, rules.PlayerAction{
+		Seat: rules.Seat2,
+		Kind: rules.ActionDiscard,
+		Tile: rules.RedDragon,
+	}); err != nil {
+		t.Fatalf("Seat2 Discard: %v", err)
+	}
+	for {
+		re := waitForEvent[table.RulesEvent](t, hostSess.Events())
+		if de, ok := re.Event.(rules.DiscardedEvent); ok && de.Seat == rules.Seat2 {
+			if de.ThinkingTime != 6*time.Second {
+				t.Fatalf("Seat2 DiscardedEvent.ThinkingTime = %v, want 6s", de.ThinkingTime)
+			}
+			break
+		}
+	}
+}
+
 func TestTable_DrawSettlement_NineTerminals(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
