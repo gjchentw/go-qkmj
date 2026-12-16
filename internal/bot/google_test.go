@@ -248,8 +248,16 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 func TestDecisionInstructions_LiteralContract(t *testing.T) {
 	t.Parallel()
 
-	tenpaiHint := DiscardFeature{ShantenAfter: 0, Ukeire: 8}.FormatHint()
-	shanten1Hint := DiscardFeature{ShantenAfter: 1, Ukeire: 4}.FormatHint()
+	tenpaiHint := DiscardFeature{
+		ShantenAfter: 0,
+		Ukeire:       8,
+		Fan:          FanEstimate{MinFan: 4, MaxFan: 7, Potential: 6, Labels: []string{"混一色", "門清自摸"}, IsBigHand: true},
+	}.FormatHint()
+	shanten1Hint := DiscardFeature{
+		ShantenAfter: 1,
+		Ukeire:       12,
+		Fan:          FanEstimate{MaxFan: 8, Potential: 8, Labels: []string{"清一色"}, IsBigHand: true},
+	}.FormatHint()
 	riichiBoard := formatBoardContext(BoardView{
 		Seat:           rules.Seat1,
 		RoundWind:      rules.WindEast,
@@ -266,6 +274,8 @@ func TestDecisionInstructions_LiteralContract(t *testing.T) {
 		{literal: "聽牌", source: tenpaiHint, inWith: true, inNo: false},
 		{literal: "向聽", source: shanten1Hint, inWith: true, inNo: false},
 		{literal: "有效進張", source: tenpaiHint, inWith: true, inNo: false},
+		{literal: "預估", source: tenpaiHint, inWith: true, inNo: false},
+		{literal: "潛力", source: shanten1Hint, inWith: true, inNo: false},
 		{literal: "有他家已宣告立直", source: riichiBoard, inWith: true, inNo: true},
 	}
 
@@ -281,6 +291,11 @@ func TestDecisionInstructions_LiteralContract(t *testing.T) {
 		}
 	}
 
+	for _, riichiLiteral := range []string{"天聽+8台", "報聽+1台"} {
+		if !strings.Contains(decisionInstructionsWithHints, riichiLiteral) {
+			t.Fatalf("decisionInstructionsWithHints missing riichi literal %q", riichiLiteral)
+		}
+	}
 	if !strings.Contains(decisionInstructionsWithHints, "bracketed hint") {
 		t.Fatalf("decisionInstructionsWithHints must explain bracketed hints: %q", decisionInstructionsWithHints)
 	}

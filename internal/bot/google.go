@@ -320,20 +320,20 @@ func (c *GoogleClient) Decide(ctx context.Context, req DecisionRequest) (rules.P
 }
 
 const (
-	decisionInstructionsWithHints = "Choose the single strongest legal Taiwan 16-tile Mahjong action. " +
+	decisionInstructionsWithHints = "Choose the single strongest legal Taiwan 16-tile Mahjong action with a balanced high-fan strategy. " +
 		"Each option ends with a bracketed hint computed by the game engine; trust it. " +
-		"Priority: (1) the lowest shanten after the action (聽牌 beats 向聽1, 向聽1 beats 向聽2, and for claims prefer the option whose 向聽 number drops); " +
-		"(2) at equal shanten, the larger 有效進張; " +
-		"(3) safety only breaks ties. " +
-		"Exception: only when the input contains the warning 有他家已宣告立直 may you choose a safer option with a higher shanten. " +
-		"Never give up a lower shanten for safety when no opponent has declared riichi."
+		"Priority: (1) if first-round 天聽+8台 is available, strongly prefer declaring it; " +
+		"(2) at 聽牌, favor higher 預估 fan with strong 有效進張, choosing 報聽+1台 over normal discard when waits are wide and no major upgrade is open (keep flexibility on narrow waits); " +
+		"(3) while building, normally prefer the lowest 向聽 and larger 有效進張, EXCEPT in early/mid game you may tolerate +1 向聽 to preserve a 4+ fan 潛力 big-hand route (清一色/混一色/碰碰胡/三暗刻/三元); " +
+		"(4) when concealed (副露0組) in early/mid game, avoid zero-fan claims and prefer claiming for 役牌, big-hand 潛力, or direct 聽牌; " +
+		"(5) safety breaks ties, and only when the input contains 有他家已宣告立直 should weak far-shanten hands fold with safe tiles while tenpai or high-fan hands may push."
 
-	decisionInstructionsWithoutHints = "Choose the single strongest legal Taiwan 16-tile Mahjong action. " +
-		"Priority: (1) the lowest shanten after the action; " +
-		"(2) at equal shanten, the larger number of useful draws (ukeire); " +
-		"(3) safety only breaks ties. " +
-		"Exception: only when the input contains the warning 有他家已宣告立直 may you choose a safer option with a higher shanten. " +
-		"Never give up a lower shanten for safety when no opponent has declared riichi."
+	decisionInstructionsWithoutHints = "Choose the single strongest legal Taiwan 16-tile Mahjong action with a balanced high-fan strategy. " +
+		"Priority: (1) strongly prefer first-round TianTing (+8 fan) when available; " +
+		"(2) at tenpai, favor higher expected fan and strong waits (ukeire), declaring riichi (+1 fan) on wide waits while keeping flexibility on narrow waits; " +
+		"(3) while building, normally minimize shanten and maximize ukeire, except in early/mid game you may tolerate +1 shanten to keep a 4+ fan big-hand route (full/half flush, all triplets, concealed triplets, dragons); " +
+		"(4) when concealed in early/mid game, skip zero-fan claims and claim for value honors, big-hand routes, or direct tenpai; " +
+		"(5) safety breaks ties, and only when the input contains 有他家已宣告立直 should weak far-shanten hands fold safely while tenpai or high-fan hands may push."
 )
 
 func (c *GoogleClient) decideRemote(ctx context.Context, req DecisionRequest) (rules.PlayerAction, error) {

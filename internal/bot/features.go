@@ -14,6 +14,7 @@ type DiscardFeature struct {
 	Ukeire        int
 	DangerScore   int
 	IsGenbutsu    bool
+	Fan           FanEstimate
 }
 
 // FormatHint formats the local feature metrics as a compact Traditional Chinese hint
@@ -37,6 +38,15 @@ func (f DiscardFeature) FormatHint() string {
 		safetyLabel = "危險高"
 	}
 
+	var fanHint string
+	if f.ShantenAfter == 0 {
+		fanHint = f.Fan.FormatTenpaiHint()
+	} else if f.ShantenAfter > 0 {
+		fanHint = f.Fan.FormatPotentialHint()
+	}
+	if fanHint != "" {
+		return fmt.Sprintf("%s, 有效進張%d張, %s, %s", shantenLabel, f.Ukeire, fanHint, safetyLabel)
+	}
 	return fmt.Sprintf("%s, 有效進張%d張, %s", shantenLabel, f.Ukeire, safetyLabel)
 }
 
@@ -319,6 +329,15 @@ func (e *discardBaseEvaluator) evaluate(tile rules.Tile) DiscardFeature {
 	ukeire := countVisibleUkeire(&counts, e.view.VisibleCounts, e.needGroups, after, &wan, &suo, &tong)
 	danger, genbutsu := evaluateTileDanger(e.view, tile)
 
+	afterConcealed := removeTileCopies(e.view.Concealed, tile, 1)
+	var fan FanEstimate
+	switch {
+	case after == 0:
+		fan = EvaluateTenpaiFan(e.view, afterConcealed, false)
+	case after > 0:
+		fan = EvaluateHandPotential(e.view, afterConcealed, e.view.OwnMelds)
+	}
+
 	return DiscardFeature{
 		Tile:          tile,
 		ShantenBefore: e.before,
@@ -326,6 +345,7 @@ func (e *discardBaseEvaluator) evaluate(tile rules.Tile) DiscardFeature {
 		Ukeire:        ukeire,
 		DangerScore:   danger,
 		IsGenbutsu:    genbutsu,
+		Fan:           fan,
 	}
 }
 

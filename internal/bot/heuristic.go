@@ -51,7 +51,7 @@ func (p *HeuristicPolicy) Decide(ctx context.Context, req DecisionRequest) (rule
 
 func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction {
 	eval := newDiscardBaseEvaluator(req.State)
-	if bestRiichi, ukeire := bestRiichiDiscardOption(req, eval); bestRiichi != nil && ukeire >= 4 {
+	if bestRiichi := bestRiichiDiscardOption(req, eval); bestRiichi != nil {
 		return bestRiichi.Action
 	}
 
@@ -62,7 +62,7 @@ func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction 
 		if opt.Action.DeclareRiichi {
 			continue
 		}
-		sc := scoreDiscardFeature(eval.evaluate(opt.Action.Tile))
+		sc := scoreDiscardFeature(req.State, eval.evaluate(opt.Action.Tile))
 		if !hasBest || sc > bestScore {
 			bestScore = sc
 			bestOpt = opt
@@ -75,40 +75,102 @@ func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction 
 	return bestOpt.Action
 }
 
-func bestRiichiDiscardOption(req DecisionRequest, eval discardBaseEvaluator) (best *CandidateOption, bestUkeire int) {
+func bestRiichiDiscardOption(req DecisionRequest, eval discardBaseEvaluator) *CandidateOption {
 	if !isConcealedOwnMelds(req.State.OwnMelds) {
-		return nil, -1
+		return nil
 	}
-	bestUkeire = -1
+	firstRound := isFirstRoundUnbroken(req.State)
+	var best *CandidateOption
+	bestRank := -1
 	for i := range req.Options {
 		opt := &req.Options[i]
 		if !opt.Action.DeclareRiichi {
 			continue
 		}
 		feat := eval.evaluate(opt.Action.Tile)
-		if feat.Ukeire > bestUkeire {
-			bestUkeire = feat.Ukeire
+		afterConcealed := removeTileCopies(req.State.Concealed, opt.Action.Tile, 1)
+		fan := EvaluateTenpaiFan(req.State, afterConcealed, true)
+		eligible := (firstRound && feat.Ukeire >= 1) || feat.Ukeire >= 4 || (feat.Ukeire >= 3 && fan.MaxFan >= bigHandFanThreshold)
+		if !eligible {
+			continue
+		}
+		rank := fan.Potential*100 + feat.Ukeire*10
+		if firstRound {
+			rank += 10000
+		}
+		if rank > bestRank {
+			bestRank = rank
 			best = opt
 		}
 	}
-	return best, bestUkeire
+	return best
 }
 
-func scoreDiscardFeature(feat DiscardFeature) int {
-	tile := feat.Tile
-	// Lower shanten is dominant; higher ukeire breaks ties; danger penalizes risky discards.
-	score := -feat.ShantenAfter*10000 + feat.Ukeire*120 - feat.DangerScore*8
-	if feat.IsGenbutsu {
-		score += 80
-	}
-	// Slight preference for shedding isolated winds/dragons/terminals when otherwise equal.
-	switch {
-	case tile.IsHonor():
-		score += 15
-	case tile.IsTerminal():
-		score += 8
-	}
+func scoreDiscardFeature(view BoardView, feat DiscardFeature) int {
+	score := -feat.ShantenAfter*10000 + feat.Ukeire*120 + discardFanBonus(view, feat)
+	score += discardSafetyAdjustment(view, feat)
+	score += discardTileTieBreak(view, feat.Tile)
 	return score
+}
+
+func discardFanBonus(view BoardView, feat DiscardFeature) int {
+	if feat.ShantenAfter <= 0 {
+		// Completed tenpai always enjoys a strong base advantage so construction-phase big-hand
+		// bonuses never cause breaking an existing tenpai hand.
+		return 6000 + feat.Fan.Potential*800
+	}
+	if isEarlyMidGame(view) && feat.Fan.IsBigHand {
+		// Allow at most +1 shanten tolerance (10000) in early/mid game to preserve 4+ fan big-hand routes,
+		// while staying strictly below +2 shanten (20000) and below completed tenpai.
+		return min(15500, 11800+feat.Fan.Potential*450)
+	}
+	if feat.Fan.Potential > 0 {
+		return min(2400, feat.Fan.Potential*450)
+	}
+	return 0
+}
+
+func discardSafetyAdjustment(view BoardView, feat DiscardFeature) int {
+	oppRiichi := hasOpponentRiichi(view)
+	if oppRiichi && feat.ShantenAfter >= 2 && !feat.Fan.IsBigHand {
+		adj := -feat.DangerScore * 160
+		if feat.IsGenbutsu {
+			adj += 14000
+		}
+		return adj
+	}
+	adj := -feat.DangerScore * 8
+	if feat.IsGenbutsu {
+		adj += 80
+	}
+	return adj
+}
+
+func discardTileTieBreak(view BoardView, tile rules.Tile) int {
+	if tile.IsHonor() {
+		if isValueHonor(tile, view.RoundWind, view.SeatWind) {
+			copies := countTileCopies(view.Concealed, tile)
+			if copies >= 2 {
+				return -120
+			}
+			return 5
+		}
+		return 15
+	}
+	if tile.IsTerminal() {
+		return 8
+	}
+	return 0
+}
+
+func countTileCopies(tiles []rules.Tile, target rules.Tile) int {
+	n := 0
+	for _, t := range tiles {
+		if t == target {
+			n++
+		}
+	}
+	return n
 }
 
 func (p *HeuristicPolicy) decideSelfDeclare(req DecisionRequest) rules.PlayerAction {
@@ -191,20 +253,7 @@ func (p *HeuristicPolicy) decideClaim(req DecisionRequest) rules.PlayerAction {
 func evaluateClaimGain(view BoardView, trigger rules.Tile, baseShanten int, act rules.PlayerAction) int {
 	switch act.Claim {
 	case rules.ClaimPong:
-		if !trigger.Valid() {
-			return 0
-		}
-		after := removeTileCopies(view.Concealed, trigger, 2)
-		nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
-		improvement := baseShanten - nextShanten
-		bonus := 0
-		if isValueHonor(trigger, view.RoundWind, view.SeatWind) && nextShanten <= baseShanten {
-			bonus = 20
-		}
-		if improvement > 0 {
-			return improvement*100 + bonus
-		}
-		return bonus
+		return evaluatePongClaimGain(view, trigger, baseShanten)
 	case rules.ClaimKong:
 		if hasOpponentRiichi(view) || !trigger.Valid() {
 			return 0
@@ -216,21 +265,88 @@ func evaluateClaimGain(view BoardView, trigger rules.Tile, baseShanten int, act 
 		}
 		return 0
 	case rules.ClaimChow:
-		if !trigger.Valid() || act.Chow == (rules.ChowOption{}) {
-			return 0
-		}
-		after := removeChowFromConcealed(view.Concealed, act.Chow, trigger)
-		nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
-		improvement := baseShanten - nextShanten
-		if improvement > 0 {
-			return improvement * 70
-		}
-		return 0
+		return evaluateChowClaimGain(view, trigger, baseShanten, act.Chow)
 	case rules.ClaimUnknown, rules.ClaimPass, rules.ClaimWin:
 		return 0
 	default:
 		return 0
 	}
+}
+
+func evaluatePongClaimGain(view BoardView, trigger rules.Tile, baseShanten int) int {
+	if !trigger.Valid() {
+		return 0
+	}
+	after := removeTileCopies(view.Concealed, trigger, 2)
+	nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+	if nextShanten > baseShanten {
+		return 0
+	}
+	afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
+		Kind:  rules.MeldPong,
+		Tiles: []rules.Tile{trigger, trigger, trigger},
+	})
+	afterFan := EvaluateHandPotential(view, after, afterMelds)
+	valHonor := isValueHonor(trigger, view.RoundWind, view.SeatWind)
+
+	// Protect concealed hand against early/mid-game zero-fan non-value pongs that do not reach tenpai.
+	if isConcealedOwnMelds(view.OwnMelds) && isEarlyMidGame(view) && nextShanten > 0 && !valHonor && !afterFan.IsBigHand {
+		return 0
+	}
+
+	improvement := baseShanten - nextShanten
+	bonus := 0
+	if valHonor {
+		bonus += 60
+	}
+	if afterFan.IsBigHand {
+		bonus += 80
+	}
+	if nextShanten == 0 {
+		bonus += 60
+	}
+	if improvement > 0 {
+		return improvement*100 + bonus
+	}
+	return bonus
+}
+
+func evaluateChowClaimGain(view BoardView, trigger rules.Tile, baseShanten int, chow rules.ChowOption) int {
+	if !trigger.Valid() || chow == (rules.ChowOption{}) {
+		return 0
+	}
+	after := removeChowFromConcealed(view.Concealed, chow, trigger)
+	nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+	improvement := baseShanten - nextShanten
+	if improvement <= 0 {
+		return 0
+	}
+	afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
+		Kind:  rules.MeldChow,
+		Tiles: slices.Clone(chow.Tiles[:]),
+	})
+	afterFan := EvaluateHandPotential(view, after, afterMelds)
+
+	// Protect concealed hand against early/mid-game zero-fan chows that neither reach tenpai nor build a big hand.
+	if isConcealedOwnMelds(view.OwnMelds) && isEarlyMidGame(view) && nextShanten > 0 && !afterFan.IsBigHand && afterFan.Potential < 2 {
+		return 0
+	}
+
+	gain := improvement * 70
+	if afterFan.IsBigHand {
+		gain += 60
+	}
+	if nextShanten == 0 {
+		gain += 50
+	}
+	return gain
+}
+
+func appendOwnMeldCopy(melds []rules.PublicMeld, extra rules.PublicMeld) []rules.PublicMeld {
+	out := make([]rules.PublicMeld, len(melds)+1)
+	copy(out, melds)
+	out[len(melds)] = extra
+	return out
 }
 
 func (p *HeuristicPolicy) decideChowChoice(req DecisionRequest) rules.PlayerAction {
@@ -389,6 +505,7 @@ func appendRiichiDiscardOptions(opts []CandidateOption, view BoardView, eval *di
 	if view.SelfRiichi || view.PassedWin || view.DrawableRemaining <= 0 || !isConcealedOwnMelds(view.OwnMelds) {
 		return opts
 	}
+	firstRound := isFirstRoundUnbroken(view)
 	for _, t := range rules.FindRiichiDiscardTiles(view.Concealed, ownMeldsToRules(view.OwnMelds)) {
 		opt := CandidateOption{
 			Key:   "riichi_" + tileASCIIKey(t),
@@ -401,7 +518,13 @@ func appendRiichiDiscardOptions(opts []CandidateOption, view BoardView, eval *di
 			},
 		}
 		if includeHints {
-			opt.Hint = eval.evaluate(t).FormatHint()
+			feat := eval.evaluate(t)
+			feat.Fan = EvaluateTenpaiFan(view, removeTileCopies(view.Concealed, t, 1), true)
+			riichiTag := "報聽+1台(鎖手牌)"
+			if firstRound {
+				riichiTag = "天聽+8台"
+			}
+			opt.Hint = feat.FormatHint() + ", " + riichiTag
 		}
 		opts = append(opts, opt)
 	}
@@ -571,19 +694,24 @@ func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHin
 			}
 			if includeHints {
 				after := removeTileCopies(view.Concealed, prompt.TriggerTile, 2)
-				opt.Hint = fmt.Sprintf("碰牌後向聽%d→%d", baseShanten, bestDiscardShanten(after, len(view.OwnMelds)+1))
+				nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+				afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
+					Kind:  rules.MeldPong,
+					Tiles: []rules.Tile{prompt.TriggerTile, prompt.TriggerTile, prompt.TriggerTile},
+				})
+				opt.Hint = formatClaimActionHint("碰牌後", baseShanten, nextShanten, view, prompt.TriggerTile, true, after, afterMelds)
 			}
 			opts = append(opts, opt)
 		case rules.ClaimChow:
 			opts = append(opts, buildClaimChowOptions(view, prompt, baseShanten, includeHints)...)
 		case rules.ClaimPass:
-			opts = append(opts, newClaimPassOption(view.Seat, baseShanten, includeHints))
+			opts = append(opts, newClaimPassOption(view, baseShanten, includeHints))
 		case rules.ClaimUnknown:
 		}
 	}
 
 	if !hasClaimPass(opts) {
-		opts = append(opts, newClaimPassOption(view.Seat, baseShanten, includeHints))
+		opts = append(opts, newClaimPassOption(view, baseShanten, includeHints))
 	}
 
 	return DecisionRequest{
@@ -596,20 +724,50 @@ func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHin
 	}
 }
 
-func newClaimPassOption(seat rules.Seat, baseShanten int, includeHints bool) CandidateOption {
+func newClaimPassOption(view BoardView, baseShanten int, includeHints bool) CandidateOption {
 	opt := CandidateOption{
 		Key:   "claim_pass",
 		Label: "放棄鳴牌（過）",
 		Action: rules.PlayerAction{
-			Seat:  seat,
+			Seat:  view.Seat,
 			Kind:  rules.ActionClaim,
 			Claim: rules.ClaimPass,
 		},
 	}
 	if includeHints {
-		opt.Hint = fmt.Sprintf("現狀向聽%d", baseShanten)
+		hint := fmt.Sprintf("現狀向聽%d", baseShanten)
+		if pot := EvaluateHandPotential(view, view.Concealed, view.OwnMelds); pot.IsBigHand {
+			if potHint := pot.FormatPotentialHint(); potHint != "" {
+				hint += ", " + potHint
+			}
+		}
+		opt.Hint = hint
 	}
 	return opt
+}
+
+func formatClaimActionHint(
+	prefix string,
+	baseShanten, nextShanten int,
+	view BoardView,
+	trigger rules.Tile,
+	isPong bool,
+	after []rules.Tile,
+	afterMelds []rules.PublicMeld,
+) string {
+	hint := fmt.Sprintf("%s向聽%d→%d", prefix, baseShanten, nextShanten)
+	if nextShanten == 0 {
+		hint += ", 聽牌"
+	}
+	if isPong && isValueHonor(trigger, view.RoundWind, view.SeatWind) {
+		hint += ", 役牌"
+	}
+	if pot := EvaluateHandPotential(view, after, afterMelds); pot.IsBigHand {
+		if potHint := pot.FormatPotentialHint(); potHint != "" {
+			hint += ", " + potHint
+		}
+	}
+	return hint
 }
 
 func buildClaimChowOptions(
@@ -643,7 +801,12 @@ func buildClaimChowOptions(
 		}
 		if includeHints {
 			after := removeChowFromConcealed(view.Concealed, ch, prompt.TriggerTile)
-			opt.Hint = fmt.Sprintf("吃牌後向聽%d→%d", baseShanten, bestDiscardShanten(after, len(view.OwnMelds)+1))
+			nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+			afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
+				Kind:  rules.MeldChow,
+				Tiles: slices.Clone(ch.Tiles[:]),
+			})
+			opt.Hint = formatClaimActionHint("吃牌後", baseShanten, nextShanten, view, prompt.TriggerTile, false, after, afterMelds)
 		}
 		opts = append(opts, opt)
 	}
