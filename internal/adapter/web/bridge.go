@@ -49,6 +49,7 @@ type bridgeConfig struct {
 	logger              *slog.Logger
 	outputQueueSize     int
 	backpressureTimeout time.Duration
+	telnetMode          bool
 	modelFactory        bridgeModelFactory
 }
 
@@ -92,6 +93,16 @@ func WithBackpressureTimeout(d time.Duration) BridgeOption {
 			return fmt.Errorf("backpressure timeout %v must be positive: %w", d, ErrInvalidConfig)
 		}
 		c.backpressureTimeout = d
+		return nil
+	}
+}
+
+// WithTelnetMode enables BBS/Telnet-over-WSS compatibility: server-initiated IAC negotiation,
+// output 0xFF escaping, input NVT CR-NUL normalization, locked GlyphModeWide + ColorLevel16,
+// and pure VT100 row-diff rendering via tea.WithoutRenderer().
+func WithTelnetMode(enabled bool) BridgeOption {
+	return func(c *bridgeConfig) error {
+		c.telnetMode = enabled
 		return nil
 	}
 }
@@ -235,12 +246,18 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 	if cfg.modelFactory != nil {
 		model, err = cfg.modelFactory()
 	} else {
-		model, err = tui.NewModel(
-			client,
+		tuiOpts := []tui.Option{
 			tui.WithVersion(cfg.version),
 			tui.WithInitialSize(tui.ScreenCols, tui.ScreenRows),
 			tui.WithLogger(cfg.logger),
-		)
+		}
+		if cfg.telnetMode {
+			tuiOpts = append(tuiOpts,
+				tui.WithGlyphMode(tui.GlyphModeWide),
+				tui.WithColorLevel(tui.ColorLevel16),
+			)
+		}
+		model, err = tui.NewModel(client, tuiOpts...)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create tui model for web session: %w", err)
@@ -271,6 +288,7 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 		withIACLogger(cfg.logger),
 		withIACResize(t.Resize),
 		withIACReply(t.enqueueIACReply),
+		withIACNormalizeCRNUL(cfg.telnetMode),
 	)
 
 	outW := &boundedWriter{
@@ -286,15 +304,26 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 		},
 	}
 
-	t.prog = tea.NewProgram(
-		model,
+	progOpts := []tea.ProgramOption{
 		tea.WithInput(inR),
-		tea.WithOutput(newONLCRWriter(outW)),
 		tea.WithContext(sessCtx),
-		tea.WithColorProfile(colorprofile.TrueColor),
 		tea.WithWindowSize(tui.ScreenCols, tui.ScreenRows),
 		tea.WithoutSignalHandler(),
-	)
+	}
+	if cfg.telnetMode {
+		vtModel := newTelnetVT100Model(model, newTelnetEscapeWriter(outW), cfg.logger)
+		model = vtModel
+		t.closer = vtModel
+		progOpts = append(progOpts, tea.WithoutRenderer())
+		t.enqueueIACReply(telnetInitNegotiation)
+	} else {
+		progOpts = append(progOpts,
+			tea.WithOutput(newONLCRWriter(outW)),
+			tea.WithColorProfile(colorprofile.TrueColor),
+		)
+	}
+
+	t.prog = tea.NewProgram(model, progOpts...)
 
 	go t.run(sessCtx)
 	return t, nil

@@ -413,14 +413,14 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		kittydPing = -1 // explicitly disable go-kittyd default ping loop
 	}
 	kittydCfg := kittyd.Config{
-		SessionFactory: g.newSession,
-		Logger:         slogKittydLogger{logger: cfg.logger},
-		CheckOrigin:    buildOriginChecker(cfg.allowedOrigins),
-		Subprotocols:   cfg.subprotocols,
-		PingInterval:   kittydPing,
-		PongTimeout:    cfg.pongTimeout,
-		WriteTimeout:   cfg.writeTimeout,
-		UI:             cfg.ui,
+		SessionFactoryWithInfo: g.newSessionWithInfo,
+		Logger:                 slogKittydLogger{logger: cfg.logger},
+		CheckOrigin:            buildOriginChecker(cfg.allowedOrigins),
+		Subprotocols:           cfg.subprotocols,
+		PingInterval:           kittydPing,
+		PongTimeout:            cfg.pongTimeout,
+		WriteTimeout:           cfg.writeTimeout,
+		UI:                     cfg.ui,
 	}
 	indexHTML, err := kittydCfg.RenderIndexHTML()
 	if err != nil {
@@ -550,7 +550,7 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 	return shutErr
 }
 
-func (g *Gateway) newSession() (kittyd.Terminal, error) {
+func (g *Gateway) newSessionWithInfo(info kittyd.SessionInfo) (kittyd.Terminal, error) {
 	g.mu.Lock()
 	if g.stopping {
 		g.mu.Unlock()
@@ -572,6 +572,7 @@ func (g *Gateway) newSession() (kittyd.Terminal, error) {
 		WithBridgeVersion(g.cfg.version),
 		WithBridgeLogger(g.cfg.logger),
 		WithBackpressureTimeout(g.cfg.backpressureTimeout),
+		WithTelnetMode(strings.EqualFold(info.Subprotocol, "telnet")),
 	)
 	if err != nil {
 		g.activeCount.Add(-1)

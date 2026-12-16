@@ -673,3 +673,206 @@ func TestTeaTerminal_TelnetIAC(t *testing.T) {
 		<-term.Done()
 	})
 }
+
+type prefOverrideLobbyClient struct {
+	stubLobbyClient
+	prefs lobby.UserPreferences
+}
+
+func (c *prefOverrideLobbyClient) LookupAccount(_ context.Context, username string) (lobby.AccountInfo, error) {
+	return lobby.AccountInfo{Username: username, Balance: 10000}, nil
+}
+
+func (c *prefOverrideLobbyClient) Login(_ context.Context, username, _ string, _ bool) (*lobby.ClientSession, lobby.AuthOutcome, error) {
+	return nil, lobby.AuthOutcome{
+		Account:     lobby.AccountInfo{Username: username, Balance: 10000},
+		Preferences: c.prefs,
+	}, nil
+}
+
+func (c *prefOverrideLobbyClient) SessionPreferences(_ context.Context, _ string) (lobby.UserPreferences, error) {
+	return c.prefs, nil
+}
+
+type rawFFModel struct {
+	payload string
+	closed  chan lobby.DisconnectReason
+}
+
+func (*rawFFModel) Init() tea.Cmd                         { return nil }
+func (m *rawFFModel) Update(tea.Msg) (tea.Model, tea.Cmd) { return m, nil }
+func (m *rawFFModel) View() tea.View                      { return tea.NewView(m.payload) }
+func (m *rawFFModel) Close(_ context.Context, reason lobby.DisconnectReason) error {
+	if m.closed != nil {
+		m.closed <- reason
+	}
+	return nil
+}
+
+func TestTeaTerminal_TelnetMode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sends init negotiation, pure VT100 wide 16-color frame, and preserves lock across login", func(t *testing.T) {
+		t.Parallel()
+
+		lb := &prefOverrideLobbyClient{
+			nodeName: "telnet-jade",
+			prefs: lobby.UserPreferences{
+				Display: lobby.DisplayPrefs{
+					AmbiguousWidth: "narrow",
+					ColorLevel:     "truecolor",
+				},
+			},
+		}
+		term, err := NewTeaTerminal(
+			t.Context(),
+			lb,
+			WithBridgeVersion("v1.0.0-telnet"),
+			WithTelnetMode(true),
+		)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal(telnet): %v", err)
+		}
+		t.Cleanup(func() {
+			_ = term.Close()
+			<-term.Done()
+		})
+
+		var collected []byte
+		buf := make([]byte, 4096)
+		deadline := time.After(4 * time.Second)
+		for !bytes.Contains(collected, []byte("telnet-jade")) {
+			type readRes struct {
+				n   int
+				err error
+			}
+			ch := make(chan readRes, 1)
+			go func() {
+				rn, rerr := term.Read(buf)
+				ch <- readRes{n: rn, err: rerr}
+			}()
+			select {
+			case res := <-ch:
+				if res.err != nil {
+					t.Fatalf("term.Read: %v", res.err)
+				}
+				collected = append(collected, buf[:res.n]...)
+			case <-deadline:
+				t.Fatalf("timed out waiting for telnet TUI frame; saw %q", collected)
+			}
+		}
+
+		if !bytes.HasPrefix(collected, telnetInitNegotiation) {
+			t.Fatalf("telnet output must start with initial IAC negotiation %x, got prefix %x",
+				telnetInitNegotiation, collected[:min(len(collected), len(telnetInitNegotiation))])
+		}
+
+		screen := string(collected[len(telnetInitNegotiation):])
+		if !strings.Contains(screen, "\x1b[2J\x1b[H") {
+			t.Fatalf("telnet screen missing VT100 clear+home: %q", screen)
+		}
+		assertNoAdvancedCSI(t, screen)
+		if trueColorSGRRe.MatchString(screen) {
+			t.Fatalf("telnet screen must not contain 24-bit TrueColor SGR: %q", screen)
+		}
+
+		// Simulate NVT CR-NUL split across frames to submit username & password and verify
+		// login preferences (narrow + truecolor) do NOT override Telnet's wide + 16-color lock.
+		for _, chunk := range [][]byte{[]byte("alice\r"), []byte("\x00secret\r"), []byte("\x00")} {
+			if _, werr := term.Write(chunk); werr != nil {
+				t.Fatalf("term.Write(%x): %v", chunk, werr)
+			}
+		}
+
+		var postLogin []byte
+		postDeadline := time.After(4 * time.Second)
+		for !bytes.Contains(postLogin, []byte("alice")) && !bytes.Contains(postLogin, []byte("大廳")) {
+			type readRes struct {
+				n   int
+				err error
+			}
+			ch := make(chan readRes, 1)
+			go func() {
+				rn, rerr := term.Read(buf)
+				ch <- readRes{n: rn, err: rerr}
+			}()
+			select {
+			case res := <-ch:
+				if res.err != nil {
+					t.Fatalf("term.Read post-login: %v", res.err)
+				}
+				postLogin = append(postLogin, buf[:res.n]...)
+			case <-postDeadline:
+				t.Fatalf("timed out waiting for post-login telnet render; saw %q", postLogin)
+			}
+		}
+		postStr := string(postLogin)
+		assertNoAdvancedCSI(t, postStr)
+		if trueColorSGRRe.MatchString(postStr) {
+			t.Fatalf("post-login telnet screen leaked 24-bit TrueColor SGR: %q", postStr)
+		}
+	})
+
+	t.Run("escapes 0xFF in screen data without double-escaping IAC replies and forwards Close", func(t *testing.T) {
+		t.Parallel()
+
+		lb := &stubLobbyClient{nodeName: "escape-node"}
+		m := &rawFFModel{
+			payload: "data" + string([]byte{0xFF}) + "end",
+			closed:  make(chan lobby.DisconnectReason, 1),
+		}
+		term, err := NewTeaTerminal(
+			t.Context(),
+			lb,
+			WithTelnetMode(true),
+			withBridgeModelFactory(func() (tea.Model, error) { return m, nil }),
+		)
+		if err != nil {
+			t.Fatalf("NewTeaTerminal: %v", err)
+		}
+
+		// Trigger IAC WONT TIMING-MARK reply alongside screen data containing 0xFF.
+		if _, err := term.Write([]byte{0xFF, 0xFD, 0x06}); err != nil {
+			t.Fatalf("Write timing mark: %v", err)
+		}
+
+		wantEscaped := []byte{'d', 'a', 't', 'a', 0xFF, 0xFF, 'e', 'n', 'd'}
+		wantReply := []byte{0xFF, 0xFC, 0x06}
+		var seen []byte
+		buf := make([]byte, 4096)
+		deadline := time.After(3 * time.Second)
+		for !bytes.Contains(seen, wantEscaped) || !bytes.Contains(seen, wantReply) {
+			type readRes struct {
+				n   int
+				err error
+			}
+			ch := make(chan readRes, 1)
+			go func() {
+				rn, rerr := term.Read(buf)
+				ch <- readRes{n: rn, err: rerr}
+			}()
+			select {
+			case res := <-ch:
+				if res.err != nil {
+					t.Fatalf("term.Read: %v", res.err)
+				}
+				seen = append(seen, buf[:res.n]...)
+			case <-deadline:
+				t.Fatalf("timed out waiting for escaped 0xFF and IAC reply; saw %x", seen)
+			}
+		}
+
+		if err := term.Close(); err != nil {
+			t.Fatalf("term.Close: %v", err)
+		}
+		<-term.Done()
+		select {
+		case reason := <-m.closed:
+			if reason != lobby.DisconnectClientClosed {
+				t.Fatalf("Close reason = %v, want DisconnectClientClosed", reason)
+			}
+		default:
+			t.Fatal("expected telnetVT100Model to forward Close to inner model")
+		}
+	})
+}

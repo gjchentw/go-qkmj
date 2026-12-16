@@ -801,19 +801,30 @@ func TestGateway_SubprotocolsAndWaterballCompat(t *testing.T) {
 				t.Fatalf("%s SetReadDeadline: %v", path, err)
 			}
 			var gotStream []byte
-			for !bytes.Contains(gotStream, wantReply) {
+			for !bytes.Contains(gotStream, wantReply) || !bytes.Contains(gotStream, []byte("wb-node")) {
 				_, data, rerr := conn.ReadMessage()
 				if rerr != nil {
 					_ = conn.Close()
-					t.Fatalf("%s read before IAC WONT TIMING-MARK: %v (saw %d bytes)", path, rerr, len(gotStream))
+					t.Fatalf("%s read before IAC WONT TIMING-MARK & frame: %v (saw %d bytes)", path, rerr, len(gotStream))
 				}
 				gotStream = append(gotStream, data...)
+			}
+			if !bytes.HasPrefix(gotStream, telnetInitNegotiation) {
+				_ = conn.Close()
+				t.Fatalf("%s telnet stream must start with initial IAC negotiation %x, got %x",
+					path, telnetInitNegotiation, gotStream[:min(len(gotStream), len(telnetInitNegotiation))])
+			}
+			screen := string(gotStream[len(telnetInitNegotiation):])
+			assertNoAdvancedCSI(t, screen)
+			if trueColorSGRRe.MatchString(screen) {
+				_ = conn.Close()
+				t.Fatalf("%s telnet stream must not contain 24-bit TrueColor SGR: %q", path, screen)
 			}
 			_ = conn.Close()
 		}
 	})
 
-	t.Run("browser without subprotocol still upgrades cleanly", func(t *testing.T) {
+	t.Run("browser without subprotocol still upgrades cleanly and receives zero IAC bytes", func(t *testing.T) {
 		t.Parallel()
 
 		lb := &stubLobbyClient{nodeName: "browser-node"}
@@ -846,6 +857,21 @@ func TestGateway_SubprotocolsAndWaterballCompat(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "" {
 			t.Fatalf("Sec-WebSocket-Protocol = %q, want empty", got)
+		}
+
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatalf("SetReadDeadline: %v", err)
+		}
+		var browserStream []byte
+		for !bytes.Contains(browserStream, []byte("browser-node")) {
+			_, data, rerr := conn.ReadMessage()
+			if rerr != nil {
+				t.Fatalf("read browser stream: %v", rerr)
+			}
+			browserStream = append(browserStream, data...)
+		}
+		if bytes.IndexByte(browserStream, telnetIAC) != -1 {
+			t.Fatalf("non-telnet browser stream must not contain 0xFF IAC bytes: %x", browserStream)
 		}
 	})
 

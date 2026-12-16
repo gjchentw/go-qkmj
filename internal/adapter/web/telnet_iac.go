@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"log/slog"
 )
 
@@ -15,12 +16,26 @@ const (
 	telnetDO   byte = 0xFD
 	telnetDONT byte = 0xFE
 
+	telnetOptBinary     byte = 0x00
+	telnetOptEcho       byte = 0x01
+	telnetOptSGA        byte = 0x03
 	telnetOptTimingMark byte = 0x06
 	telnetOptNAWS       byte = 0x1F
 
 	maxSubnegBytes = 256
 	nawsPayloadLen = 4
 )
+
+// telnetInitNegotiation is the standard BBS server-initiated Telnet negotiation sequence
+// (RFC 854/856/857/858/1073): disable local echo, character-at-a-time SGA, request NAWS,
+// and enable bidirectional 8-bit binary transmission.
+var telnetInitNegotiation = []byte{
+	telnetIAC, telnetWILL, telnetOptEcho,
+	telnetIAC, telnetWILL, telnetOptSGA,
+	telnetIAC, telnetDO, telnetOptNAWS,
+	telnetIAC, telnetWILL, telnetOptBinary,
+	telnetIAC, telnetDO, telnetOptBinary,
+}
 
 type iacState int
 
@@ -56,16 +71,24 @@ func withIACReply(fn func([]byte)) iacFilterOption {
 	}
 }
 
+func withIACNormalizeCRNUL(enabled bool) iacFilterOption {
+	return func(f *telnetIACFilter) {
+		f.normalizeCRNUL = enabled
+	}
+}
+
 // telnetIACFilter is a bounded, streaming RFC 854/855/860/1073 IAC parser.
 // It is not safe for concurrent use; callers must serialize Process calls.
 type telnetIACFilter struct {
-	state      iacState
-	pendingCmd byte
-	subnegOpt  byte
-	subnegBuf  []byte
-	logger     *slog.Logger
-	onResize   func(rows, cols int) error
-	onReply    func([]byte)
+	state          iacState
+	pendingCmd     byte
+	subnegOpt      byte
+	subnegBuf      []byte
+	normalizeCRNUL bool
+	prevCR         bool
+	logger         *slog.Logger
+	onResize       func(rows, cols int) error
+	onReply        func([]byte)
 }
 
 func newTelnetIACFilter(opts ...iacFilterOption) *telnetIACFilter {
@@ -82,13 +105,20 @@ func newTelnetIACFilter(opts ...iacFilterOption) *telnetIACFilter {
 }
 
 // Process strips Telnet IAC control sequences from p and returns clean terminal input bytes.
-// When in ground state with no IAC byte present, p is returned directly without allocation.
+// When in ground state with no IAC byte (and no NUL byte needing CR-NUL normalization), p is
+// returned directly without allocation.
 func (f *telnetIACFilter) Process(p []byte) []byte {
 	if len(p) == 0 {
 		return nil
 	}
 	if f.state == iacStateGround && bytes.IndexByte(p, telnetIAC) == -1 {
-		return p
+		if !f.normalizeCRNUL {
+			return p
+		}
+		if (!f.prevCR || p[0] != 0x00) && bytes.IndexByte(p, 0x00) == -1 {
+			f.prevCR = p[len(p)-1] == '\r'
+			return p
+		}
 	}
 
 	out := make([]byte, 0, len(p))
@@ -98,6 +128,17 @@ func (f *telnetIACFilter) Process(p []byte) []byte {
 	return out
 }
 
+func (f *telnetIACFilter) appendDataByte(b byte, out []byte) []byte {
+	if f.normalizeCRNUL {
+		if f.prevCR && b == 0x00 {
+			f.prevCR = false
+			return out
+		}
+		f.prevCR = b == '\r'
+	}
+	return append(out, b)
+}
+
 func (f *telnetIACFilter) consumeByte(b byte, out []byte) []byte {
 	switch f.state {
 	case iacStateGround:
@@ -105,7 +146,7 @@ func (f *telnetIACFilter) consumeByte(b byte, out []byte) []byte {
 			f.state = iacStateIAC
 			return out
 		}
-		return append(out, b)
+		return f.appendDataByte(b, out)
 	case iacStateIAC:
 		return f.consumeIAC(b, out)
 	case iacStateNegotiate:
@@ -133,7 +174,7 @@ func (f *telnetIACFilter) consumeIAC(b byte, out []byte) []byte {
 	switch b {
 	case telnetIAC:
 		f.state = iacStateGround
-		return append(out, telnetIAC)
+		return f.appendDataByte(telnetIAC, out)
 	case telnetWILL, telnetWONT, telnetDO, telnetDONT:
 		f.pendingCmd = b
 		f.state = iacStateNegotiate
@@ -193,4 +234,34 @@ func (f *telnetIACFilter) resetSubneg() {
 	f.subnegOpt = 0
 	f.subnegBuf = f.subnegBuf[:0]
 	f.state = iacStateGround
+}
+
+// telnetEscapeWriter escapes literal 0xFF bytes as 0xFF 0xFF per RFC 854 so terminal data
+// streams are never misinterpreted as Telnet IAC commands.
+type telnetEscapeWriter struct {
+	w io.Writer
+}
+
+func newTelnetEscapeWriter(w io.Writer) *telnetEscapeWriter {
+	return &telnetEscapeWriter{w: w}
+}
+
+func (w *telnetEscapeWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if bytes.IndexByte(p, telnetIAC) == -1 {
+		return w.w.Write(p)
+	}
+	buf := make([]byte, 0, len(p)+bytes.Count(p, []byte{telnetIAC}))
+	for _, b := range p {
+		buf = append(buf, b)
+		if b == telnetIAC {
+			buf = append(buf, telnetIAC)
+		}
+	}
+	if _, err := w.w.Write(buf); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

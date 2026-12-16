@@ -159,3 +159,134 @@ func TestTelnetIACFilter_Process(t *testing.T) {
 		})
 	}
 }
+
+func TestTelnetIACFilter_NormalizeCRNUL(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		normalize bool
+		chunks    [][]byte
+		wantOut   []byte
+	}{
+		{
+			name:      "disabled preserves CR NUL unchanged",
+			normalize: false,
+			chunks:    [][]byte{[]byte("abc\r\x00def")},
+			wantOut:   []byte("abc\r\x00def"),
+		},
+		{
+			name:      "enabled strips NUL immediately after CR in single frame",
+			normalize: true,
+			chunks:    [][]byte{[]byte("abc\r\x00def\r\x00")},
+			wantOut:   []byte("abc\rdef\r"),
+		},
+		{
+			name:      "enabled strips NUL split across frames after CR",
+			normalize: true,
+			chunks:    [][]byte{[]byte("abc\r"), []byte("\x00def")},
+			wantOut:   []byte("abc\rdef"),
+		},
+		{
+			name:      "enabled preserves standalone NUL not preceded by CR",
+			normalize: true,
+			chunks:    [][]byte{[]byte("a\x00b\r\nc\x00")},
+			wantOut:   []byte("a\x00b\r\nc\x00"),
+		},
+		{
+			name:      "enabled handles CR followed by IAC then NUL",
+			normalize: true,
+			chunks:    [][]byte{{'a', '\r', 0xFF, 0xF1, 0x00, 'b'}},
+			wantOut:   []byte("a\rb"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newTelnetIACFilter(withIACNormalizeCRNUL(tc.normalize))
+			var got []byte
+			for _, chunk := range tc.chunks {
+				got = append(got, f.Process(chunk)...)
+			}
+			if !bytes.Equal(got, tc.wantOut) {
+				t.Fatalf("output = %x (%q), want %x (%q)", got, got, tc.wantOut, tc.wantOut)
+			}
+		})
+	}
+}
+
+func TestTelnetEscapeWriter(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		chunks [][]byte
+		want   []byte
+	}{
+		{
+			name:   "empty write is no-op",
+			chunks: [][]byte{nil, {}},
+			want:   nil,
+		},
+		{
+			name:   "no 0xFF passes through unchanged",
+			chunks: [][]byte{[]byte("hello 一萬\x1b[1;1H")},
+			want:   []byte("hello 一萬\x1b[1;1H"),
+		},
+		{
+			name:   "single and repeated 0xFF doubled",
+			chunks: [][]byte{{'a', 0xFF, 'b', 0xFF, 0xFF, 'c'}},
+			want:   []byte{'a', 0xFF, 0xFF, 'b', 0xFF, 0xFF, 0xFF, 0xFF, 'c'},
+		},
+		{
+			name:   "0xFF at chunk boundaries",
+			chunks: [][]byte{{0xFF}, {'x', 0xFF}},
+			want:   []byte{0xFF, 0xFF, 'x', 0xFF, 0xFF},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var dst bytes.Buffer
+			w := newTelnetEscapeWriter(&dst)
+			for _, chunk := range tc.chunks {
+				n, err := w.Write(chunk)
+				if err != nil {
+					t.Fatalf("Write(%x) unexpected err: %v", chunk, err)
+				}
+				if n != len(chunk) {
+					t.Fatalf("Write(%x) returned n=%d, want %d", chunk, n, len(chunk))
+				}
+			}
+			if !bytes.Equal(dst.Bytes(), tc.want) {
+				t.Fatalf("escaped = %x, want %x", dst.Bytes(), tc.want)
+			}
+		})
+	}
+
+	// Verify underlying writer error propagation.
+	wantErr := errors.New("escape sink closed")
+	fw := newTelnetEscapeWriter(failingWriter{err: wantErr})
+	if n, err := fw.Write([]byte{'a', 0xFF, 'b'}); !errors.Is(err, wantErr) || n != 0 {
+		t.Fatalf("Write on failing writer = (%d, %v), want (0, %v)", n, err, wantErr)
+	}
+}
+
+func TestTelnetInitNegotiation(t *testing.T) {
+	t.Parallel()
+
+	want := []byte{
+		0xFF, 0xFB, 0x01, // IAC WILL ECHO
+		0xFF, 0xFB, 0x03, // IAC WILL SGA
+		0xFF, 0xFD, 0x1F, // IAC DO NAWS
+		0xFF, 0xFB, 0x00, // IAC WILL BINARY
+		0xFF, 0xFD, 0x00, // IAC DO BINARY
+	}
+	if !bytes.Equal(telnetInitNegotiation, want) {
+		t.Fatalf("telnetInitNegotiation = %x, want %x", telnetInitNegotiation, want)
+	}
+}
