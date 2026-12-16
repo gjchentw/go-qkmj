@@ -39,8 +39,8 @@ func TestPersonaForUsername(t *testing.T) {
 		if p.Background == "" || p.Personality == "" || p.SpeechStyle == "" {
 			t.Fatalf("PersonaFor(%q) missing required persona fields: %+v", name, p)
 		}
-		if len(p.Examples) < 2 {
-			t.Fatalf("PersonaFor(%q) has %d example(s), want >= 2", name, len(p.Examples))
+		if len(p.Examples) < 1 {
+			t.Fatalf("PersonaFor(%q) has %d example(s), want >= 1", name, len(p.Examples))
 		}
 		for idx, ex := range p.Examples {
 			if strings.TrimSpace(ex) == "" {
@@ -83,7 +83,7 @@ func TestPersonaForUsername(t *testing.T) {
 	}
 	for _, fallbackName := range []string{"CustomBot", "   "} {
 		p := PersonaFor(fallbackName)
-		if p.Username == "" || p.Title == "" || p.Background == "" || p.Personality == "" || p.SpeechStyle == "" || len(p.Examples) < 2 || p.Talkativeness != 1.0 {
+		if p.Username == "" || p.Title == "" || p.Background == "" || p.Personality == "" || p.SpeechStyle == "" || len(p.Examples) < 1 || p.Talkativeness != 1.0 {
 			t.Fatalf("fallback persona for %q invalid: %+v", fallbackName, p)
 		}
 	}
@@ -275,8 +275,8 @@ func TestRelativeSeatLabelAndSkitMiniTranscript(t *testing.T) {
 func TestBanterMoodDiversityAndPublicTension(t *testing.T) {
 	t.Parallel()
 
-	// Every valid trigger kind (including BanterTriggerBotChat) must have multiple distinct mood angles.
-	for kind := BanterTriggerMatchStart; kind <= BanterTriggerBotChat; kind++ {
+	// Every valid trigger kind (including self_meld and draw_swing) must have multiple distinct mood angles.
+	for kind := BanterTriggerMatchStart; kind <= BanterTriggerDrawSwing; kind++ {
 		seen := make(map[string]bool)
 		for seed := uint64(1); seed <= 25; seed++ {
 			mood := PickBanterMood(kind, seed)
@@ -324,8 +324,8 @@ func TestBuildBanterPrompts_NaturalTaiwaneseVoiceAndNoMemeCliches(t *testing.T) 
 		"中二",
 	}
 
-	// System prompt for every built-in persona must include Background, Personality,
-	// SpeechStyle, and Examples, and must not force internet-meme clichés.
+	// System prompt for every built-in persona must include Title, Background, Personality,
+	// SpeechStyle, and compact Example, respect the <= 380 rune budget, and avoid meme clichés.
 	for i := range 10 {
 		name := fmt.Sprintf("QKMJ%d", i)
 		p := PersonaFor(name)
@@ -338,7 +338,11 @@ func TestBuildBanterPrompts_NaturalTaiwaneseVoiceAndNoMemeCliches(t *testing.T) 
 			TotalFan:          3,
 		})
 
-		for _, want := range []string{p.Title, p.Background, p.Personality, p.SpeechStyle, p.Examples[0], p.Examples[1], "勿照抄"} {
+		if runes := utf8.RuneCountInString(sysPrompt); runes > MaxBanterSystemPromptRunes {
+			t.Fatalf("system prompt for %s has %d runes, exceeds budget %d:\n%s",
+				name, runes, MaxBanterSystemPromptRunes, sysPrompt)
+		}
+		for _, want := range []string{p.Title, p.Background, p.Personality, p.SpeechStyle, p.Examples[0], "勿照抄"} {
 			if !strings.Contains(sysPrompt, want) {
 				t.Fatalf("system prompt for %s missing %q:\n%s", name, want, sysPrompt)
 			}
@@ -354,7 +358,7 @@ func TestBuildBanterPrompts_NaturalTaiwaneseVoiceAndNoMemeCliches(t *testing.T) 
 	}
 
 	// All trigger descriptions and mood pool entries must use natural Taiwanese table conversation.
-	for kind := BanterTriggerUnknown; kind <= BanterTriggerBotChat; kind++ {
+	for kind := BanterTriggerUnknown; kind <= BanterTriggerDrawSwing; kind++ {
 		desc := banterTriggerDescription(kind)
 		for _, cliche := range forbiddenCliches {
 			if strings.Contains(desc, cliche) {
@@ -390,9 +394,9 @@ func TestBuildBanterPrompts_TaiwanMahjongTerminologyOnly(t *testing.T) {
 		RoundWind:   rules.WindEast,
 	})
 	for _, mustContain := range []string{
-		"台灣麻將談話用語",
+		"台灣麻將",
 		"聽牌", "報聽", "放槍", "自摸", "臭莊", "牌牆", "海底", "幾台",
-		"嚴禁使用", "立直", "鳴牌", "放銃", "點炮", "牌山",
+		"嚴禁", "立直", "鳴牌", "放銃", "點炮", "牌山",
 	} {
 		if !strings.Contains(sysPrompt, mustContain) {
 			t.Fatalf("system prompt missing Taiwan Mahjong terminology guidance %q:\n%s", mustContain, sysPrompt)
@@ -418,7 +422,7 @@ func TestBuildBanterPrompts_TaiwanMahjongTerminologyOnly(t *testing.T) {
 	}
 
 	// Every trigger description, mood pool entry, and generated user prompt must be free of non-TW terms.
-	for kind := BanterTriggerUnknown; kind <= BanterTriggerBotChat; kind++ {
+	for kind := BanterTriggerUnknown; kind <= BanterTriggerDrawSwing; kind++ {
 		desc := banterTriggerDescription(kind)
 		for _, bad := range forbiddenNonTW {
 			if strings.Contains(desc, bad) {
@@ -586,7 +590,7 @@ func TestBuildBanterPrompts_TrustedContextMemoryDedupAndTagNeutralization(t *tes
 	sysPrompt, userPrompt := BuildBanterPrompts(req)
 
 	// System prompt must guide concrete reaction, sparing occupation tropes, and anti-repetition on <recent_ai_memory>.
-	for _, want := range []string{"<recent_ai_memory>", "勿每句", "避免重複", "你之前說過"} {
+	for _, want := range []string{"<recent_ai_memory>", "點綴", "勿重複"} {
 		if !strings.Contains(sysPrompt, want) {
 			t.Fatalf("system prompt missing %q:\n%s", want, sysPrompt)
 		}
@@ -594,11 +598,11 @@ func TestBuildBanterPrompts_TrustedContextMemoryDedupAndTagNeutralization(t *tes
 
 	// User prompt must render all trusted sections and <recent_ai_memory> while neutralizing breakout tags.
 	for _, want := range []string{
-		"牌面公開動態：第 6 輪｜對家已吃碰槓 2 組｜上家3 花｜下家聽牌中",
-		"本局近期公開事件：",
+		"動態：第 6 輪｜對家已吃碰槓 2 組｜上家3 花｜下家聽牌中",
+		"近事：",
 		"- 上家補花（累計 3 花）",
 		"- 對家碰了紅中（第 2 組吃碰槓）",
-		"本將累計戰況：本將已打 4 局｜對家連胡 2 把",
+		"戰況：本將已打 4 局｜對家連胡 2 把",
 		"<recent_ai_memory>",
 		"</recent_ai_memory>",
 		"你之前說過：火候還沒到先穩穩打",
@@ -627,7 +631,7 @@ func TestBuildBanterPrompts_TrustedContextMemoryDedupAndTagNeutralization(t *tes
 		Trigger:     BanterTriggerMatchStart,
 		RoundWind:   rules.WindEast,
 	})
-	for _, omit := range []string{"牌面公開動態：", "本局近期公開事件：", "本將累計戰況：", "<recent_ai_memory>"} {
+	for _, omit := range []string{"動態：", "近事：", "戰況：", "內心情緒：", "<recent_ai_memory>"} {
 		if strings.Contains(minimalUser, omit) {
 			t.Fatalf("zero-value context should omit %q:\n%s", omit, minimalUser)
 		}
@@ -637,10 +641,84 @@ func TestBuildBanterPrompts_TrustedContextMemoryDedupAndTagNeutralization(t *tes
 func TestBanterMoodPools_ExpandedVariety(t *testing.T) {
 	t.Parallel()
 
-	for kind := BanterTriggerMatchStart; kind <= BanterTriggerBotChat; kind++ {
+	for kind := BanterTriggerMatchStart; kind <= BanterTriggerDrawSwing; kind++ {
 		pool := moodPoolForTrigger(kind)
 		if len(pool) < 6 {
 			t.Fatalf("moodPoolForTrigger(%v) has %d entries, want >= 6", kind, len(pool))
 		}
+	}
+}
+
+func TestBuildBanterPrompts_MoodContextAndMoodAwareSelection(t *testing.T) {
+	t.Parallel()
+
+	upbeatMood := MoodSnapshot{
+		Level:  MoodUpbeat,
+		Score:  38,
+		Delta:  22,
+		Trend:  "大幅升溫",
+		Reason: "自己碰出關鍵一張，場上氣勢拉起來了",
+	}
+	sysPrompt, userPrompt := BuildBanterPrompts(BanterContext{
+		BotUsername:       "QKMJ3",
+		Persona:           PersonaFor("QKMJ3"),
+		Trigger:           BanterTriggerSelfMeld,
+		RoundWind:         rules.WindEast,
+		DrawableRemaining: 42,
+		Mood:              upbeatMood,
+		MoodHint:          PickBanterMoodWithState(BanterTriggerSelfMeld, upbeatMood, 7),
+		EventSummary:      "自己碰了紅中（第 1 組吃碰槓）",
+	})
+
+	for _, want := range []string{"內心情緒", "手牌", "數值"} {
+		if !strings.Contains(sysPrompt, want) {
+			t.Fatalf("system prompt missing mood anti-leak guidance %q:\n%s", want, sysPrompt)
+		}
+	}
+	for _, want := range []string{"內心情緒：順手升溫", "大幅升溫", "自己碰出關鍵一張"} {
+		if !strings.Contains(userPrompt, want) {
+			t.Fatalf("user prompt missing mood info %q:\n%s", want, userPrompt)
+		}
+	}
+	// Numeric mood score / delta MUST NOT be printed into the prompt so LLM never speaks system numbers.
+	for _, forbiddenNum := range []string{"38", "+38", "+22", "心情指數"} {
+		if strings.Contains(userPrompt, forbiddenNum) {
+			t.Fatalf("user prompt must not expose raw mood numeric %q:\n%s", forbiddenNum, userPrompt)
+		}
+	}
+
+	// Mood-aware selection adapts positive vs negative draw_swing and opponent riichi without non-TW terms.
+	downMood := MoodSnapshot{Level: MoodDown, Score: -42, Delta: -8, Trend: "連輪卡關", Reason: "連著幾輪進牌卡關，手感有點悶"}
+	posAngles := make(map[string]bool)
+	negAngles := make(map[string]bool)
+	for seed := range uint64(12) {
+		pa := PickBanterMoodWithState(BanterTriggerDrawSwing, upbeatMood, seed)
+		na := PickBanterMoodWithState(BanterTriggerDrawSwing, downMood, seed)
+		if pa == "" || na == "" {
+			t.Fatalf("PickBanterMoodWithState returned empty: pos=%q neg=%q", pa, na)
+		}
+		if nonTaiwanMahjongExpr.MatchString(pa) || nonTaiwanMahjongExpr.MatchString(na) {
+			t.Fatalf("mood-aware angle matched nonTaiwanMahjongExpr: pos=%q neg=%q", pa, na)
+		}
+		posAngles[pa] = true
+		negAngles[na] = true
+	}
+	if len(posAngles) < 6 || len(negAngles) < 6 {
+		t.Fatalf("expected >= 6 distinct angles for positive (%d) and negative (%d) draw_swing", len(posAngles), len(negAngles))
+	}
+	for pa := range posAngles {
+		if negAngles[pa] {
+			t.Fatalf("positive and negative draw_swing pools should not overlap on %q", pa)
+		}
+	}
+
+	// Opponent riichi under hyped vs down mood should select distinct mood-aligned pools.
+	oppUp := PickBanterMoodWithState(BanterTriggerOpponentRiichi, upbeatMood, 1)
+	oppDown := PickBanterMoodWithState(BanterTriggerOpponentRiichi, downMood, 1)
+	if oppUp == "" || oppDown == "" || oppUp == oppDown {
+		t.Fatalf("expected mood-aligned distinct opponent_riichi angles, got upbeat=%q down=%q", oppUp, oppDown)
+	}
+	if nonTaiwanMahjongExpr.MatchString(oppUp) || nonTaiwanMahjongExpr.MatchString(oppDown) {
+		t.Fatalf("opponent_riichi mood-aware angles matched nonTaiwanMahjongExpr: %q / %q", oppUp, oppDown)
 	}
 }

@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	maxHandPublicEvents = 5
-	maxRecentAILines    = 6
+	maxHandPublicEvents = 3
+	maxRecentAILines    = 4
 )
 
 type seatMeta struct {
@@ -59,6 +59,7 @@ type StateTracker struct {
 	handEvents       []handPublicEvent
 	match            matchStats
 	recentAILines    []BanterLine
+	mood             moodTracker
 }
 
 // NewStateTracker creates a perspective-only tracker for the given bot seat and username.
@@ -82,6 +83,7 @@ func (s *StateTracker) resetMatch() {
 		lastWinner: rules.SeatUnknown,
 	}
 	s.recentAILines = nil
+	s.mood.resetMatch()
 	s.resetHand()
 }
 
@@ -144,6 +146,12 @@ func (s *StateTracker) SkitLines() []BanterLine { return slices.Clone(s.skitLine
 
 // RecentBanter returns a cloned slice of recent sanitized AI-only table lines across the current match.
 func (s *StateTracker) RecentBanter() []BanterLine { return slices.Clone(s.recentAILines) }
+
+// MoodSnapshot returns a read-only, leak-free snapshot of the bot's current emotional trajectory.
+func (s *StateTracker) MoodSnapshot() MoodSnapshot { return s.mood.snapshot() }
+
+// lastDrawSwing reports whether the bot's latest own TileDrawnEvent crossed a notable positive or negative swing milestone.
+func (s *StateTracker) lastDrawSwing() drawSwingKind { return s.mood.lastDrawSwing }
 
 // RecentPublicEvents returns a cloned slice of recent server-formatted public milestones in the current hand.
 func (s *StateTracker) RecentPublicEvents() []string {
@@ -526,6 +534,7 @@ func (s *StateTracker) applyStatusRulesEvent(ev rules.Event) {
 		} else {
 			s.view.OpponentRiichi[e.Seat] = true
 		}
+		s.mood.onRiichi(e.Seat == s.seat, e.IsTianTing)
 		s.appendPublicEvent(handPublicEvent{
 			flowerSeat: rules.SeatUnknown,
 			text:       formatRiichiSummary(s.RelativeRole(e.Seat), e.Seat == s.seat, e.IsTianTing),
@@ -537,6 +546,7 @@ func (s *StateTracker) applyStatusRulesEvent(ev rules.Event) {
 	case rules.HandEndedEvent:
 		s.clearPendingPrompts()
 		s.recordHandEnded(e)
+		s.mood.onHandEnded(e, s.seat)
 	case rules.WaitReadyEvent:
 		s.clearPendingPrompts()
 		s.awaitReady = true
@@ -616,6 +626,7 @@ func (s *StateTracker) clearPendingPrompts() {
 
 func (s *StateTracker) applyHandStarted(e rules.HandStartedEvent) {
 	s.handSeq++
+	s.mood.startHand()
 	s.resetHand()
 	s.view.RoundWind = e.RoundWind
 	s.view.Dealer = e.Dealer
@@ -632,6 +643,7 @@ func (s *StateTracker) applyHandDealt(e rules.HandDealtEvent) {
 	for _, t := range s.view.Concealed {
 		s.incVisible(t)
 	}
+	s.mood.onHandDealt(s.view.Concealed, len(s.view.OwnMelds))
 }
 
 func (s *StateTracker) applyTurnChanged(e rules.TurnChangedEvent) {
@@ -661,6 +673,7 @@ func (s *StateTracker) applyTileDrawn(e rules.TileDrawnEvent) {
 	slices.Sort(s.view.Concealed)
 	s.view.LastDrawn = e.Tile
 	s.incVisible(e.Tile)
+	s.mood.onSelfDraw(s.view.Concealed, len(s.view.OwnMelds), s.view.DrawableRemaining)
 	if !s.view.SelfRiichi {
 		s.awaitDisc = true
 	}
@@ -671,6 +684,7 @@ func (s *StateTracker) applyFlowerExposed(e rules.FlowerExposedEvent) {
 	s.view.PublicFlowers[e.Seat] = append(s.view.PublicFlowers[e.Seat], e.Flower)
 	if e.Seat == s.seat {
 		s.view.OwnFlowers = append(s.view.OwnFlowers, e.Flower)
+		s.mood.onSelfFlower()
 	}
 	if n := len(s.view.PublicFlowers[e.Seat]); n >= 2 {
 		s.appendPublicEvent(handPublicEvent{
@@ -686,6 +700,7 @@ func (s *StateTracker) applyDiscarded(e rules.DiscardedEvent) {
 		s.removeFromConcealed(e.Tile, 1)
 		s.view.LastDrawn = rules.TileInvalid
 		s.awaitDisc = false
+		s.mood.onSelfDiscard(s.view.Concealed, len(s.view.OwnMelds))
 		return
 	}
 	s.incVisible(e.Tile)
@@ -700,8 +715,10 @@ func (s *StateTracker) applyMeldDeclared(e rules.MeldDeclaredEvent) {
 
 	if e.Seat == s.seat {
 		s.applySelfMeld(e.Meld, claimedTile)
+		s.mood.onSelfMeld(e.Meld, s.view.Concealed, len(s.view.OwnMelds), s.view.RoundWind, s.view.SeatWind)
 	} else {
 		s.applyOpponentMeld(e.Seat, e.Meld, claimedTile)
+		s.mood.onOpponentMeld(len(s.view.PublicMelds[e.Seat]))
 	}
 	s.appendPublicEvent(handPublicEvent{
 		flowerSeat: rules.SeatUnknown,

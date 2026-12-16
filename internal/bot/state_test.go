@@ -382,8 +382,11 @@ func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *test
 		Seat: rules.Seat2,
 		Meld: rules.PublicMeld{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.WhiteDragon, rules.WhiteDragon, rules.WhiteDragon, rules.WhiteDragon}},
 	}})
+	if ckEvents := strings.Join(st.RecentPublicEvents(), "\n"); !strings.Contains(ckEvents, "暗槓") || strings.Contains(ckEvents, "白板") {
+		t.Fatalf("RecentPublicEvents concealed kong masking failed:\n%s", ckEvents)
+	}
 
-	// Opponent Seat3 AddedKong & Seat4 TianTing Riichi + extra melds to verify 5-event cap.
+	// Opponent Seat3 AddedKong & Seat4 TianTing Riichi + extra melds to verify 3-event cap.
 	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
 		Seat: rules.Seat3,
 		Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.Suo5, rules.Suo5, rules.Suo5}},
@@ -400,8 +403,8 @@ func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *test
 	}
 
 	events := st.RecentPublicEvents()
-	if len(events) != 5 {
-		t.Fatalf("len(RecentPublicEvents()) = %d, want 5; events=%v", len(events), events)
+	if len(events) != 3 {
+		t.Fatalf("len(RecentPublicEvents()) = %d, want 3; events=%v", len(events), events)
 	}
 	joined := strings.Join(events, "\n")
 	if strings.Contains(joined, "白板") || strings.Contains(joined, "alice_secret") {
@@ -410,7 +413,7 @@ func TestStateTracker_PublicTimelineTableSnapshotAndConcealedKongMasking(t *test
 	if nonTaiwanMahjongExpr.MatchString(joined) {
 		t.Fatalf("RecentPublicEvents contained non-Taiwanese Mahjong term:\n%s", joined)
 	}
-	for _, want := range []string{"莊家（上家）", "二萬三萬四萬", "暗槓", "加槓五索", "對家", "宣告天聽"} {
+	for _, want := range []string{"碰了五索", "加槓五索", "對家", "宣告天聽"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("RecentPublicEvents missing %q:\n%s", want, joined)
 		}
@@ -494,7 +497,7 @@ func TestStateTracker_MatchStandingAndRecentAIMemoryLifecycle(t *testing.T) {
 		}
 	}
 
-	// RecentBanter persists across hands & human chat, caps at 6, and excludes human messages.
+	// RecentBanter persists across hands & human chat, caps at 4, and excludes human messages.
 	for i := range 6 {
 		st.Apply(table.ChatEvent{
 			Seat:     rules.Seat4,
@@ -504,16 +507,16 @@ func TestStateTracker_MatchStandingAndRecentAIMemoryLifecycle(t *testing.T) {
 		})
 	}
 	mem := st.RecentBanter()
-	if len(mem) != 6 {
-		t.Fatalf("len(RecentBanter()) = %d, want 6; mem=%+v", len(mem), mem)
+	if len(mem) != 4 {
+		t.Fatalf("len(RecentBanter()) = %d, want 4; mem=%+v", len(mem), mem)
 	}
 	for _, line := range mem {
 		if strings.Contains(line.Text, "哈哈抓到了") {
 			t.Fatalf("human chat must never enter RecentBanter: %+v", mem)
 		}
 	}
-	if mem[0].Text != "第3句" || mem[5].Text != "第8句" {
-		t.Fatalf("RecentBanter ring window = [%q..%q], want [第3句..%q]", mem[0].Text, mem[5].Text, "第8句")
+	if mem[0].Text != "第5句" || mem[3].Text != "第8句" {
+		t.Fatalf("RecentBanter ring window = [%q..%q], want [第5句..第8句]", mem[0].Text, mem[3].Text)
 	}
 
 	// Draw interrupts win streak, and MatchStartedEvent resets both match standing and AI memory.

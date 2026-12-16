@@ -63,11 +63,13 @@ const (
 	BanterTriggerHandDraw
 	BanterTriggerHumanChat
 	BanterTriggerBotChat
+	BanterTriggerSelfMeld
+	BanterTriggerDrawSwing
 )
 
 // Valid reports whether k is a defined BanterTriggerKind.
 func (k BanterTriggerKind) Valid() bool {
-	return k >= BanterTriggerMatchStart && k <= BanterTriggerBotChat
+	return k >= BanterTriggerMatchStart && k <= BanterTriggerDrawSwing
 }
 
 // String returns the canonical lowercase identifier for k.
@@ -93,6 +95,10 @@ func (k BanterTriggerKind) String() string {
 		return "human_chat"
 	case BanterTriggerBotChat:
 		return "bot_chat"
+	case BanterTriggerSelfMeld:
+		return "self_meld"
+	case BanterTriggerDrawSwing:
+		return "draw_swing"
 	case BanterTriggerUnknown:
 		return "unknown"
 	default:
@@ -169,6 +175,7 @@ type BanterContext struct {
 	DealerStreak       int
 	DrawableRemaining  int
 	TotalFan           int
+	Mood               MoodSnapshot
 	MoodHint           string
 	EventSummary       string
 	TableSnapshot      string

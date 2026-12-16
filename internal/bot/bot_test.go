@@ -703,9 +703,10 @@ func TestBot_RulesBanterMilestonesAndDelayCancel(t *testing.T) {
 			wantTrigger: BanterTriggerOpponentRiichi,
 		},
 		{
-			name:   "self meld ignored",
-			ev:     table.RulesEvent{Event: rules.MeldDeclaredEvent{Seat: rules.Seat2}},
-			wantOK: false,
+			name:        "self meld",
+			ev:          table.RulesEvent{Event: rules.MeldDeclaredEvent{Seat: rules.Seat2, Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon}}}},
+			wantOK:      true,
+			wantTrigger: BanterTriggerSelfMeld,
 		},
 		{
 			name:        "opponent meld stolen",
@@ -762,6 +763,9 @@ func TestBot_RulesBanterMilestonesAndDelayCancel(t *testing.T) {
 			}
 			if ok && job.ctx.Trigger != tc.wantTrigger {
 				t.Fatalf("Trigger = %v, want %v", job.ctx.Trigger, tc.wantTrigger)
+			}
+			if ok && !job.ctx.Mood.Valid() {
+				t.Fatalf("expected valid Mood snapshot on banter job (%s), got %+v", tc.name, job.ctx.Mood)
 			}
 		})
 	}
@@ -1174,6 +1178,24 @@ func TestBot_BuildRulesBanterJob_TaiwanMahjongEventSummaries(t *testing.T) {
 			wantSub:     "對家宣告聽牌了",
 		},
 		{
+			name:        "self chow uses 自己吃進",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat2, Meld: rules.PublicMeld{Kind: rules.MeldChow, Tiles: []rules.Tile{rules.Wan2, rules.Wan3, rules.Wan4}}},
+			wantTrigger: BanterTriggerSelfMeld,
+			wantSub:     "自己吃進二萬三萬四萬",
+		},
+		{
+			name:        "self pong uses 自己碰了",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat2, Meld: rules.PublicMeld{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon}}},
+			wantTrigger: BanterTriggerSelfMeld,
+			wantSub:     "自己碰了紅中",
+		},
+		{
+			name:        "self concealed kong masks tile face",
+			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat2, Meld: rules.PublicMeld{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.GreenDragon, rules.GreenDragon, rules.GreenDragon, rules.GreenDragon}}},
+			wantTrigger: BanterTriggerSelfMeld,
+			wantSub:     "自己宣告暗槓",
+		},
+		{
 			name:        "opponent chow uses 吃牌",
 			ev:          rules.MeldDeclaredEvent{Seat: rules.Seat3, Meld: rules.PublicMeld{Kind: rules.MeldChow}},
 			wantTrigger: BanterTriggerMeldStolen,
@@ -1242,9 +1264,100 @@ func TestBot_BuildRulesBanterJob_TaiwanMahjongEventSummaries(t *testing.T) {
 			if !strings.Contains(job.ctx.EventSummary, tt.wantSub) {
 				t.Fatalf("EventSummary = %q, want substring %q", job.ctx.EventSummary, tt.wantSub)
 			}
+			if strings.Contains(job.ctx.EventSummary, "青發") {
+				t.Fatalf("EventSummary leaked concealed kong tile face: %q", job.ctx.EventSummary)
+			}
 			if nonTaiwanMahjongExpr.MatchString(job.ctx.EventSummary) {
 				t.Fatalf("EventSummary %q matched nonTaiwanMahjongExpr", job.ctx.EventSummary)
 			}
 		})
+	}
+}
+
+func TestBot_SelfMeldAndDrawSwingTriggersAndAntiLeak(t *testing.T) {
+	t.Parallel()
+
+	b, err := NewBot(
+		table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true},
+		NewHeuristicPolicy(),
+		WithBotLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewBot(): %v", err)
+	}
+
+	tr := NewStateTracker(rules.Seat2, "QKMJ0")
+	tr.Apply(table.RulesEvent{Event: rules.MatchStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	tr.Apply(table.RulesEvent{Event: rules.HandStartedEvent{
+		RoundWind: rules.WindEast,
+		Dealer:    rules.Seat1,
+		SeatWinds: map[rules.Seat]rules.Wind{rules.Seat2: rules.WindSouth},
+	}})
+
+	startHand := []rules.Tile{
+		rules.Wan1, rules.Wan2, rules.Wan3,
+		rules.Suo2, rules.Suo3, rules.Suo4,
+		rules.Tong7, rules.Tong8, rules.Tong9,
+		rules.Wan5, rules.Wan5,
+		rules.Wan7, rules.Wan8, rules.Suo7, rules.EastWind, rules.NorthWind,
+	}
+	tr.Apply(table.RulesEvent{Event: rules.HandDealtPublicEvent{DrawableRemaining: 64}})
+	tr.Apply(table.RulesEvent{Event: rules.HandDealtEvent{Seat: rules.Seat2, Tiles: startHand}})
+
+	// Ordinary non-improving draw must NOT trigger draw_swing.
+	ordinaryDraw := table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.WestWind}}
+	tr.Apply(ordinaryDraw)
+	if _, ok := b.buildBanterJob(tr, ordinaryDraw); ok {
+		t.Fatal("ordinary non-improving draw must not trigger banter job")
+	}
+	tr.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat2, Tile: rules.WestWind}})
+
+	// Consecutive improving draws: draw 1 (Wan9) improves once, draw 2 (Suo7) reaches breakthrough => triggers draw_swing.
+	draw1 := table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.Wan9}}
+	tr.Apply(draw1)
+	tr.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat2, Tile: rules.NorthWind}})
+
+	draw2 := table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.Suo7}}
+	tr.Apply(draw2)
+	posJob, ok := b.buildBanterJob(tr, draw2)
+	if !ok || posJob.ctx.Trigger != BanterTriggerDrawSwing {
+		t.Fatalf("expected positive draw_swing job, got ok=%v trigger=%v", ok, posJob.ctx.Trigger)
+	}
+	if !posJob.ctx.Mood.Valid() || posJob.ctx.Mood.Delta <= 0 {
+		t.Fatalf("expected positive Mood on positive draw_swing, got %+v", posJob.ctx.Mood)
+	}
+	for _, leak := range []string{"七索", "聽牌", "向聽", "萬", "筒", "索"} {
+		if strings.Contains(posJob.ctx.EventSummary, leak) || strings.Contains(posJob.ctx.Mood.Reason, leak) {
+			t.Fatalf("positive draw_swing leaked %q: summary=%q mood=%+v", leak, posJob.ctx.EventSummary, posJob.ctx.Mood)
+		}
+	}
+
+	// Scattered hand with 4 consecutive dry draws triggers negative draw_swing only on the 4th draw.
+	tr.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+	scattered := []rules.Tile{
+		rules.Wan1, rules.Wan4, rules.Wan7, rules.Wan9,
+		rules.Suo1, rules.Suo4, rules.Suo7, rules.Suo9,
+		rules.Tong1, rules.Tong4, rules.Tong7, rules.Tong9,
+		rules.EastWind, rules.SouthWind, rules.WestWind, rules.NorthWind,
+	}
+	tr.Apply(table.RulesEvent{Event: rules.HandDealtPublicEvent{DrawableRemaining: 44}})
+	tr.Apply(table.RulesEvent{Event: rules.HandDealtEvent{Seat: rules.Seat2, Tiles: scattered}})
+
+	for i := 1; i <= 4; i++ {
+		ev := table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.WhiteDragon}}
+		tr.Apply(ev)
+		job, ok := b.buildBanterJob(tr, ev)
+		if i < 4 && ok {
+			t.Fatalf("dry draw %d should not trigger draw_swing yet", i)
+		}
+		if i == 4 {
+			if !ok || job.ctx.Trigger != BanterTriggerDrawSwing {
+				t.Fatalf("dry draw 4 expected negative draw_swing, got ok=%v trigger=%v", ok, job.ctx.Trigger)
+			}
+			if job.ctx.Mood.Delta >= 0 || strings.Contains(job.ctx.EventSummary, "白板") {
+				t.Fatalf("negative draw_swing invalid or leaked tile: summary=%q mood=%+v", job.ctx.EventSummary, job.ctx.Mood)
+			}
+		}
+		tr.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat2, Tile: rules.WhiteDragon}})
 	}
 }

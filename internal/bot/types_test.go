@@ -87,6 +87,9 @@ func TestBanterTriggerKind(t *testing.T) {
 		{name: "hand lost", kind: BanterTriggerHandLost, wantValid: true, wantStr: "hand_lost"},
 		{name: "hand draw", kind: BanterTriggerHandDraw, wantValid: true, wantStr: "hand_draw"},
 		{name: "human chat", kind: BanterTriggerHumanChat, wantValid: true, wantStr: "human_chat"},
+		{name: "bot chat", kind: BanterTriggerBotChat, wantValid: true, wantStr: "bot_chat"},
+		{name: "self meld", kind: BanterTriggerSelfMeld, wantValid: true, wantStr: "self_meld"},
+		{name: "draw swing", kind: BanterTriggerDrawSwing, wantValid: true, wantStr: "draw_swing"},
 		{name: "out of range", kind: BanterTriggerKind(99), wantValid: false, wantStr: "unknown"},
 	}
 

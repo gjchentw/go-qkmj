@@ -509,6 +509,7 @@ func (b *Bot) buildBanterJob(tracker *StateTracker, ev table.Event) (banterJob, 
 		RoundWind:          view.RoundWind,
 		DealerStreak:       view.DealerStreak,
 		DrawableRemaining:  view.DrawableRemaining,
+		Mood:               tracker.MoodSnapshot(),
 		TableSnapshot:      tracker.TablePublicSnapshot(),
 		RecentPublicEvents: tracker.RecentPublicEvents(),
 		MatchStanding:      tracker.MatchStandingSummary(),
@@ -571,6 +572,24 @@ func (b *Bot) buildRulesBanterJob(tracker *StateTracker, base BanterContext, ev 
 		base.DealerStreak = e.DealerStreak
 		base.EventSummary = "新牌局正式開打"
 		return banterJob{handSeq: handSeq, ctx: base}, true
+	case rules.TileDrawnEvent:
+		if e.Seat != selfSeat {
+			return banterJob{}, false
+		}
+		switch tracker.lastDrawSwing() {
+		case drawSwingPositive:
+			base.Trigger = BanterTriggerDrawSwing
+			base.EventSummary = "剛這幾輪進牌很順，自己手感明顯升溫"
+			return banterJob{handSeq: handSeq, ctx: base}, true
+		case drawSwingNegative:
+			base.Trigger = BanterTriggerDrawSwing
+			base.EventSummary = "連著幾輪進牌卡關，手感有些沉悶"
+			return banterJob{handSeq: handSeq, ctx: base}, true
+		case drawSwingNone:
+			return banterJob{}, false
+		default:
+			return banterJob{}, false
+		}
 	case rules.RiichiDeclaredEvent:
 		if e.Seat == selfSeat {
 			base.Trigger = BanterTriggerSelfRiichi
@@ -581,7 +600,9 @@ func (b *Bot) buildRulesBanterJob(tracker *StateTracker, base BanterContext, ev 
 		return banterJob{handSeq: handSeq, ctx: base}, true
 	case rules.MeldDeclaredEvent:
 		if e.Seat == selfSeat {
-			return banterJob{}, false
+			base.Trigger = BanterTriggerSelfMeld
+			base.EventSummary = formatPublicMeldSummary("自己", e.Meld, len(tracker.view.PublicMelds[selfSeat]))
+			return banterJob{handSeq: handSeq, ctx: base}, true
 		}
 		base.Trigger = BanterTriggerMeldStolen
 		base.EventSummary = formatPublicMeldSummary(tracker.RelativeRole(e.Seat), e.Meld, len(tracker.view.PublicMelds[e.Seat]))
@@ -768,7 +789,7 @@ func (b *Bot) processBanterJob(
 		return
 	}
 	if job.ctx.MoodHint == "" {
-		job.ctx.MoodHint = PickBanterMood(job.ctx.Trigger, rng.Uint64())
+		job.ctx.MoodHint = PickBanterMoodWithState(job.ctx.Trigger, job.ctx.Mood, rng.Uint64())
 	}
 
 	line, err := b.banter.GenerateBanter(ctx, job.ctx)
