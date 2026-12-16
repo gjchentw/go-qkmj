@@ -453,3 +453,130 @@ func TestBuildClaimRequest_PassOptionHintNeutral(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatBoardContext_FullRiverOpponentMeldsAndTrailingNewline(t *testing.T) {
+	t.Parallel()
+
+	twelveDiscards := []rules.DiscardRecord{
+		{Seat: rules.Seat1, Tile: rules.Wan1},
+		{Seat: rules.Seat2, Tile: rules.Wan2},
+		{Seat: rules.Seat3, Tile: rules.Wan3},
+		{Seat: rules.Seat4, Tile: rules.Wan4},
+		{Seat: rules.Seat1, Tile: rules.Suo1},
+		{Seat: rules.Seat2, Tile: rules.Suo2},
+		{Seat: rules.Seat3, Tile: rules.Suo3},
+		{Seat: rules.Seat4, Tile: rules.Suo4},
+		{Seat: rules.Seat1, Tile: rules.Tong1},
+		{Seat: rules.Seat2, Tile: rules.Tong2},
+		{Seat: rules.Seat3, Tile: rules.Tong3},
+		{Seat: rules.Seat4, Tile: rules.Tong4},
+	}
+
+	cases := []struct {
+		name        string
+		view        BoardView
+		task        string
+		wantContain []string
+		wantAbsent  []string
+	}{
+		{
+			name: "full 12-tile river, opponent public melds, masked concealed kong, and riichi warning",
+			view: BoardView{
+				Seat:              rules.Seat1,
+				RoundWind:         rules.WindEast,
+				SeatWind:          rules.WindEast,
+				DrawableRemaining: 42,
+				DealerStreak:      1,
+				Concealed:         []rules.Tile{rules.Wan5, rules.Wan6},
+				OpponentRiichi:    map[rules.Seat]bool{rules.Seat4: true},
+				PublicMelds: map[rules.Seat][]rules.PublicMeld{
+					rules.Seat1: {{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.EastWind, rules.EastWind, rules.EastWind}}},
+					rules.Seat2: {
+						{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.Wan1, rules.Wan1, rules.Wan1}},
+						{Kind: rules.MeldChow, Tiles: []rules.Tile{rules.Suo5, rules.Suo6, rules.Suo7}},
+					},
+					rules.Seat3: {
+						// Even if Tiles were accidentally populated on a concealed kong, faces MUST be masked.
+						{Kind: rules.MeldConcealedKong, Tiles: []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon}},
+					},
+					rules.Seat4: {
+						{Kind: rules.MeldExposedKong, Tiles: []rules.Tile{rules.NorthWind, rules.NorthWind, rules.NorthWind, rules.NorthWind}},
+						{Kind: rules.MeldAddedKong, Tiles: []rules.Tile{rules.WhiteDragon, rules.WhiteDragon, rules.WhiteDragon, rules.WhiteDragon}},
+					},
+				},
+				River: twelveDiscards,
+			},
+			task: "請選擇打出一張手牌",
+			wantContain: []string{
+				"已捨牌：一萬 二萬 三萬 四萬 一索 二索 三索 四索 一筒 二筒 三筒 四筒\n",
+				"他家副露：下家：碰一萬一萬一萬、吃五索六索七索；對家：暗槓；上家：明槓北風北風北風北風、加槓白板白板白板白板\n",
+				"警告：有他家已宣告立直\n",
+				"任務：請選擇打出一張手牌\n",
+			},
+			wantAbsent: []string{
+				"紅中",
+				"近期捨牌：",
+			},
+		},
+		{
+			name: "no river and no opponent melds omits empty sections and still ends with newline",
+			view: BoardView{
+				Seat:              rules.Seat2,
+				RoundWind:         rules.WindSouth,
+				SeatWind:          rules.WindWest,
+				DrawableRemaining: 64,
+				Concealed:         []rules.Tile{rules.Tong9},
+			},
+			task: "請選擇打出一張手牌",
+			wantContain: []string{
+				"台灣16張麻將｜南風圈｜自風西｜剩餘64張｜連莊0\n",
+				"任務：請選擇打出一張手牌\n",
+			},
+			wantAbsent: []string{
+				"他家副露：",
+				"已捨牌：",
+				"警告：",
+			},
+		},
+		{
+			name: "only own or unknown opponent melds omits opponent meld line",
+			view: BoardView{
+				Seat:      rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindEast,
+				Concealed: []rules.Tile{rules.Wan1},
+				PublicMelds: map[rules.Seat][]rules.PublicMeld{
+					rules.Seat1: {{Kind: rules.MeldPong, Tiles: []rules.Tile{rules.Wan2, rules.Wan2, rules.Wan2}}},
+					rules.Seat2: {{Kind: rules.MeldUnknown}},
+				},
+			},
+			task: "請選擇打出一張手牌",
+			wantContain: []string{
+				"任務：請選擇打出一張手牌\n",
+			},
+			wantAbsent: []string{
+				"他家副露：",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := formatBoardContext(tc.view, tc.task)
+			if !strings.HasSuffix(got, "\n") {
+				t.Fatalf("formatBoardContext must end with newline, got %q", got)
+			}
+			for _, want := range tc.wantContain {
+				if !strings.Contains(got, want) {
+					t.Fatalf("formatBoardContext missing %q\nfull:\n%s", want, got)
+				}
+			}
+			for _, bad := range tc.wantAbsent {
+				if strings.Contains(got, bad) {
+					t.Fatalf("formatBoardContext must not contain %q\nfull:\n%s", bad, got)
+				}
+			}
+		})
+	}
+}

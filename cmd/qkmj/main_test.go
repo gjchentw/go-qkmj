@@ -41,16 +41,16 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 	if cfg.storeDriver != "rqlite" || cfg.nodeName != "env-node" || cfg.rqliteConsistency != "strong" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
-	if cfg.geminiAPIKey != "env-gemini-key" || cfg.geminiDecisionModel != bot.DefaultDecisionModel || cfg.geminiChatModel != bot.DefaultChatModel {
+	if cfg.geminiAPIKey != "env-gemini-key" || cfg.geminiDecisionModel != "gemini-decision-1" || cfg.geminiChatModel != bot.DefaultChatModel {
 		t.Fatalf("unexpected AI config: %+v", cfg)
 	}
 
 	// Flag overrides env.
-	cfg2, err := parseConfig([]string{"--node-name=flag-node", "--store-driver=sqlite", "--store-dsn=:memory:"}, envFn)
+	cfg2, err := parseConfig([]string{"--node-name=flag-node", "--store-driver=sqlite", "--store-dsn=:memory:", "--gemini-decision-model=gemini-decision-2"}, envFn)
 	if err != nil {
 		t.Fatalf("parseConfig(flags): %v", err)
 	}
-	if cfg2.nodeName != "flag-node" || cfg2.storeDriver != "sqlite" || cfg2.storeDSN != ":memory:" {
+	if cfg2.nodeName != "flag-node" || cfg2.storeDriver != "sqlite" || cfg2.storeDSN != ":memory:" || cfg2.geminiDecisionModel != "gemini-decision-2" {
 		t.Fatalf("cfg2 = %+v", cfg2)
 	}
 
@@ -64,6 +64,9 @@ func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
 	}
 	if cfg3.geminiAPIKey != "" {
 		t.Fatalf("expected empty default geminiAPIKey, got %q", cfg3.geminiAPIKey)
+	}
+	if cfg3.geminiDecisionModel != "gemini-decision-2" {
+		t.Fatalf("default geminiDecisionModel = %q, want gemini-decision-2", cfg3.geminiDecisionModel)
 	}
 	if cfg3.geminiChatModel != "gemini-3.8-flash" {
 		t.Fatalf("default geminiChatModel = %q, want gemini-3.8-flash", cfg3.geminiChatModel)

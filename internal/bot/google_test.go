@@ -182,8 +182,14 @@ func TestGoogleClient_Decide_SuccessAndHintsToggle(t *testing.T) {
 		t.Fatalf("got tile %v, want Wan1", act.Tile)
 	}
 	cap1 := <-capturedCh
-	if cap1.APIKey != "secret-key-123" || cap1.Path != "/v1beta/decisions" || cap1.Model != DefaultDecisionModel {
+	if DefaultDecisionModel != "gemini-decision-2" {
+		t.Fatalf("DefaultDecisionModel = %q, want gemini-decision-2", DefaultDecisionModel)
+	}
+	if cap1.APIKey != "secret-key-123" || cap1.Path != "/v1beta/decisions" || cap1.Model != "gemini-decision-2" {
 		t.Fatalf("unexpected request metadata: %+v", cap1)
+	}
+	if cap1.InputText != "台灣16張麻將測試局況\n" {
+		t.Fatalf("InputText = %q, want trailing newline separator", cap1.InputText)
 	}
 	if !strings.Contains(cap1.Criteria["discard_w1"], "有效進張8張") {
 		t.Fatalf("expected hint included in criteria, got %q", cap1.Criteria["discard_w1"])
@@ -607,6 +613,96 @@ func TestGoogleClient_EmptyChatModelDisablesBanter(t *testing.T) {
 			}
 			if got := decisionCalls.Load(); got != 1 {
 				t.Fatalf("decision HTTP calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestGoogleClient_DecisionModelAndInputSeparator(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		opts      []GoogleOption
+		prompt    string
+		wantModel string
+		wantInput string
+	}{
+		{
+			name:      "default model appends trailing newline to non-empty prompt",
+			prompt:    "台灣16張麻將｜東風圈\n任務：出牌",
+			wantModel: "gemini-decision-2",
+			wantInput: "台灣16張麻將｜東風圈\n任務：出牌\n",
+		},
+		{
+			name:      "override model preserves existing trailing newline without duplicating",
+			opts:      []GoogleOption{WithDecisionModel("gemini-decision-1")},
+			prompt:    "台灣16張麻將｜東風圈\n任務：出牌\n",
+			wantModel: "gemini-decision-1",
+			wantInput: "台灣16張麻將｜東風圈\n任務：出牌\n",
+		},
+		{
+			name:      "empty prompt stays empty",
+			prompt:    "",
+			wantModel: "gemini-decision-2",
+			wantInput: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			type captured struct {
+				Model string
+				Input string
+			}
+			ch := make(chan captured, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Model string `json:"model"`
+					Input string `json:"input"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				ch <- captured{Model: body.Model, Input: body.Input}
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := w.Write([]byte(`{"answers":{"move":{"type":"choice","choice":"discard_w1","confidence":0.9}}}`)); err != nil {
+					t.Errorf("write response: %v", err)
+				}
+			}))
+			defer srv.Close()
+
+			allOpts := append([]GoogleOption{WithBaseURL(srv.URL), WithHTTPClient(srv.Client())}, tc.opts...)
+			client, err := NewGoogleClient("test-key", allOpts...)
+			if err != nil {
+				t.Fatalf("NewGoogleClient() err = %v", err)
+			}
+			if client.DecisionModel() != tc.wantModel {
+				t.Fatalf("DecisionModel() = %q, want %q", client.DecisionModel(), tc.wantModel)
+			}
+
+			_, err = client.Decide(t.Context(), DecisionRequest{
+				Kind:       DecisionDiscard,
+				Seat:       rules.Seat1,
+				PromptText: tc.prompt,
+				Options: []CandidateOption{
+					{Key: "discard_w1", Label: "打一萬", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan1}},
+					{Key: "discard_w2", Label: "打二萬", Action: rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: rules.Wan2}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("Decide() err = %v", err)
+			}
+
+			got := <-ch
+			if got.Model != tc.wantModel {
+				t.Fatalf("request model = %q, want %q", got.Model, tc.wantModel)
+			}
+			if got.Input != tc.wantInput {
+				t.Fatalf("request input = %q, want %q", got.Input, tc.wantInput)
 			}
 		})
 	}

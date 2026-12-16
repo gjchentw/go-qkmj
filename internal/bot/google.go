@@ -19,8 +19,8 @@ import (
 const (
 	// DefaultGoogleBaseURL is the official Google AI (Gemini Developer API) endpoint.
 	DefaultGoogleBaseURL = "https://generativelanguage.googleapis.com"
-	// DefaultDecisionModel is Google's System One single-pass decision model.
-	DefaultDecisionModel = "gemini-decision-1"
+	// DefaultDecisionModel is Google's Gemini Decision 2 single-pass decision model.
+	DefaultDecisionModel = "gemini-decision-2"
 	// DefaultChatModel is Google's Gemini 3.8 Flash model for low-latency table banter.
 	DefaultChatModel = "gemini-3.8-flash"
 	// DefaultChatThinkingLevel selects the lowest supported thinking depth on Gemini 3.8 Flash.
@@ -188,7 +188,7 @@ func WithGoogleLogger(logger *slog.Logger) GoogleOption {
 }
 
 // GoogleClient uses a single GEMINI_API_KEY (x-goog-api-key) over Go stdlib net/http
-// to power both Google Decisions API (gemini-decision-1) and GenerateContent table banter (gemini-3.8-flash).
+// to power both Google Decisions API (gemini-decision-2) and GenerateContent table banter (gemini-3.8-flash).
 type GoogleClient struct {
 	apiKey              string
 	baseURL             string
@@ -360,7 +360,7 @@ func (c *GoogleClient) decideRemote(ctx context.Context, req DecisionRequest) (r
 
 	payload := decisionsRequest{
 		Model: c.decisionModel,
-		Input: req.PromptText,
+		Input: ensureTrailingNewline(req.PromptText),
 		Questions: map[string]decisionQuestion{
 			"move": {
 				Type:         "choice",
@@ -391,6 +391,15 @@ func (c *GoogleClient) decideRemote(ctx context.Context, req DecisionRequest) (r
 		return rules.PlayerAction{}, fmt.Errorf("unknown choice key %q", ans.Choice)
 	}
 	return chosen, nil
+}
+
+// ensureTrailingNewline appends a newline separator to non-empty text blocks because
+// Google Decisions API concatenates adjacent input and instructions without adding whitespace.
+func ensureTrailingNewline(s string) string {
+	if s == "" || strings.HasSuffix(s, "\n") {
+		return s
+	}
+	return s + "\n"
 }
 
 type generateContentRequest struct {

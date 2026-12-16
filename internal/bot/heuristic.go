@@ -702,23 +702,80 @@ func formatBoardContext(view BoardView, task string) string {
 		b.WriteString(t.String())
 	}
 	fmt.Fprintf(&b, "（副露%d組）\n", len(view.OwnMelds))
+	appendOpponentMelds(&b, view)
 	if hasOpponentRiichi(view) {
 		b.WriteString("警告：有他家已宣告立直\n")
 	}
 	if len(view.River) > 0 {
-		start := max(0, len(view.River)-8)
-		b.WriteString("近期捨牌：")
-		for i := start; i < len(view.River); i++ {
-			if i > start {
+		b.WriteString("已捨牌：")
+		for i, rec := range view.River {
+			if i > 0 {
 				b.WriteByte(' ')
 			}
-			b.WriteString(view.River[i].Tile.String())
+			b.WriteString(rec.Tile.String())
 		}
 		b.WriteByte('\n')
 	}
 	b.WriteString("任務：")
 	b.WriteString(task)
+	b.WriteByte('\n')
 	return b.String()
+}
+
+func appendOpponentMelds(b *strings.Builder, view BoardView) {
+	if !view.Seat.Valid() || len(view.PublicMelds) == 0 {
+		return
+	}
+	opponents := [3]struct {
+		seat  rules.Seat
+		label string
+	}{
+		{seat: view.Seat.Next(), label: "下家"},
+		{seat: view.Seat.Opposite(), label: "對家"},
+		{seat: view.Seat.Prev(), label: "上家"},
+	}
+	parts := make([]string, 0, len(opponents))
+	for _, opp := range opponents {
+		melds := view.PublicMelds[opp.seat]
+		if len(melds) == 0 {
+			continue
+		}
+		formatted := make([]string, 0, len(melds))
+		for _, m := range melds {
+			if s := formatPublicMeldForDecision(m); s != "" {
+				formatted = append(formatted, s)
+			}
+		}
+		if len(formatted) > 0 {
+			parts = append(parts, opp.label+"："+strings.Join(formatted, "、"))
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	b.WriteString("他家副露：")
+	b.WriteString(strings.Join(parts, "；"))
+	b.WriteByte('\n')
+}
+
+func formatPublicMeldForDecision(m rules.PublicMeld) string {
+	switch m.Kind {
+	case rules.MeldConcealedKong:
+		// Never inspect or reveal concealed kong tile faces in decision context.
+		return "暗槓"
+	case rules.MeldChow:
+		return "吃" + joinValidTileNames(m.Tiles)
+	case rules.MeldPong:
+		return "碰" + joinValidTileNames(m.Tiles)
+	case rules.MeldExposedKong:
+		return "明槓" + joinValidTileNames(m.Tiles)
+	case rules.MeldAddedKong:
+		return "加槓" + joinValidTileNames(m.Tiles)
+	case rules.MeldUnknown:
+		return ""
+	default:
+		return ""
+	}
 }
 
 func tileASCIIKey(t rules.Tile) string {
