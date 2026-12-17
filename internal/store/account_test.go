@@ -154,16 +154,17 @@ func TestStore_AccountsAuthReliefRankAndBots(t *testing.T) {
 			t.Fatalf("new password login failed: %v", err)
 		}
 
-		// 5. QKMJ 95p3 login relief: < 20000 && games_played >= 16 triggers relief; 15 games does NOT.
+		// 5. QKMJ 0.95p4 login relief: < BaseBalance - 5000 triggers regardless of games_played,
+		// while global rank still requires games_played >= 16.
 		if _, err := s.exec.ExecBatch(ctx, []stmt{{
 			query: "UPDATE accounts SET balance = ?, games_played = ? WHERE username_lower = ?",
-			args:  []any{int64(5000), int64(15), "alice99"},
+			args:  []any{int64(15000), int64(15), "alice99"},
 		}}); err != nil {
-			t.Fatalf("setup 15 games: %v", err)
+			t.Fatalf("setup 15 games at threshold: %v", err)
 		}
 		noRelief, err := s.Authenticate(ctx, "alice99", "newsecret123", "calm-otter")
-		if err != nil || noRelief.ReliefGranted || noRelief.Account.Balance != 5000 {
-			t.Fatalf("15-game auth = %+v, err=%v; want balance=5000 no relief", noRelief, err)
+		if err != nil || noRelief.ReliefGranted || noRelief.Account.Balance != 15000 {
+			t.Fatalf("15-game threshold auth = %+v, err=%v; want balance=15000 no relief", noRelief, err)
 		}
 		rank15, err := s.GetAccountRank(ctx, "alice99")
 		if err != nil || rank15.Qualified {
@@ -171,14 +172,15 @@ func TestStore_AccountsAuthReliefRankAndBots(t *testing.T) {
 		}
 
 		if _, err := s.exec.ExecBatch(ctx, []stmt{{
-			query: "UPDATE accounts SET balance = ?, games_played = ? WHERE username_lower = ?",
-			args:  []any{int64(-3500), int64(16), "alice99"},
+			query: "UPDATE accounts SET balance = ?, exp = ?, games_played = ? WHERE username_lower = ?",
+			args:  []any{int64(-3500), int64(3000), int64(16), "alice99"},
 		}}); err != nil {
 			t.Fatalf("setup 16 games negative balance: %v", err)
 		}
 		withRelief, err := s.Authenticate(ctx, "alice99", "newsecret123", "keen-badger")
-		if err != nil || !withRelief.ReliefGranted || withRelief.Account.Balance != ReliefThreshold || withRelief.Account.LastNodeName != "keen-badger" {
-			t.Fatalf("16-game relief auth = %+v, err=%v; want ReliefGranted=true balance=%d", withRelief, err, ReliefThreshold)
+		if err != nil || !withRelief.ReliefGranted || withRelief.Account.Balance != InitialBalance ||
+			withRelief.ExpPenalty != 2350 || withRelief.Account.Exp != 650 || withRelief.Account.LastNodeName != "keen-badger" {
+			t.Fatalf("16-game relief auth = %+v, err=%v; want ReliefGranted=true balance=%d penalty=2350 exp=650", withRelief, err, InitialBalance)
 		}
 
 		// 6. Ranking ties among accounts with games_played >= 16: 50000, 30000, 30000, 20000 (Alice99).
@@ -365,9 +367,9 @@ func TestStore_GrantBotRelief(t *testing.T) {
 		t.Fatalf("GrantBotRelief(human) err = %v, want ErrInvalidRole", err)
 	}
 
-	// QKMJ1: < 16 games and negative balance -> no relief.
+	// QKMJ1: at exact general threshold 15000 -> no relief.
 	if _, err := s.exec.ExecBatch(ctx, []stmt{{
-		query: "UPDATE accounts SET balance = -1000, games_played = 15 WHERE username_lower = ?",
+		query: "UPDATE accounts SET balance = 15000, games_played = 15 WHERE username_lower = ?",
 		args:  []any{"qkmj1"},
 	}}); err != nil {
 		t.Fatalf("seed QKMJ1: %v", err)
@@ -376,11 +378,11 @@ func TestStore_GrantBotRelief(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GrantBotRelief(QKMJ1): %v", err)
 	}
-	if res1.ReliefGranted || res1.OldBalance != -1000 || res1.Account.Balance != -1000 {
-		t.Fatalf("QKMJ1 relief = %+v, want ReliefGranted=false balance=-1000", res1)
+	if res1.ReliefGranted || res1.OldBalance != 15000 || res1.Account.Balance != 15000 {
+		t.Fatalf("QKMJ1 relief = %+v, want ReliefGranted=false balance=15000", res1)
 	}
 
-	// QKMJ2: >= 16 games and balance >= 20000 -> no relief.
+	// QKMJ2: balance >= 20000 -> no relief.
 	if _, err := s.exec.ExecBatch(ctx, []stmt{{
 		query: "UPDATE accounts SET balance = 25000, games_played = 20 WHERE username_lower = ?",
 		args:  []any{"qkmj2"},
@@ -395,9 +397,24 @@ func TestStore_GrantBotRelief(t *testing.T) {
 		t.Fatalf("QKMJ2 relief = %+v, want ReliefGranted=false balance=25000", res2)
 	}
 
-	// QKMJ0: >= 16 games and negative balance -> atomic relief to 20000 (case-insensitive lookup).
+	// QKMJ3: < 16 games but negative balance -> relief triggers under 0.95p4 (no 16-game gate).
 	if _, err := s.exec.ExecBatch(ctx, []stmt{{
-		query: "UPDATE accounts SET balance = -4500, games_played = 16 WHERE username_lower = ?",
+		query: "UPDATE accounts SET balance = -1000, exp = 500, games_played = 5 WHERE username_lower = ?",
+		args:  []any{"qkmj3"},
+	}}); err != nil {
+		t.Fatalf("seed QKMJ3: %v", err)
+	}
+	res3, err := s.GrantBotRelief(ctx, "QKMJ3")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(QKMJ3): %v", err)
+	}
+	if !res3.ReliefGranted || res3.Account.Balance != InitialBalance || res3.ExpPenalty != 2100 || res3.Account.Exp != 0 {
+		t.Fatalf("QKMJ3 relief = %+v, want ReliefGranted=true balance=20000 penalty=2100 exp=0", res3)
+	}
+
+	// QKMJ0: negative balance -> atomic relief to 20000 with EXP deduction (case-insensitive lookup).
+	if _, err := s.exec.ExecBatch(ctx, []stmt{{
+		query: "UPDATE accounts SET balance = -4500, exp = 3000, games_played = 16 WHERE username_lower = ?",
 		args:  []any{"qkmj0"},
 	}}); err != nil {
 		t.Fatalf("seed QKMJ0: %v", err)
@@ -406,8 +423,25 @@ func TestStore_GrantBotRelief(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GrantBotRelief(qkmj0): %v", err)
 	}
-	if !res0.ReliefGranted || res0.OldBalance != -4500 || res0.Account.Balance != ReliefThreshold || res0.Account.Username != "QKMJ0" {
-		t.Fatalf("QKMJ0 relief = %+v, want ReliefGranted=true old=-4500 new=%d", res0, ReliefThreshold)
+	if !res0.ReliefGranted || res0.OldBalance != -4500 || res0.Account.Balance != InitialBalance ||
+		res0.ExpPenalty != 2450 || res0.Account.Exp != 550 || res0.Account.Username != "QKMJ0" {
+		t.Fatalf("QKMJ0 relief = %+v, want ReliefGranted=true old=-4500 new=%d penalty=2450 exp=550", res0, InitialBalance)
+	}
+
+	// QKMJ4: Iron VIP (level 2, base 50000, threshold 45000) -> relief deducts EXP and demotes to Tin (level 1).
+	if _, err := s.exec.ExecBatch(ctx, []stmt{{
+		query: "UPDATE accounts SET balance = 40000, exp = 10200, vip_level = 2 WHERE username_lower = ?",
+		args:  []any{"qkmj4"},
+	}}); err != nil {
+		t.Fatalf("seed QKMJ4: %v", err)
+	}
+	res4, err := s.GrantBotRelief(ctx, "QKMJ4")
+	if err != nil {
+		t.Fatalf("GrantBotRelief(QKMJ4): %v", err)
+	}
+	if !res4.ReliefGranted || res4.Account.Balance != 50000 || res4.ExpPenalty != 1000 ||
+		res4.Account.Exp != 9200 || res4.OldVIPLevel != 2 || res4.NewVIPLevel != 1 || res4.Account.VIPLevel != 1 {
+		t.Fatalf("QKMJ4 relief = %+v, want balance=50000 penalty=1000 exp=9200 level 2->1", res4)
 	}
 
 	// Second call immediately after relief -> idempotent no-op.
@@ -415,7 +449,7 @@ func TestStore_GrantBotRelief(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GrantBotRelief(QKMJ0 again): %v", err)
 	}
-	if res0Again.ReliefGranted || res0Again.Account.Balance != ReliefThreshold {
-		t.Fatalf("QKMJ0 second relief = %+v, want ReliefGranted=false balance=%d", res0Again, ReliefThreshold)
+	if res0Again.ReliefGranted || res0Again.Account.Balance != InitialBalance {
+		t.Fatalf("QKMJ0 second relief = %+v, want ReliefGranted=false balance=%d", res0Again, InitialBalance)
 	}
 }

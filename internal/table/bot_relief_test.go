@@ -87,7 +87,15 @@ func TestTable_BotRelief_OnAddBotAndGracefulErrorFallback(t *testing.T) {
 		}
 		granter := &stubBotReliefGranter{
 			outcomes: map[string]table.BotReliefOutcome{
-				"QKMJ0": {Username: "QKMJ0", OldBalance: -5000, NewBalance: 20000, ReliefGranted: true},
+				"QKMJ0": {
+					Username:      "QKMJ0",
+					OldBalance:    -5000,
+					NewBalance:    20000,
+					ExpPenalty:    2500,
+					OldLevel:      rules.VIPLevelGeneral,
+					NewLevel:      rules.VIPLevelGeneral,
+					ReliefGranted: true,
+				},
 			},
 		}
 
@@ -135,8 +143,9 @@ func TestTable_BotRelief_OnAddBotAndGracefulErrorFallback(t *testing.T) {
 		if joined.Player.Balance != 20000 {
 			t.Fatalf("SeatJoinedEvent balance = %d, want 20000", joined.Player.Balance)
 		}
-		if relief.Seat != sum.Seat || relief.Username != "QKMJ0" || relief.OldBalance != -5000 || relief.NewBalance != 20000 {
-			t.Fatalf("BotReliefEvent = %+v, want seat=%v QKMJ0 -5000->20000", *relief, sum.Seat)
+		if relief.Seat != sum.Seat || relief.Username != "QKMJ0" ||
+			relief.OldBalance != -5000 || relief.NewBalance != 20000 || relief.ExpPenalty != 2500 {
+			t.Fatalf("BotReliefEvent = %+v, want seat=%v QKMJ0 -5000->20000 penalty=2500", *relief, sum.Seat)
 		}
 	})
 

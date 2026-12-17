@@ -69,12 +69,13 @@ func FormatWelcomeBanner(version, nodeName string) []string {
 	}
 }
 
-// FormatLoginGreeting formats the post-login greeting banner, VIP/admin welcome, optional relief notice, and prompt hint.
-func FormatLoginGreeting(acc lobby.AccountInfo, onlineCount int, relief bool, gs GlyphSet) []string {
+// FormatLoginGreeting formats the post-login greeting banner, VIP/admin welcome, optional 0.95p4 relief/demotion notice, and prompt hint.
+func FormatLoginGreeting(outcome lobby.AuthOutcome, onlineCount int, gs GlyphSet) []string {
+	acc := outcome.Account
 	stars := strings.Repeat(gs.Star, 3)
 	isAdmin := acc.HasRole(lobby.RoleAdmin)
-	tier := rules.VIPLevelForExp(acc.Exp).Tier()
-	maxBase, maxPerFan := rules.ServeStakesCap(acc.Exp, isAdmin)
+	tier := acc.VIPLevel.Tier()
+	maxBase, maxPerFan := rules.ServeStakesCap(acc.VIPLevel, isAdmin)
 
 	var vipLine string
 	switch {
@@ -83,7 +84,7 @@ func FormatLoginGreeting(acc lobby.AccountInfo, onlineCount int, relief bool, gs
 	case tier.Level > rules.VIPLevelGeneral:
 		vipLine = fmt.Sprintf("%s親愛的%s VIP 使用者，歡迎光臨！", gs.Bullet, tier.Name)
 	default:
-		vipLine = gs.Bullet + "本站設有 VIP 等級制度，累積經驗值即可獲得 VIP 卡！"
+		vipLine = gs.Bullet + "本站設有 VIP 等級制度，累積經驗值與籌碼即可獲得 VIP 卡！"
 	}
 
 	lines := []string{
@@ -93,8 +94,11 @@ func FormatLoginGreeting(acc lobby.AccountInfo, onlineCount int, relief bool, gs
 		fmt.Sprintf("%s名稱:%s  等級:%s（底/台上限 %d/%d）", gs.Bullet, acc.Username, accountTierLabel(acc), maxBase, maxPerFan),
 		fmt.Sprintf("%s金額:%d 經驗值:%d 上線次數:%d 已玩局數:%d", gs.Bullet, acc.Balance, acc.Exp, acc.LoginCount, acc.GamesPlayed),
 	}
-	if relief {
-		lines = append(lines, gs.Bullet+"系統已為您補足救濟金至 20000 元！")
+	if outcome.ReliefGranted {
+		lines = append(lines, fmt.Sprintf("%s系統已為您補足救濟金至 %d 元（扣除經驗值 %d）！", gs.Bullet, acc.Balance, outcome.ExpPenalty))
+		if outcome.NewVIPLevel < outcome.OldVIPLevel {
+			lines = append(lines, fmt.Sprintf("%s因經驗值不足，您的等級已由 %s 降為 %s。", gs.Bullet, outcome.OldVIPLevel.Name(), outcome.NewVIPLevel.Name()))
+		}
 	}
 	lines = append(lines, "請打 /HELP 查看簡單指令說明，/QUIT 離開")
 	return lines
@@ -104,7 +108,7 @@ func accountTierLabel(acc lobby.AccountInfo) string {
 	if acc.HasRole(lobby.RoleAdmin) {
 		return "管理者"
 	}
-	return rules.VIPLevelForExp(acc.Exp).Name()
+	return acc.VIPLevel.Name()
 }
 
 // FormatHelpLines formats HelpEvent entries aligned to classic QKMJ columns.
@@ -228,7 +232,7 @@ func FormatStatLines(ev lobby.StatEvent, gs GlyphSet) []string {
 			status = "閒置中"
 		}
 	}
-	maxBase, maxPerFan := rules.ServeStakesCap(ev.Account.Exp, ev.Account.HasRole(lobby.RoleAdmin))
+	maxBase, maxPerFan := rules.ServeStakesCap(ev.Account.VIPLevel, ev.Account.HasRole(lobby.RoleAdmin))
 	return []string{
 		fmt.Sprintf("%s目前上線人數: %d 人", gs.Bullet, ev.OnlineCount),
 		fmt.Sprintf("%s名稱:%s", gs.Bullet, ev.Account.Username),
@@ -260,9 +264,18 @@ func FormatLevelUpLines(ev table.LevelUpEvent, gs GlyphSet) []string {
 	}
 }
 
-// FormatBotReliefNotice formats an in-table system notice when an AI bot receives bankruptcy relief.
+// FormatBotReliefNotice formats an in-table system notice when an AI bot receives QKMJ 0.95p4 tiered bankruptcy relief.
 func FormatBotReliefNotice(ev table.BotReliefEvent) string {
-	return fmt.Sprintf("【系統】%s 獲得救濟金，賭幣補回 %d！", ev.Username, ev.NewBalance)
+	switch {
+	case ev.ExpPenalty > 0 && ev.NewLevel < ev.OldLevel:
+		return fmt.Sprintf("【系統】%s 獲得救濟金，賭幣補回 %d（扣除經驗值 %d，等級降為 %s）！",
+			ev.Username, ev.NewBalance, ev.ExpPenalty, ev.NewLevel.Name())
+	case ev.ExpPenalty > 0:
+		return fmt.Sprintf("【系統】%s 獲得救濟金，賭幣補回 %d（扣除經驗值 %d）！",
+			ev.Username, ev.NewBalance, ev.ExpPenalty)
+	default:
+		return fmt.Sprintf("【系統】%s 獲得救濟金，賭幣補回 %d！", ev.Username, ev.NewBalance)
+	}
 }
 
 // FormatBlockListLines formats /blocks output.

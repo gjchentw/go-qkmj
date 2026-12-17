@@ -152,7 +152,7 @@ func TestFormatLobbyEvents_AllQueryFormats(t *testing.T) {
 	}
 
 	stat := FormatStatLines(lobby.StatEvent{
-		Account:      lobby.AccountInfo{Username: "Alice", Balance: 25000, Exp: 10000, LoginCount: 5, GamesPlayed: 20},
+		Account:      lobby.AccountInfo{Username: "Alice", Balance: 25000, Exp: 10000, VIPLevel: rules.VIPLevelIron, LoginCount: 5, GamesPlayed: 20},
 		Rank:         lobby.AccountRank{Qualified: true, Rank: 1, Total: 10},
 		OnlineCount:  3,
 		Online:       true,
@@ -178,18 +178,46 @@ func TestFormatLobbyEvents_AllQueryFormats(t *testing.T) {
 		t.Fatalf("stat offline = %v", statOffline)
 	}
 
-	// VIP login greetings: General, Bronze VIP, Admin.
-	greetGeneral := strings.Join(FormatLoginGreeting(lobby.AccountInfo{Username: "Newbie", Exp: 0}, 2, false, gs), "\n")
+	// VIP login greetings: General, Bronze VIP, Admin, and tiered relief with demotion.
+	greetGeneral := strings.Join(FormatLoginGreeting(lobby.AuthOutcome{
+		Account: lobby.AccountInfo{Username: "Newbie", Exp: 0, VIPLevel: rules.VIPLevelGeneral},
+	}, 2, gs), "\n")
 	if !strings.Contains(greetGeneral, "VIP 等級制度") || !strings.Contains(greetGeneral, "等級:一般（底/台上限 500/200）") {
 		t.Fatalf("general greeting = %s", greetGeneral)
 	}
-	greetBronze := strings.Join(FormatLoginGreeting(lobby.AccountInfo{Username: "Vet", Exp: 20000}, 2, false, gs), "\n")
+	greetBronze := strings.Join(FormatLoginGreeting(lobby.AuthOutcome{
+		Account: lobby.AccountInfo{Username: "Vet", Exp: 20000, VIPLevel: rules.VIPLevelBronze},
+	}, 2, gs), "\n")
 	if !strings.Contains(greetBronze, "親愛的銅卡 VIP 使用者，歡迎光臨！") || !strings.Contains(greetBronze, "經驗值:20000") {
 		t.Fatalf("bronze greeting = %s", greetBronze)
 	}
-	greetAdmin := strings.Join(FormatLoginGreeting(lobby.AccountInfo{Username: "Root", Exp: 0, Roles: []lobby.Role{lobby.RoleAdmin}}, 2, false, gs), "\n")
+	greetAdmin := strings.Join(FormatLoginGreeting(lobby.AuthOutcome{
+		Account: lobby.AccountInfo{Username: "Root", Exp: 0, Roles: []lobby.Role{lobby.RoleAdmin}},
+	}, 2, gs), "\n")
 	if !strings.Contains(greetAdmin, "親愛的 QKMJ 系統管理者，歡迎光臨！") || !strings.Contains(greetAdmin, "3000/1500") {
 		t.Fatalf("admin greeting = %s", greetAdmin)
+	}
+	greetDemoted := strings.Join(FormatLoginGreeting(lobby.AuthOutcome{
+		Account:       lobby.AccountInfo{Username: "Fallen", Balance: 50000, Exp: 9200, VIPLevel: rules.VIPLevelTin},
+		ReliefGranted: true,
+		ExpPenalty:    1000,
+		OldVIPLevel:   rules.VIPLevelIron,
+		NewVIPLevel:   rules.VIPLevelTin,
+	}, 2, gs), "\n")
+	if !strings.Contains(greetDemoted, "50000") || !strings.Contains(greetDemoted, "扣除經驗值 1000") ||
+		!strings.Contains(greetDemoted, "由 鐵卡 降為 錫卡") {
+		t.Fatalf("demoted relief greeting = %s", greetDemoted)
+	}
+
+	if got := FormatBotReliefNotice(table.BotReliefEvent{
+		Username: "QKMJ0", NewBalance: 20000, ExpPenalty: 2300,
+	}); !strings.Contains(got, "20000") || !strings.Contains(got, "扣除經驗值 2300") {
+		t.Fatalf("FormatBotReliefNotice(penalty) = %q", got)
+	}
+	if got := FormatBotReliefNotice(table.BotReliefEvent{
+		Username: "QKMJ1", NewBalance: 50000, ExpPenalty: 1000, OldLevel: rules.VIPLevelIron, NewLevel: rules.VIPLevelTin,
+	}); !strings.Contains(got, "50000") || !strings.Contains(got, "扣除經驗值 1000") || !strings.Contains(got, "等級降為 錫卡") {
+		t.Fatalf("FormatBotReliefNotice(demote) = %q", got)
 	}
 
 	levelUpLines := FormatLevelUpLines(table.LevelUpEvent{
@@ -197,7 +225,7 @@ func TestFormatLobbyEvents_AllQueryFormats(t *testing.T) {
 		Username: "Alice",
 		OldLevel: rules.VIPLevelGeneral,
 		NewLevel: rules.VIPLevelTin,
-		NewExp:   5005,
+		NewExp:   5000,
 	}, gs)
 	if joined := strings.Join(levelUpLines, "\n"); !strings.Contains(joined, "Alice") || !strings.Contains(joined, "錫卡") || !strings.Contains(joined, "600/300") {
 		t.Fatalf("level-up lines = %v", levelUpLines)

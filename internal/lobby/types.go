@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
 
@@ -240,6 +241,7 @@ type AccountInfo struct {
 	Username       string
 	Balance        int64
 	Exp            int64
+	VIPLevel       rules.VIPLevel
 	GamesPlayed    int64
 	SelfDrawWins   int64
 	DiscardWins    int64
@@ -283,10 +285,13 @@ type AccountRank struct {
 	Total     int64
 }
 
-// AuthOutcome combines an authenticated account with login relief status and persisted preferences.
+// AuthOutcome combines an authenticated account with QKMJ 0.95p4 login relief details and persisted preferences.
 type AuthOutcome struct {
 	Account       AccountInfo
 	ReliefGranted bool
+	ExpPenalty    int64
+	OldVIPLevel   rules.VIPLevel
+	NewVIPLevel   rules.VIPLevel
 	Preferences   UserPreferences
 }
 

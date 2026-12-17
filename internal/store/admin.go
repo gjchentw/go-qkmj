@@ -229,18 +229,19 @@ func (s *Store) AdminResetPassword(ctx context.Context, username, newPassword st
 	return nil
 }
 
-// AdminSetBalance sets a human account's balance and writes an audit entry in moderation_logs.
+// AdminSetBalance sets a human account's balance, re-evaluates vip_level, and writes an audit entry in moderation_logs.
 func (s *Store) AdminSetBalance(ctx context.Context, username string, balance int64, reason string) error {
 	target, err := s.loadHumanAccountForAdmin(ctx, username)
 	if err != nil {
 		return err
 	}
+	newLevel := evaluateVIPLevel(target.VIPLevel, target.Exp, balance)
 	nowStr := formatTimeUTC(s.nowUTC())
 	auditReason := formatMJRecReason(fmt.Sprintf("setmoney %d->%d", target.Balance, balance), reason)
 	if _, err := s.exec.ExecBatch(ctx, []stmt{
 		{
-			query: "UPDATE accounts SET balance = ? WHERE id = ?",
-			args:  []any{balance, target.ID},
+			query: "UPDATE accounts SET balance = ?, vip_level = ? WHERE id = ?",
+			args:  []any{balance, newLevel, target.ID},
 		},
 		{
 			query: `INSERT INTO moderation_logs
@@ -254,7 +255,7 @@ func (s *Store) AdminSetBalance(ctx context.Context, username string, balance in
 	return nil
 }
 
-// AdminSetExp sets a human account's VIP experience (must be >= 0) and writes an audit entry.
+// AdminSetExp sets a human account's VIP experience (must be >= 0), re-evaluates vip_level, and writes an audit entry.
 func (s *Store) AdminSetExp(ctx context.Context, username string, exp int64, reason string) error {
 	if exp < 0 {
 		return fmt.Errorf("exp %d must not be negative: %w", exp, ErrInvalidConfig)
@@ -263,12 +264,13 @@ func (s *Store) AdminSetExp(ctx context.Context, username string, exp int64, rea
 	if err != nil {
 		return err
 	}
+	newLevel := evaluateVIPLevel(target.VIPLevel, exp, target.Balance)
 	nowStr := formatTimeUTC(s.nowUTC())
 	auditReason := formatMJRecReason(fmt.Sprintf("setexp %d->%d", target.Exp, exp), reason)
 	if _, err := s.exec.ExecBatch(ctx, []stmt{
 		{
-			query: "UPDATE accounts SET exp = ? WHERE id = ?",
-			args:  []any{exp, target.ID},
+			query: "UPDATE accounts SET exp = ?, vip_level = ? WHERE id = ?",
+			args:  []any{exp, newLevel, target.ID},
 		},
 		{
 			query: `INSERT INTO moderation_logs

@@ -8,11 +8,9 @@ import (
 	"time"
 )
 
-// QKMJ 95p3+ economy, bot pool, and governance defaults.
+// QKMJ 0.95p4 economy, bot pool, and governance defaults.
 const (
 	InitialBalance    = 20000
-	ReliefThreshold   = 20000
-	ReliefMinGames    = 16
 	RankMinGames      = 16
 	DefaultMaxBlocks  = 100
 	BotAccountCount   = 10
@@ -270,6 +268,7 @@ type Account struct {
 	Username       string
 	Balance        int64
 	Exp            int64
+	VIPLevel       int
 	GamesPlayed    int64
 	SelfDrawWins   int64
 	DiscardWins    int64
@@ -316,10 +315,13 @@ func (a Account) IsBannedAt(now time.Time) bool {
 	return a.BannedUntil.After(now)
 }
 
-// AuthResult contains the authenticated account and whether QKMJ 95p3 login relief was granted.
+// AuthResult contains the authenticated account and QKMJ 0.95p4 tiered login relief details.
 type AuthResult struct {
 	Account       Account
 	ReliefGranted bool
+	ExpPenalty    int64
+	OldVIPLevel   int
+	NewVIPLevel   int
 }
 
 // BotReliefResult captures the atomic outcome of a built-in AI bot relief check.
@@ -327,6 +329,9 @@ type BotReliefResult struct {
 	Account       Account
 	OldBalance    int64
 	ReliefGranted bool
+	ExpPenalty    int64
+	OldVIPLevel   int
+	NewVIPLevel   int
 }
 
 // AccountRank captures a player's ranking among all accounts with at least RankMinGames played.
@@ -348,14 +353,16 @@ type SettlementEntry struct {
 	Draw           bool   `json:"draw,omitzero"`
 }
 
-// SettlementAccountOutcome reports one seat's cumulative EXP before and after atomic settlement.
+// SettlementAccountOutcome reports one seat's cumulative EXP and VIP level before and after atomic settlement.
 type SettlementAccountOutcome struct {
 	Username string
 	OldExp   int64
 	NewExp   int64
+	OldLevel int
+	NewLevel int
 }
 
-// SettlementResult carries per-seat EXP transitions returned by Store.SettleHand.
+// SettlementResult carries per-seat EXP and VIP level transitions returned by Store.SettleHand.
 type SettlementResult struct {
 	Seats []SettlementAccountOutcome
 }

@@ -18,14 +18,16 @@ type SettlementEntry struct {
 	Draw           bool
 }
 
-// SettlementSeatOutcome reports one seat's cumulative EXP before and after atomic settlement.
+// SettlementSeatOutcome reports one seat's cumulative EXP and VIP level before and after atomic settlement.
 type SettlementSeatOutcome struct {
 	Username string
 	OldExp   int64
 	NewExp   int64
+	OldLevel rules.VIPLevel
+	NewLevel rules.VIPLevel
 }
 
-// SettlementResult carries per-seat EXP transitions returned by HandSettler.SettleHand.
+// SettlementResult carries per-seat EXP and VIP level transitions returned by HandSettler.SettleHand.
 type SettlementResult struct {
 	Seats []SettlementSeatOutcome
 }
@@ -87,6 +89,9 @@ type BotReliefOutcome struct {
 	Username      string
 	OldBalance    int
 	NewBalance    int
+	ExpPenalty    int64
+	OldLevel      rules.VIPLevel
+	NewLevel      rules.VIPLevel
 	ReliefGranted bool
 }
 

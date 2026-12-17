@@ -513,7 +513,7 @@ func (m *Model) handleLoginResult(msg loginResultMsg) tea.Cmd {
 	m.inputMode = InputModeTalk
 
 	gs := GlyphSetFor(m.glyphMode)
-	for _, line := range FormatLoginGreeting(msg.outcome.Account, msg.onlineCount, msg.outcome.ReliefGranted, gs) {
+	for _, line := range FormatLoginGreeting(msg.outcome, msg.onlineCount, gs) {
 		m.appendMessage(line, false, false)
 	}
 	if m.session != nil {
@@ -543,7 +543,7 @@ func (m *Model) handleRegisterResult(msg registerResultMsg) tea.Cmd {
 	m.inputMode = InputModeTalk
 
 	gs := GlyphSetFor(m.glyphMode)
-	for _, line := range FormatLoginGreeting(msg.account, msg.onlineCount, false, gs) {
+	for _, line := range FormatLoginGreeting(lobby.AuthOutcome{Account: msg.account}, msg.onlineCount, gs) {
 		m.appendMessage(line, false, false)
 	}
 	if m.session != nil {

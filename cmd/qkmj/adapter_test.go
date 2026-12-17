@@ -14,6 +14,7 @@ import (
 
 	"github.com/gjchentw/go-qkmj/internal/bot"
 	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/store"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
@@ -482,11 +483,90 @@ func TestStoreAdapter_GrantBotRelief(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GrantBotRelief(QKMJ0): %v", err)
 	}
-	if !out.ReliefGranted || out.Username != "QKMJ0" || out.OldBalance != -12000 || out.NewBalance != int(store.ReliefThreshold) {
-		t.Fatalf("GrantBotRelief outcome = %+v, want granted -12000->%d", out, store.ReliefThreshold)
+	if !out.ReliefGranted || out.Username != "QKMJ0" || out.OldBalance != -12000 || out.NewBalance != int(store.InitialBalance) {
+		t.Fatalf("GrantBotRelief outcome = %+v, want granted -12000->%d", out, store.InitialBalance)
 	}
 
 	if _, err := granter.GrantBotRelief(ctx, "Human1"); !errors.Is(err, lobby.ErrInvalidRole) {
 		t.Fatalf("GrantBotRelief(Human1) err = %v, want lobby.ErrInvalidRole", err)
+	}
+}
+
+func TestVIPParity_StoreMatchesRulesAllSixTiers(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	adapter := newStoreAdapter(st)
+
+	for lv := rules.VIPLevelGeneral; lv <= rules.VIPLevelGold; lv++ {
+		tier := lv.Tier()
+		user := fmt.Sprintf("TierUser%d", lv)
+		if _, err := st.CreateAccount(ctx, user, "StrongPass123!"); err != nil {
+			t.Fatalf("CreateAccount(%s): %v", user, err)
+		}
+
+		// 1. Verify dual-condition promotion parity: exp met + balance = BaseBalance-1 stays below lv (for lv > 0).
+		if lv > rules.VIPLevelGeneral {
+			if err := st.AdminSetBalance(ctx, user, tier.BaseBalance-1, "near"); err != nil {
+				t.Fatalf("AdminSetBalance(near %s): %v", user, err)
+			}
+			if err := st.AdminSetExp(ctx, user, tier.MinExp, "exp"); err != nil {
+				t.Fatalf("AdminSetExp(%s): %v", user, err)
+			}
+			nearAcc, err := adapter.GetAccount(ctx, user)
+			if err != nil {
+				t.Fatalf("GetAccount(near %s): %v", user, err)
+			}
+			wantNear := rules.EvaluateVIPLevel(rules.VIPLevelGeneral, tier.MinExp, tier.BaseBalance-1)
+			if nearAcc.VIPLevel != wantNear {
+				t.Fatalf("tier %s near balance: store VIPLevel=%v, rules=%v", tier.Name, nearAcc.VIPLevel, wantNear)
+			}
+		}
+
+		// Promote to exact tier lv.
+		if err := st.AdminSetBalance(ctx, user, tier.BaseBalance, "base"); err != nil {
+			t.Fatalf("AdminSetBalance(%s): %v", user, err)
+		}
+		if err := st.AdminSetExp(ctx, user, tier.MinExp+100, "promote"); err != nil {
+			t.Fatalf("AdminSetExp(%s): %v", user, err)
+		}
+		promoted, err := adapter.GetAccount(ctx, user)
+		if err != nil || promoted.VIPLevel != lv {
+			t.Fatalf("tier %s promoted = %+v, err=%v; want VIPLevel=%v", tier.Name, promoted, err, lv)
+		}
+
+		// 2. Verify exact threshold does NOT trigger relief.
+		if err := st.AdminSetBalance(ctx, user, lv.ReliefThreshold(), "at-threshold"); err != nil {
+			t.Fatalf("AdminSetBalance(threshold %s): %v", user, err)
+		}
+		authNo, err := adapter.Authenticate(ctx, user, "StrongPass123!", "parity-node")
+		if err != nil || authNo.ReliefGranted || authNo.Account.VIPLevel != lv {
+			t.Fatalf("tier %s at threshold: auth=%+v err=%v", tier.Name, authNo, err)
+		}
+
+		// 3. Verify below threshold triggers relief matching rules.ComputeRelief exactly.
+		belowBal := lv.ReliefThreshold() - 1000
+		if err := st.AdminSetBalance(ctx, user, belowBal, "below-threshold"); err != nil {
+			t.Fatalf("AdminSetBalance(below %s): %v", user, err)
+		}
+		wantCalc := rules.ComputeRelief(lv, belowBal, tier.MinExp+100)
+		authYes, err := adapter.Authenticate(ctx, user, "StrongPass123!", "parity-node")
+		if err != nil {
+			t.Fatalf("Authenticate(below %s): %v", user, err)
+		}
+		if authYes.ReliefGranted != wantCalc.Granted ||
+			authYes.Account.Balance != wantCalc.NewBalance ||
+			authYes.ExpPenalty != wantCalc.ExpPenalty ||
+			authYes.Account.Exp != wantCalc.NewExp ||
+			authYes.OldVIPLevel != wantCalc.OldLevel ||
+			authYes.NewVIPLevel != wantCalc.NewLevel ||
+			authYes.Account.VIPLevel != wantCalc.NewLevel {
+			t.Fatalf("tier %s relief parity mismatch:\n  store: %+v\n  rules: %+v", tier.Name, authYes, wantCalc)
+		}
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gjchentw/go-qkmj/internal/rules"
 )
 
 type fakeAccountRecord struct {
@@ -66,6 +68,14 @@ func (f *fakeAccountStore) setExp(username string, exp int64) {
 	defer f.mu.Unlock()
 	if rec, ok := f.accounts[strings.ToLower(username)]; ok {
 		rec.info.Exp = exp
+	}
+}
+
+func (f *fakeAccountStore) setVIPLevel(username string, lv rules.VIPLevel) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rec, ok := f.accounts[strings.ToLower(username)]; ok {
+		rec.info.VIPLevel = lv
 	}
 }
 

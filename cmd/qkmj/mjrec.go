@@ -14,7 +14,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/store"
 )
 
@@ -420,7 +419,11 @@ func runMJRecSetExp(ctx context.Context, sc mjrecStoreConfig, args []string, std
 	if opErr := st.AdminSetExp(ctx, pos[0], exp, reason); opErr != nil {
 		return opErr
 	}
-	_, err = fmt.Fprintf(stdout, "已將帳號 %s 的經驗值調整為 %d（%s）\n", pos[0], exp, rules.VIPLevelForExp(exp).Name())
+	acc, err := st.GetAccount(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "已將帳號 %s 的經驗值調整為 %d（%s）\n", pos[0], exp, toRulesVIPLevel(acc.VIPLevel).Name())
 	return err
 }
 
@@ -664,7 +667,7 @@ func formatRoles(roles []store.Role) string {
 }
 
 func formatAccountVIP(acc store.Account) string {
-	lvl := rules.VIPLevelForExp(acc.Exp).Name()
+	lvl := toRulesVIPLevel(acc.VIPLevel).Name()
 	if acc.HasRole(store.RoleAdmin) {
 		return lvl + "/管理員"
 	}

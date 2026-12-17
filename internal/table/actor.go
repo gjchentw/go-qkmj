@@ -614,6 +614,9 @@ func (t *Table) handleAddBot(reqCtx, actorCtx context.Context, actorUsername str
 			Username:   id.Username,
 			OldBalance: reliefOutcome.OldBalance,
 			NewBalance: reliefOutcome.NewBalance,
+			ExpPenalty: reliefOutcome.ExpPenalty,
+			OldLevel:   reliefOutcome.OldLevel,
+			NewLevel:   reliefOutcome.NewLevel,
 		})
 	}
 

@@ -62,6 +62,7 @@ func (l *Lobby) handleServ(ctx context.Context, sessionID string, cmd ServComman
 		if hasFresh {
 			slot.account.Balance = freshAcc.Balance
 			slot.account.Exp = freshAcc.Exp
+			slot.account.VIPLevel = freshAcc.VIPLevel
 			slot.account.Roles = slices.Clone(freshAcc.Roles)
 		}
 		if slot.position != PositionIdle {
@@ -70,9 +71,9 @@ func (l *Lobby) handleServ(ctx context.Context, sessionID string, cmd ServComman
 		}
 
 		isAdmin := slot.account.HasRole(RoleAdmin)
-		if stakesErr := rules.ValidateServeStakes(slot.account.Exp, isAdmin, base, perFan); stakesErr != nil {
+		if stakesErr := rules.ValidateServeStakes(slot.account.VIPLevel, isAdmin, base, perFan); stakesErr != nil {
 			l.deliver(slot, NoticeEvent{
-				Text:    formatServeStakesError(slot.account.Exp, isAdmin, base, perFan, stakesErr),
+				Text:    formatServeStakesError(slot.account.VIPLevel, isAdmin, base, perFan, stakesErr),
 				IsError: true,
 			})
 			return
@@ -142,12 +143,12 @@ func (l *Lobby) handleServ(ctx context.Context, sessionID string, cmd ServComman
 	return opErr
 }
 
-func formatServeStakesError(exp int64, isAdmin bool, base, perFan int, err error) string {
+func formatServeStakesError(level rules.VIPLevel, isAdmin bool, base, perFan int, err error) string {
 	if errors.Is(err, rules.ErrStakesBelowMinimum) {
 		return fmt.Sprintf("底／台不得低於 %d/%d", rules.MinTableBase, rules.MinTablePerFan)
 	}
-	maxBase, maxPerFan := rules.ServeStakesCap(exp, isAdmin)
-	tierName := rules.VIPLevelForExp(exp).Name()
+	maxBase, maxPerFan := rules.ServeStakesCap(level, isAdmin)
+	tierName := level.Name()
 	if isAdmin {
 		tierName = "管理者"
 	}
@@ -261,6 +262,7 @@ func (l *Lobby) handleJoin(ctx context.Context, sessionID string, cmd JoinComman
 		if hasFresh {
 			slot.account.Balance = freshAcc.Balance
 			slot.account.Exp = freshAcc.Exp
+			slot.account.VIPLevel = freshAcc.VIPLevel
 			slot.account.Roles = slices.Clone(freshAcc.Roles)
 		}
 		if slot.position != PositionIdle {
@@ -274,8 +276,8 @@ func (l *Lobby) handleJoin(ctx context.Context, sessionID string, cmd JoinComman
 		}
 		tableBase, tablePerFan := entry.tbl.Stakes()
 		isAdmin := slot.account.HasRole(RoleAdmin)
-		if !rules.CanJoinStakes(slot.account.Exp, isAdmin, tableBase, tablePerFan) {
-			capB, capP, _ := rules.JoinStakesCap(slot.account.Exp, isAdmin)
+		if !rules.CanJoinStakes(slot.account.VIPLevel, isAdmin, tableBase, tablePerFan) {
+			capB, capP, _ := rules.JoinStakesCap(slot.account.VIPLevel, isAdmin)
 			l.deliver(slot, NoticeEvent{
 				Text: fmt.Sprintf("你的等級不夠，無法連往此桌（此桌底/台 %d/%d，你的進桌上限為 %d/%d）",
 					tableBase, tablePerFan, capB, capP),

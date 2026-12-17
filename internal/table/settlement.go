@@ -204,22 +204,23 @@ func (t *Table) grantPostCycleBotRelief(actorCtx context.Context) {
 			Username:   slot.identity.Username,
 			OldBalance: outcome.OldBalance,
 			NewBalance: outcome.NewBalance,
+			ExpPenalty: outcome.ExpPenalty,
+			OldLevel:   outcome.OldLevel,
+			NewLevel:   outcome.NewLevel,
 		})
 	}
 }
 
 func (t *Table) broadcastLevelUps(res SettlementResult) {
 	for _, seatOut := range res.Seats {
-		oldLv := rules.VIPLevelForExp(seatOut.OldExp)
-		newLv := rules.VIPLevelForExp(seatOut.NewExp)
-		if newLv <= oldLv {
+		if seatOut.NewLevel <= seatOut.OldLevel {
 			continue
 		}
 		t.broadcastEvent(LevelUpEvent{
 			Seat:     t.findSeatByUsername(seatOut.Username),
 			Username: seatOut.Username,
-			OldLevel: oldLv,
-			NewLevel: newLv,
+			OldLevel: seatOut.OldLevel,
+			NewLevel: seatOut.NewLevel,
 			NewExp:   seatOut.NewExp,
 		})
 	}

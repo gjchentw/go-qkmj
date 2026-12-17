@@ -95,10 +95,14 @@ func (f *fakeHandSettler) SettleHand(_ context.Context, req table.SettlementRequ
 		oldExp := f.expByUser[e.Username]
 		newExp := oldExp + e.ExpDelta
 		f.expByUser[e.Username] = newExp
+		oldLv := rules.VIPLevelForExp(oldExp)
+		newLv := rules.EvaluateVIPLevel(oldLv, newExp, 500000)
 		seats[i] = table.SettlementSeatOutcome{
 			Username: e.Username,
 			OldExp:   oldExp,
 			NewExp:   newExp,
+			OldLevel: oldLv,
+			NewLevel: newLv,
 		}
 	}
 	return table.SettlementResult{Seats: seats}, nil
@@ -1099,14 +1103,14 @@ func TestTable_CustomStakesAndImmediateLevelUpEvent(t *testing.T) {
 	}
 	if gotLevelUp.Seat != rules.Seat1 || gotLevelUp.Username != "Alice" ||
 		gotLevelUp.OldLevel != rules.VIPLevelGeneral || gotLevelUp.NewLevel != rules.VIPLevelTin ||
-		gotLevelUp.NewExp != 5005 {
-		t.Fatalf("LevelUpEvent = %+v, want Alice General->Tin exp=5005", *gotLevelUp)
+		gotLevelUp.NewExp != 5000 {
+		t.Fatalf("LevelUpEvent = %+v, want Alice General->Tin exp=5000", *gotLevelUp)
 	}
 
 	settler.mu.Lock()
 	reqs := append([]table.SettlementRequest(nil), settler.settlements...)
 	settler.mu.Unlock()
-	if len(reqs) != 1 || reqs[0].Entries[0].ExpDelta != 15 || reqs[0].Entries[1].ExpDelta != 5 {
+	if len(reqs) != 1 || reqs[0].Entries[0].ExpDelta != 10 || reqs[0].Entries[1].ExpDelta != 10 {
 		t.Fatalf("recorded settlement EXP deltas = %+v", reqs)
 	}
 }

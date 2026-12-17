@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/store"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
@@ -27,6 +28,13 @@ var (
 
 func newStoreAdapter(st *store.Store) *storeAdapter {
 	return &storeAdapter{st: st}
+}
+
+func toRulesVIPLevel(level int) rules.VIPLevel {
+	if level < int(rules.VIPLevelGeneral) || level > int(rules.VIPLevelGold) {
+		return rules.VIPLevelGeneral
+	}
+	return rules.VIPLevel(level)
 }
 
 func (a *storeAdapter) GetAccount(ctx context.Context, username string) (lobby.AccountInfo, error) {
@@ -53,6 +61,9 @@ func (a *storeAdapter) Authenticate(ctx context.Context, username, password, nod
 	return lobby.AuthOutcome{
 		Account:       toLobbyAccount(res.Account),
 		ReliefGranted: res.ReliefGranted,
+		ExpPenalty:    res.ExpPenalty,
+		OldVIPLevel:   toRulesVIPLevel(res.OldVIPLevel),
+		NewVIPLevel:   toRulesVIPLevel(res.NewVIPLevel),
 	}, nil
 }
 
@@ -154,6 +165,8 @@ func (a *storeAdapter) SettleHand(ctx context.Context, req table.SettlementReque
 			Username: s.Username,
 			OldExp:   s.OldExp,
 			NewExp:   s.NewExp,
+			OldLevel: toRulesVIPLevel(s.OldLevel),
+			NewLevel: toRulesVIPLevel(s.NewLevel),
 		}
 	}
 	return table.SettlementResult{Seats: seats}, nil
@@ -172,6 +185,9 @@ func (a *storeAdapter) GrantBotRelief(ctx context.Context, username string) (tab
 		Username:      res.Account.Username,
 		OldBalance:    int(res.OldBalance),
 		NewBalance:    int(res.Account.Balance),
+		ExpPenalty:    res.ExpPenalty,
+		OldLevel:      toRulesVIPLevel(res.OldVIPLevel),
+		NewLevel:      toRulesVIPLevel(res.NewVIPLevel),
 		ReliefGranted: res.ReliefGranted,
 	}, nil
 }
@@ -267,6 +283,7 @@ func toLobbyAccount(acc store.Account) lobby.AccountInfo {
 		Username:       acc.Username,
 		Balance:        acc.Balance,
 		Exp:            acc.Exp,
+		VIPLevel:       toRulesVIPLevel(acc.VIPLevel),
 		GamesPlayed:    acc.GamesPlayed,
 		SelfDrawWins:   acc.SelfDrawWins,
 		DiscardWins:    acc.DiscardWins,

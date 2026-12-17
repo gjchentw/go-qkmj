@@ -27,6 +27,8 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) (SettlementR
 
 	accountIDs := make([]int64, len(normalized.Entries))
 	oldExps := make([]int64, len(normalized.Entries))
+	oldLevels := make([]int, len(normalized.Entries))
+	newLevels := make([]int, len(normalized.Entries))
 	for i, entry := range normalized.Entries {
 		_, lower, uErr := ValidateUsername(entry.Username)
 		if uErr != nil {
@@ -38,6 +40,8 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) (SettlementR
 		}
 		accountIDs[i] = row.account.ID
 		oldExps[i] = row.account.Exp
+		oldLevels[i] = row.account.VIPLevel
+		newLevels[i] = evaluateVIPLevel(row.account.VIPLevel, row.account.Exp+entry.ExpDelta, row.account.Balance+entry.Delta)
 		normalized.Entries[i].Username = row.account.Username
 	}
 
@@ -58,6 +62,7 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) (SettlementR
 			query: `UPDATE accounts
 				SET balance = balance + ?,
 					exp = exp + ?,
+					vip_level = ?,
 					games_played = games_played + ?,
 					self_draw_wins = self_draw_wins + ?,
 					discard_wins = discard_wins + ?,
@@ -67,6 +72,7 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) (SettlementR
 			args: []any{
 				e.Delta,
 				e.ExpDelta,
+				newLevels[i],
 				boolToInt64(e.IncrementGames),
 				boolToInt64(e.SelfDrawWin),
 				boolToInt64(e.DiscardWin),
@@ -90,6 +96,8 @@ func (s *Store) SettleHand(ctx context.Context, req HandSettlement) (SettlementR
 			Username: e.Username,
 			OldExp:   oldExps[i],
 			NewExp:   oldExps[i] + e.ExpDelta,
+			OldLevel: oldLevels[i],
+			NewLevel: newLevels[i],
 		}
 	}
 	return SettlementResult{Seats: outcomes}, nil
