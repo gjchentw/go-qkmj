@@ -73,6 +73,7 @@ docker compose --profile ha up -d
 | `--node-name` | `QKMJ_NODE_NAME` | 隨機 Docker 風格名稱 | 顯示於歡迎畫面與 `/healthz` 的節點名稱 |
 | `--bootstrap-admin` | `QKMJ_BOOTSTRAP_ADMIN` | `""` | 啟動時將指定已存在帳號賦予 `admin` 權限 |
 | `--health-addr` | `QKMJ_HEALTH_ADDR` | `:8081` | HTTP `/healthz` 監聽位址（設為空字串停用） |
+| `--motd-file` | `QKMJ_MOTD_FILE` | `motd.txt` | 連線歡迎畫面下方之純文字 MOTD 公告檔路徑（預設隨 repo／映像附帶 `motd.txt`，每次新連線即時熱重載，上限 8 KiB／16 列；明確設為空字串停用） |
 
 ### 儲存後端（SQLite / rqlite）
 

@@ -46,6 +46,7 @@ type bridgeModelFactory func() (tea.Model, error)
 
 type bridgeConfig struct {
 	version             string
+	motdProvider        func() []string
 	logger              *slog.Logger
 	outputQueueSize     int
 	backpressureTimeout time.Duration
@@ -60,6 +61,14 @@ type BridgeOption func(*bridgeConfig) error
 func WithBridgeVersion(v string) BridgeOption {
 	return func(c *bridgeConfig) error {
 		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithBridgeMOTDProvider injects an optional callback supplying MOTD lines for the session.
+func WithBridgeMOTDProvider(fn func() []string) BridgeOption {
+	return func(c *bridgeConfig) error {
+		c.motdProvider = fn
 		return nil
 	}
 }
@@ -248,6 +257,7 @@ func NewTeaTerminal(parentCtx context.Context, client tui.LobbyClient, opts ...B
 	} else {
 		tuiOpts := []tui.Option{
 			tui.WithVersion(cfg.version),
+			tui.WithMOTDProvider(cfg.motdProvider),
 			tui.WithInitialSize(tui.ScreenCols, tui.ScreenRows),
 			tui.WithLogger(cfg.logger),
 		}

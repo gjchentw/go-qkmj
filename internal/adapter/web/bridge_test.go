@@ -876,3 +876,46 @@ func TestTeaTerminal_TelnetMode(t *testing.T) {
 		}
 	})
 }
+
+func TestTeaTerminal_MOTDProvider(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "web-motd-node"}
+	term, err := NewTeaTerminal(
+		t.Context(),
+		lb,
+		WithBridgeVersion("v1.0.0-web"),
+		WithBridgeMOTDProvider(func() []string { return []string{"WEB-BRIDGE-MOTD-99"} }),
+	)
+	if err != nil {
+		t.Fatalf("NewTeaTerminal: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = term.Close()
+		<-term.Done()
+	})
+
+	var seen []byte
+	buf := make([]byte, 4096)
+	deadline := time.After(4 * time.Second)
+	for !bytes.Contains(seen, []byte("WEB-BRIDGE-MOTD-99")) {
+		type readRes struct {
+			n   int
+			err error
+		}
+		ch := make(chan readRes, 1)
+		go func() {
+			rn, rerr := term.Read(buf)
+			ch <- readRes{n: rn, err: rerr}
+		}()
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				t.Fatalf("term.Read: %v", res.err)
+			}
+			seen = append(seen, buf[:res.n]...)
+		case <-deadline:
+			t.Fatalf("timed out waiting for bridge MOTD; saw %q", seen)
+		}
+	}
+}

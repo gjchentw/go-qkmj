@@ -162,6 +162,7 @@ type CellStyle struct {
 
 type config struct {
 	version       string
+	motdProvider  func() []string
 	colorLevel    ColorLevel
 	colorOverride bool
 	noColor       bool
@@ -181,6 +182,14 @@ type Option func(*config) error
 func WithVersion(v string) Option {
 	return func(c *config) error {
 		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithMOTDProvider injects an optional callback returning MOTD lines displayed below the welcome banner.
+func WithMOTDProvider(fn func() []string) Option {
+	return func(c *config) error {
+		c.motdProvider = fn
 		return nil
 	}
 }

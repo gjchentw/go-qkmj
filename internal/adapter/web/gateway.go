@@ -55,6 +55,7 @@ type HealthProvider func() HealthStatus
 type gatewayConfig struct {
 	addr                string
 	version             string
+	motdProvider        func() []string
 	tlsCertPath         string
 	tlsKeyPath          string
 	tlsHosts            []string
@@ -151,6 +152,14 @@ func WithAddr(addr string) Option {
 func WithVersion(v string) Option {
 	return func(c *gatewayConfig) error {
 		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithMOTDProvider injects an optional callback supplying MOTD lines for each new Web session.
+func WithMOTDProvider(fn func() []string) Option {
+	return func(c *gatewayConfig) error {
+		c.motdProvider = fn
 		return nil
 	}
 }
@@ -570,6 +579,7 @@ func (g *Gateway) newSessionWithInfo(info kittyd.SessionInfo) (kittyd.Terminal, 
 		context.Background(),
 		g.client,
 		WithBridgeVersion(g.cfg.version),
+		WithBridgeMOTDProvider(g.cfg.motdProvider),
 		WithBridgeLogger(g.cfg.logger),
 		WithBackpressureTimeout(g.cfg.backpressureTimeout),
 		WithTelnetMode(strings.EqualFold(info.Subprotocol, "telnet")),

@@ -36,6 +36,7 @@ services:
       QKMJ_WEB_TLS_HOSTS: ${QKMJ_WEB_TLS_HOSTS:-}
       QKMJ_WEB_ALLOWED_ORIGINS: ${QKMJ_WEB_ALLOWED_ORIGINS:-}
       QKMJ_HEALTH_ADDR: ":8081"
+      QKMJ_MOTD_FILE: ${QKMJ_MOTD_FILE:-/motd.txt}
     ports:
       - "2222:2222"
       - "8443:8443"
@@ -106,6 +107,7 @@ services:
       QKMJ_WEB_TLS_HOSTS: ${QKMJ_WEB_TLS_HOSTS:-}
       QKMJ_WEB_ALLOWED_ORIGINS: ${QKMJ_WEB_ALLOWED_ORIGINS:-}
       QKMJ_HEALTH_ADDR: ":8081"
+      QKMJ_MOTD_FILE: ${QKMJ_MOTD_FILE:-/motd.txt}
     ports:
       - "2223:2222"
       - "8444:8443"
@@ -130,6 +132,7 @@ services:
       QKMJ_WEB_TLS_HOSTS: ${QKMJ_WEB_TLS_HOSTS:-}
       QKMJ_WEB_ALLOWED_ORIGINS: ${QKMJ_WEB_ALLOWED_ORIGINS:-}
       QKMJ_HEALTH_ADDR: ":8081"
+      QKMJ_MOTD_FILE: ${QKMJ_MOTD_FILE:-/motd.txt}
     ports:
       - "2224:2222"
       - "8445:8443"

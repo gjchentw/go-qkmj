@@ -919,3 +919,39 @@ func TestGateway_SubprotocolsAndWaterballCompat(t *testing.T) {
 		}
 	})
 }
+
+func TestGateway_MOTDProvider(t *testing.T) {
+	t.Parallel()
+
+	lb := &stubLobbyClient{nodeName: "gw-motd-node"}
+	ctx := t.Context()
+	gw, err := NewGateway(
+		lb,
+		WithAddr("127.0.0.1:0"),
+		WithMOTDProvider(func() []string { return []string{"WEB-GW-MOTD-77"} }),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	if err := gw.Start(ctx); err != nil {
+		t.Fatalf("gw.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+			t.Errorf("gw.Shutdown: %v", shutErr)
+		}
+	})
+
+	dialer := insecureWSDialer()
+	conn, resp, err := dialer.DialContext(ctx, "wss://"+gw.Addr()+"/ws", nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("Dial /ws: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	readUntilContains(t, conn, "WEB-GW-MOTD-77")
+}

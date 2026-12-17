@@ -45,6 +45,7 @@ type modelFactoryFunc func(sess charmssh.Session, width, height int) (tea.Model,
 type config struct {
 	addr              string
 	version           string
+	motdProvider      func() []string
 	hostKeyPEM        []byte
 	maxSessions       int
 	idleTimeout       time.Duration
@@ -69,6 +70,14 @@ func WithAddr(addr string) Option {
 func WithVersion(v string) Option {
 	return func(c *config) error {
 		c.version = strings.TrimSpace(v)
+		return nil
+	}
+}
+
+// WithMOTDProvider injects an optional callback supplying MOTD lines for each new SSH session.
+func WithMOTDProvider(fn func() []string) Option {
+	return func(c *config) error {
+		c.motdProvider = fn
 		return nil
 	}
 }
@@ -393,6 +402,7 @@ func (g *Gateway) createSessionModel(sess charmssh.Session, width, height int) (
 	return tui.NewModel(
 		g.client,
 		tui.WithVersion(g.cfg.version),
+		tui.WithMOTDProvider(g.cfg.motdProvider),
 		tui.WithInitialSize(width, height),
 		tui.WithLogger(g.cfg.logger),
 	)

@@ -951,3 +951,93 @@ func TestRuntime_MaxBotsAndDisabledChatModel(t *testing.T) {
 		}
 	})
 }
+
+func TestParseConfig_MOTDFile(t *testing.T) {
+	t.Parallel()
+
+	cfgDefault, err := parseConfig(nil, mapLookupEnv(nil))
+	if err != nil {
+		t.Fatalf("parseConfig(default): %v", err)
+	}
+	if cfgDefault.motdFile != "motd.txt" {
+		t.Fatalf("default motdFile = %q, want %q", cfgDefault.motdFile, "motd.txt")
+	}
+
+	cfgEnv, err := parseConfig(nil, mapLookupEnv(map[string]string{"QKMJ_MOTD_FILE": "/etc/qkmj/motd.txt"}))
+	if err != nil {
+		t.Fatalf("parseConfig(env): %v", err)
+	}
+	if cfgEnv.motdFile != "/etc/qkmj/motd.txt" {
+		t.Fatalf("env motdFile = %q, want %q", cfgEnv.motdFile, "/etc/qkmj/motd.txt")
+	}
+
+	cfgEnvEmpty, err := parseConfig(nil, mapLookupEnv(map[string]string{"QKMJ_MOTD_FILE": ""}))
+	if err != nil {
+		t.Fatalf("parseConfig(env empty): %v", err)
+	}
+	if cfgEnvEmpty.motdFile != "" {
+		t.Fatalf("explicit empty env motdFile = %q, want empty", cfgEnvEmpty.motdFile)
+	}
+
+	cfgFlag, err := parseConfig([]string{"--motd-file=/tmp/custom.txt"}, mapLookupEnv(map[string]string{"QKMJ_MOTD_FILE": "/etc/qkmj/motd.txt"}))
+	if err != nil {
+		t.Fatalf("parseConfig(flag override): %v", err)
+	}
+	if cfgFlag.motdFile != "/tmp/custom.txt" {
+		t.Fatalf("flag motdFile = %q, want %q", cfgFlag.motdFile, "/tmp/custom.txt")
+	}
+}
+
+func TestFileMOTDProvider(t *testing.T) {
+	t.Parallel()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Empty path returns nil provider.
+	if p := newFileMOTDProvider("", logger); p != nil {
+		t.Fatal("expected nil provider for empty path")
+	}
+
+	motdPath := filepath.Join(t.TempDir(), "motd.txt")
+	provider := newFileMOTDProvider(motdPath, logger)
+
+	// Missing file returns nil safely.
+	if got := provider(); got != nil {
+		t.Fatalf("missing file returned %v, want nil", got)
+	}
+
+	// Write v1 and verify hot-reload.
+	if err := os.WriteFile(motdPath, []byte("第一版公告\r\n\t縮排列\r\n\r\n"), 0o600); err != nil {
+		t.Fatalf("write v1: %v", err)
+	}
+	got1 := provider()
+	if len(got1) != 2 || got1[0] != "第一版公告" || got1[1] != "  縮排列" {
+		t.Fatalf("v1 = %#v, want [第一版公告, '  縮排列']", got1)
+	}
+
+	// Overwrite with v2 containing ESC / NUL control bytes and > 16 lines.
+	var sb strings.Builder
+	sb.WriteString("第二版公告\x1b[31m\x00測試\n")
+	for range 20 {
+		sb.WriteString("extra line\n")
+	}
+	if err := os.WriteFile(motdPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatalf("write v2: %v", err)
+	}
+	got2 := provider()
+	if len(got2) != maxMOTDLines {
+		t.Fatalf("v2 len = %d, want %d", len(got2), maxMOTDLines)
+	}
+	if got2[0] != "第二版公告[31m測試" {
+		t.Fatalf("v2[0] = %q, want control bytes stripped", got2[0])
+	}
+
+	// Oversized file (> 8 KiB) is bounded cleanly.
+	if err := os.WriteFile(motdPath, []byte(strings.Repeat("A", maxMOTDBytes*2)), 0o600); err != nil {
+		t.Fatalf("write oversized: %v", err)
+	}
+	got3 := provider()
+	if len(got3) != 1 || len(got3[0]) != maxMOTDBytes {
+		t.Fatalf("oversized len = (%d, %d), want (1, %d)", len(got3), len(got3[0]), maxMOTDBytes)
+	}
+}

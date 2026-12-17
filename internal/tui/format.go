@@ -64,10 +64,8 @@ func PadRightWidth(s string, targetCols int, mode GlyphMode) string {
 // FormatWelcomeBanner returns the startup lines shown in the lobby message area before login.
 func FormatWelcomeBanner(version, nodeName string) []string {
 	return []string{
-		fmt.Sprintf("連往 go-qkmj 節點 [%s]", nodeName),
-		"歡迎來到 go-qkmj 台灣十六張麻將 " + version,
-		"致敬原作者 sywu (吳先祐 Shian-Yow Wu) QKMJ",
-		"專案原始碼：https://github.com/gjchentw/go-qkmj",
+		fmt.Sprintf("連往 go-qkmj 節點 [%s]  (%s)", nodeName, version),
+		"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
 	}
 }
 

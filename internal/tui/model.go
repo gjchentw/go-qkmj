@@ -163,7 +163,21 @@ func NewModel(client LobbyClient, opts ...Option) (*Model, error) {
 	for _, line := range FormatWelcomeBanner(cfg.version, client.NodeName()) {
 		m.appendMessage(line, false, false)
 	}
+	if cfg.motdProvider != nil {
+		if motdLines := cfg.motdProvider(); hasNonBlankLine(motdLines) {
+			m.appendMessage("", false, false)
+			for _, line := range motdLines {
+				m.appendMessage(line, false, false)
+			}
+		}
+	}
 	return m, nil
+}
+
+func hasNonBlankLine(lines []string) bool {
+	return slices.ContainsFunc(lines, func(line string) bool {
+		return strings.TrimSpace(line) != ""
+	})
 }
 
 // Close idempotently stops async event waiters, cancels in-flight auth RPCs,

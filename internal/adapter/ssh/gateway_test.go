@@ -634,3 +634,78 @@ func TestGateway_KeepAliveOptionsAndAbruptDisconnectCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestGateway_MOTDProvider(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	lb := &stubLobbyClient{nodeName: "ssh-motd-node"}
+	pemBytes, err := GenerateEd25519PEM()
+	if err != nil {
+		t.Fatalf("GenerateEd25519PEM: %v", err)
+	}
+	gw, err := NewGateway(
+		lb,
+		WithAddr("127.0.0.1:0"),
+		WithVersion("v1.0.0-ssh"),
+		WithHostKeyPEM(pemBytes),
+		WithMOTDProvider(func() []string { return []string{"SSH-MOTD-BANNER-42"} }),
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	if err := gw.Start(ctx); err != nil {
+		t.Fatalf("gw.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if shutErr := gw.Shutdown(shutCtx); shutErr != nil {
+			t.Errorf("gw.Shutdown: %v", shutErr)
+		}
+	})
+
+	c, _ := dialSSHCaptureFingerprint(t, gw.Addr())
+	defer func() { _ = c.Close() }()
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
+		t.Fatalf("RequestPty: %v", err)
+	}
+	stdout, err := s.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	if err := s.Shell(); err != nil {
+		t.Fatalf("Shell: %v", err)
+	}
+
+	gotCh := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(tmp)
+			if n > 0 {
+				buf.Write(tmp[:n])
+				if strings.Contains(buf.String(), "SSH-MOTD-BANNER-42") {
+					gotCh <- buf.String()
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-gotCh:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for SSH MOTD output")
+	}
+}

@@ -102,7 +102,7 @@ func TestRunLocalTUI_DeferredCloseAndCleanCancelExit(t *testing.T) {
 	defer lb.Close()
 
 	// Drive login through the tui.Model inside runner, then return context.Canceled without /quit.
-	err = runLocalTUI(ctx, lb, "v-test", emptyLookupEnv, logger, func(_ context.Context, _ *lobby.Lobby, m *tui.Model) error {
+	err = runLocalTUI(ctx, lb, "v-test", nil, emptyLookupEnv, logger, func(_ context.Context, _ *lobby.Lobby, m *tui.Model) error {
 		driveLocalTUIRegister(m, "LocalGuy", "SecretPass1!") //nolint:contextcheck // tea.Model.Update does not accept context.Context
 		sum, sumErr := lb.Summary(ctx)
 		if sumErr != nil || sum.OnlineCount != 1 {

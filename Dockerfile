@@ -35,6 +35,7 @@ LABEL org.opencontainers.image.title="go-qkmj" \
     org.opencontainers.image.created="${BUILD_DATE}"
 
 COPY --from=builder /out/qkmj /qkmj
+COPY motd.txt /motd.txt
 
 EXPOSE 2222 8443 8081
 

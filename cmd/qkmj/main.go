@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +96,7 @@ type appConfig struct {
 	webTLSHosts           []string
 	webAllowedOrigins     []string
 	healthAddr            string
+	motdFile              string
 	maxBots               int
 	geminiAPIKey          string
 	geminiDecisionModel   string
@@ -171,6 +173,12 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	defaultWebTLSHosts := strings.TrimSpace(getenv("QKMJ_WEB_TLS_HOSTS"))
 	defaultWebAllowedOrigins := strings.TrimSpace(getenv("QKMJ_WEB_ALLOWED_ORIGINS"))
 	defaultHealthAddr := cmp.Or(strings.TrimSpace(getenv("QKMJ_HEALTH_ADDR")), ":8081")
+	defaultMOTD := defaultMOTDFile
+	if lookupEnv != nil {
+		if rawMOTD, ok := lookupEnv("QKMJ_MOTD_FILE"); ok {
+			defaultMOTD = strings.TrimSpace(rawMOTD)
+		}
+	}
 	defaultMaxBots, err := parseIntRangeEnv("QKMJ_MAX_BOTS", getenv("QKMJ_MAX_BOTS"), bot.DefaultMaxBots, 0, bot.DefaultMaxBots)
 	if err != nil {
 		return appConfig{}, err
@@ -213,6 +221,7 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	fs.StringVar(&rawWebTLSHosts, "web-tls-hosts", defaultWebTLSHosts, "comma-separated extra SAN DNS/IP hosts for self-signed Web TLS cert")
 	fs.StringVar(&rawWebOrigins, "web-allowed-origins", defaultWebAllowedOrigins, "optional comma-separated WebSocket origin allowlist (default allows any origin)")
 	fs.StringVar(&cfg.healthAddr, "health-addr", defaultHealthAddr, "optional HTTP healthcheck listen address (empty to disable)")
+	fs.StringVar(&cfg.motdFile, "motd-file", defaultMOTD, "optional plain-text MOTD file hot-reloaded on each connection (empty to disable)")
 	fs.IntVar(&cfg.maxBots, "max-bots", defaultMaxBots, "maximum concurrent AI bots allowed across the node (0 disables AI, range 0..10)")
 	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
@@ -249,6 +258,7 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	cfg.webTLSHosts = splitEndpoints(rawWebTLSHosts)
 	cfg.webAllowedOrigins = splitEndpoints(rawWebOrigins)
 	cfg.healthAddr = strings.TrimSpace(cfg.healthAddr)
+	cfg.motdFile = strings.TrimSpace(cfg.motdFile)
 	cfg.geminiAPIKey = strings.TrimSpace(cfg.geminiAPIKey)
 	cfg.geminiDecisionModel = strings.TrimSpace(cfg.geminiDecisionModel)
 	cfg.geminiChatModel = strings.TrimSpace(cfg.geminiChatModel)
@@ -331,8 +341,9 @@ func runWithHooks(
 		hooks.readyLobby <- rt.lobby
 	}
 
+	motdProvider := newFileMOTDProvider(cfg.motdFile, logger)
 	if cfg.localTUI {
-		return runLocalTUI(runCtx, rt.lobby, info.version, lookupEnv, logger, hooks.runTUI)
+		return runLocalTUI(runCtx, rt.lobby, info.version, motdProvider, lookupEnv, logger, hooks.runTUI)
 	}
 
 	logger.Info("qkmj store ready",
@@ -343,7 +354,7 @@ func runWithHooks(
 		"ai_enabled", rt.aiEnabled,
 	)
 
-	gws, err := startGateways(runCtx, cfg, rt, info.version, logger)
+	gws, err := startGateways(runCtx, cfg, rt, info.version, motdProvider, logger)
 	if err != nil {
 		return err
 	}
@@ -459,6 +470,7 @@ func runLocalTUI(
 	ctx context.Context,
 	lb *lobby.Lobby,
 	appVersion string,
+	motdProvider func() []string,
 	lookupEnv envLookupFunc,
 	logger *slog.Logger,
 	runner func(ctx context.Context, lb *lobby.Lobby, m *tui.Model) error,
@@ -466,6 +478,7 @@ func runLocalTUI(
 	model, err := tui.NewModel(
 		lb,
 		tui.WithVersion(appVersion),
+		tui.WithMOTDProvider(motdProvider),
 		tui.WithNoColor(strings.TrimSpace(lookupEnvString(lookupEnv, "NO_COLOR")) != ""),
 		tui.WithLogger(logger),
 	)
@@ -516,7 +529,73 @@ func startLobby(
 	return lobby.NewLobby(ctx, adapter, opts...)
 }
 
-const sshHostKeyName = "ssh_host_ed25519"
+const (
+	sshHostKeyName  = "ssh_host_ed25519"
+	defaultMOTDFile = "motd.txt"
+	maxMOTDBytes    = 8192
+	maxMOTDLines    = 16
+)
+
+func newFileMOTDProvider(path string, logger *slog.Logger) func() []string {
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" {
+		return nil
+	}
+	cleanPath = filepath.Clean(cleanPath)
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return func() []string {
+		f, err := os.Open(cleanPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				logger.Debug("motd file not found; skipping", "path", cleanPath)
+			} else {
+				logger.Warn("failed to open motd file; skipping", "path", cleanPath, "err", err)
+			}
+			return nil
+		}
+		defer func() { _ = f.Close() }()
+
+		raw, err := io.ReadAll(io.LimitReader(f, maxMOTDBytes))
+		if err != nil {
+			logger.Warn("failed to read motd file; skipping", "path", cleanPath, "err", err)
+			return nil
+		}
+		normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		parts := strings.Split(normalized, "\n")
+		lines := make([]string, 0, min(len(parts), maxMOTDLines))
+		for _, part := range parts {
+			if len(lines) >= maxMOTDLines {
+				break
+			}
+			lines = append(lines, sanitizeMOTDLine(part))
+		}
+		for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+			lines = lines[:len(lines)-1]
+		}
+		if len(lines) == 0 {
+			return nil
+		}
+		return lines
+	}
+}
+
+func sanitizeMOTDLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteString("  ")
+		case r < 0x20 || r == 0x7F:
+			// Drop ASCII control characters including ESC (0x1B) and NUL (0x00).
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
 
 type gatewayHandles struct {
 	sshGW       *sshadapter.Gateway
@@ -546,6 +625,7 @@ func startGateways(
 	cfg appConfig,
 	rt runtimeHandles,
 	appVersion string,
+	motdProvider func() []string,
 	logger *slog.Logger,
 ) (gatewayHandles, error) {
 	var gws gatewayHandles
@@ -569,6 +649,7 @@ func startGateways(
 			rt.lobby,
 			sshadapter.WithAddr(cfg.sshAddr),
 			sshadapter.WithVersion(appVersion),
+			sshadapter.WithMOTDProvider(motdProvider),
 			sshadapter.WithHostKeyPEM(pemBytes),
 			sshadapter.WithLogger(logger),
 		)
@@ -591,6 +672,7 @@ func startGateways(
 		webOpts := []webadapter.Option{
 			webadapter.WithAddr(cfg.webAddr),
 			webadapter.WithVersion(appVersion),
+			webadapter.WithMOTDProvider(motdProvider),
 			webadapter.WithTLSCertFiles(cfg.webTLSCert, cfg.webTLSKey),
 			webadapter.WithTLSHosts(cfg.webTLSHosts...),
 			webadapter.WithAllowedOrigins(cfg.webAllowedOrigins...),

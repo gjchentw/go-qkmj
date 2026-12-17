@@ -102,8 +102,8 @@ func TestFormatLobbyEvents_AllQueryFormats(t *testing.T) {
 	t.Parallel()
 
 	gs := GlyphSetFor(GlyphModeNarrow)
-	if lines := FormatWelcomeBanner("v1.0.0", "calm-otter"); len(lines) < 3 || !strings.Contains(strings.Join(lines, "\n"), "calm-otter") {
-		t.Fatalf("welcome banner missing node name: %v", lines)
+	if lines := FormatWelcomeBanner("v1.0.0", "calm-otter"); len(lines) != 2 || !strings.Contains(strings.Join(lines, "\n"), "calm-otter") {
+		t.Fatalf("welcome banner = %v, want 2 lines containing node name", lines)
 	}
 
 	if lines := FormatHelpLines([]lobby.HelpEntry{{Command: "/help", Aliases: "/h", Description: "說明"}}); len(lines) < 3 {
@@ -268,5 +268,107 @@ func TestRenderLobbyCanvas_FrameNodeBadgeMessagesAndPromptCursor(t *testing.T) {
 	pagerCanvas, _, pcy := RenderLobbyCanvas(state)
 	if pcy != 23 || !strings.Contains(pagerCanvas.PlainRow(23, FrameCols), "下一頁") {
 		t.Fatalf("pager row 23 = %q (cy=%d)", pagerCanvas.PlainRow(23, FrameCols), pcy)
+	}
+}
+
+func TestFormatWelcomeBanner(t *testing.T) {
+	t.Parallel()
+
+	lines := FormatWelcomeBanner("v1.2.3", "calm-otter")
+	want := []string{
+		"連往 go-qkmj 節點 [calm-otter]  (v1.2.3)",
+		"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("FormatWelcomeBanner len = %d, want %d (%v)", len(lines), len(want), lines)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Fatalf("line[%d] = %q, want %q", i, lines[i], want[i])
+		}
+		for _, mode := range []GlyphMode{GlyphModeNarrow, GlyphModeWide} {
+			if w := StringDisplayWidth(lines[i], mode); w > LobbyMsgW {
+				t.Fatalf("line[%d] display width (%v) = %d, exceeds %d: %q", i, mode, w, LobbyMsgW, lines[i])
+			}
+		}
+	}
+	joined := strings.Join(lines, "\n")
+	for _, forbidden := range []string{"sywu", "吳先祐", "Shian-Yow"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("welcome banner must not mention %q: %q", forbidden, joined)
+		}
+	}
+}
+
+func TestNewModel_MOTDProvider(t *testing.T) {
+	t.Parallel()
+
+	const defaultMOTD = "※ 本站為開源重製作品，原始碼與 QKMJ 發展史：https://github.com/gjchentw/go-qkmj"
+
+	tests := []struct {
+		name     string
+		opt      Option
+		wantMsgs []string
+	}{
+		{
+			name: "unset_provider_has_no_extra_blank_line",
+			opt:  nil,
+			wantMsgs: []string{
+				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
+				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+			},
+		},
+		{
+			name: "nil_provider_func_has_no_extra_blank_line",
+			opt:  WithMOTDProvider(nil),
+			wantMsgs: []string{
+				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
+				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+			},
+		},
+		{
+			name: "blank_only_motd_skipped_without_blank_separator",
+			opt:  WithMOTDProvider(func() []string { return []string{"", "   "} }),
+			wantMsgs: []string{
+				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
+				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+			},
+		},
+		{
+			name: "non_empty_motd_appended_after_blank_separator",
+			opt:  WithMOTDProvider(func() []string { return []string{defaultMOTD, "維護公告"} }),
+			wantMsgs: []string{
+				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
+				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+				"",
+				defaultMOTD,
+				"維護公告",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := []Option{WithVersion("v1.0.0")}
+			if tc.opt != nil {
+				opts = append(opts, tc.opt)
+			}
+			client := newStubLobbyClient()
+			client.nodeName = "motd-node"
+			m, err := NewModel(client, opts...)
+			if err != nil {
+				t.Fatalf("NewModel: %v", err)
+			}
+			if len(m.messages) != len(tc.wantMsgs) {
+				t.Fatalf("messages len = %d, want %d (%+v)", len(m.messages), len(tc.wantMsgs), m.messages)
+			}
+			for i, want := range tc.wantMsgs {
+				if m.messages[i].Text != want {
+					t.Fatalf("messages[%d] = %q, want %q", i, m.messages[i].Text, want)
+				}
+			}
+		})
 	}
 }
