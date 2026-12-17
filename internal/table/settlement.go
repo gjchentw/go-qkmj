@@ -142,7 +142,9 @@ func (t *Table) persistSettlement(actorCtx context.Context, ev rules.HandSettled
 	req := t.buildSettlementRequest(ev)
 	settleCtx, cancel := context.WithTimeout(actorCtx, t.settleTimeout)
 	defer cancel()
+	start := time.Now()
 	res, err := t.settler.SettleHand(settleCtx, req)
+	t.metrics.ObserveHandSettlement(err == nil, time.Since(start))
 	if err != nil {
 		return SettlementResult{}, fmt.Errorf("settle hand %s: %w", req.HandID, err)
 	}

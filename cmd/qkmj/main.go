@@ -29,6 +29,7 @@ import (
 	webadapter "github.com/gjchentw/go-qkmj/internal/adapter/web"
 	"github.com/gjchentw/go-qkmj/internal/bot"
 	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/store"
 	"github.com/gjchentw/go-qkmj/internal/table"
 	"github.com/gjchentw/go-qkmj/internal/tui"
@@ -406,6 +407,7 @@ func runWithHooks(
 type runtimeHandles struct {
 	store     *store.Store
 	lobby     *lobby.Lobby
+	metrics   *metrics.Registry
 	botCount  int
 	aiEnabled bool
 }
@@ -445,7 +447,8 @@ func setupRuntime(
 		return runtimeHandles{}, err
 	}
 
-	lb, err := startLobby(context.WithoutCancel(runCtx), cfg, st, botFactory, runCancel, logger)
+	reg := metrics.NewRegistry()
+	lb, err := startLobby(context.WithoutCancel(runCtx), cfg, st, botFactory, reg, runCancel, logger)
 	if err != nil {
 		return runtimeHandles{}, fmt.Errorf("start lobby actor: %w", err)
 	}
@@ -453,6 +456,7 @@ func setupRuntime(
 	return runtimeHandles{
 		store:     st,
 		lobby:     lb,
+		metrics:   reg,
 		botCount:  len(bots),
 		aiEnabled: aiEnabled,
 	}, nil
@@ -549,6 +553,7 @@ func startLobby(
 	cfg appConfig,
 	st *store.Store,
 	botFactory table.BotFactory,
+	reg *metrics.Registry,
 	shutdownFn func(),
 	logger *slog.Logger,
 ) (*lobby.Lobby, error) {
@@ -558,6 +563,7 @@ func startLobby(
 		lobby.WithHandSettler(adapter),
 		lobby.WithBotReliefGranter(adapter),
 		lobby.WithBlockChecker(adapter),
+		lobby.WithMetrics(reg),
 		lobby.WithShutdownFunc(shutdownFn),
 		lobby.WithLogger(logger),
 	}
@@ -640,6 +646,7 @@ type gatewayHandles struct {
 	webGW       *webadapter.Gateway
 	healthSrv   *http.Server
 	healthErrCh <-chan error
+	stopProbe   func()
 	endpoints   readyEndpoints
 }
 
@@ -689,6 +696,7 @@ func startGateways(
 			sshadapter.WithVersion(appVersion),
 			sshadapter.WithMOTDProvider(motdProvider),
 			sshadapter.WithHostKeyPEM(pemBytes),
+			sshadapter.WithMetrics(rt.metrics),
 			sshadapter.WithLogger(logger),
 		)
 		if err != nil {
@@ -723,6 +731,7 @@ func startGateways(
 					AI:      aiStatus,
 				}
 			}),
+			webadapter.WithMetrics(rt.metrics),
 			webadapter.WithLogger(logger),
 		}
 		webGW, err := webadapter.NewGateway(rt.lobby, webOpts...)
@@ -737,7 +746,9 @@ func startGateways(
 		gws.endpoints.webCertFP = webGW.CertFingerprint()
 	}
 
-	srv, boundAddr, healthErrCh, err := startHealthServer(ctx, cfg, appVersion, rt.aiEnabled, logger)
+	gws.stopProbe = startStoreProbe(ctx, rt.store, rt.metrics, defaultStoreProbeInterval, defaultStoreProbeTimeout, logger)
+
+	srv, boundAddr, healthErrCh, err := startHealthServer(ctx, cfg, appVersion, rt.aiEnabled, rt.metrics, logger)
 	if err != nil {
 		return gatewayHandles{}, err
 	}
@@ -750,6 +761,10 @@ func startGateways(
 }
 
 func shutdownGateways(ctx context.Context, gws gatewayHandles) error {
+	if gws.stopProbe != nil {
+		gws.stopProbe()
+	}
+
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -956,7 +971,7 @@ func splitEndpoints(raw string) []string {
 	return out
 }
 
-func startHealthServer(ctx context.Context, cfg appConfig, appVersion string, aiEnabled bool, logger *slog.Logger) (srv *http.Server, boundAddr string, errCh <-chan error, err error) {
+func startHealthServer(ctx context.Context, cfg appConfig, appVersion string, aiEnabled bool, reg *metrics.Registry, logger *slog.Logger) (srv *http.Server, boundAddr string, errCh <-chan error, err error) {
 	ch := make(chan error, 1)
 	if cfg.healthAddr == "" {
 		return nil, "", ch, nil
@@ -985,6 +1000,9 @@ func startHealthServer(ctx context.Context, cfg appConfig, appVersion string, ai
 			logger.Warn("write healthz response failed", "err", encErr)
 		}
 	})
+	if reg != nil {
+		mux.Handle("GET /metrics", reg.Handler())
+	}
 
 	srv = &http.Server{
 		Handler:           mux,

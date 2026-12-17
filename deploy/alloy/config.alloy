@@ -1,0 +1,41 @@
+// Grafana Alloy configuration for go-qkmj + rqlite -> Grafana Cloud Prometheus remote_write.
+// Required environment variables (injected via compose.yaml):
+//   GRAFANA_CLOUD_PROM_URL   - e.g. https://prometheus-prod-XX-prod-XX.grafana.net/api/prom/push
+//   GRAFANA_CLOUD_PROM_USER  - Grafana Cloud Prometheus numeric Instance ID
+//   GRAFANA_CLOUD_API_TOKEN  - Grafana Cloud Access Policy Token with metrics:write scope
+
+prometheus.scrape "qkmj" {
+  targets = [
+    {"__address__" = "qkmj:8081", "instance" = "qkmj-node-1"},
+    // Uncomment when running with --profile ha:
+    // {"__address__" = "qkmj-2:8081", "instance" = "qkmj-node-2"},
+    // {"__address__" = "qkmj-3:8081", "instance" = "qkmj-node-3"},
+  ]
+  metrics_path    = "/metrics"
+  scrape_interval = "15s"
+  scrape_timeout  = "5s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.scrape "rqlite" {
+  targets = [
+    {"__address__" = "rqlite-1:4001", "instance" = "rqlite-1"},
+    // Uncomment when running with --profile ha:
+    // {"__address__" = "rqlite-2:4001", "instance" = "rqlite-2"},
+    // {"__address__" = "rqlite-3:4001", "instance" = "rqlite-3"},
+  ]
+  metrics_path    = "/metrics"
+  scrape_interval = "30s"
+  scrape_timeout  = "5s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_PROM_URL")
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_PROM_USER")
+      password = sys.env("GRAFANA_CLOUD_API_TOKEN")
+    }
+  }
+}

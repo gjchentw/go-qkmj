@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
 
@@ -208,6 +209,7 @@ type tableConfig struct {
 	settler       HandSettler
 	botFactory    BotFactory
 	botRelief     BotReliefGranter
+	metrics       *metrics.Registry
 	blockChecker  BlockChecker
 	clock         func() time.Time
 	handIDGen     HandIDGenerator
@@ -319,6 +321,14 @@ func WithHandIDGenerator(fn HandIDGenerator) Option {
 			return fmt.Errorf("hand id generator must not be nil: %w", ErrInvalidConfig)
 		}
 		c.handIDGen = fn
+		return nil
+	}
+}
+
+// WithMetrics injects an optional Prometheus metrics registry (nil disables recording).
+func WithMetrics(reg *metrics.Registry) Option {
+	return func(c *tableConfig) error {
+		c.metrics = reg
 		return nil
 	}
 }

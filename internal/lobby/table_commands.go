@@ -189,6 +189,9 @@ func (l *Lobby) buildTableOptions(note, password string, base, perFan int) []tab
 	if l.blockChecker != nil {
 		opts = append(opts, table.WithBlockChecker(l.blockChecker))
 	}
+	if l.metrics != nil {
+		opts = append(opts, table.WithMetrics(l.metrics))
+	}
 	opts = append(opts, l.tableOpts...)
 	return opts
 }

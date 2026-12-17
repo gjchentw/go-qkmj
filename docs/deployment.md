@@ -202,3 +202,12 @@ docker exec go-qkmj /qkmj mjrec resetpw alice
 
 > **維運提醒**：`resetpw`、`ban`、`list`、`show`、`logs` 可隨時安全執行；若欲對**正在線上**的玩家執行 `setmoney`、`setexp` 或 `delete`，建議先由線上管理員 `/kill <玩家>` 踢下線或於維護視窗操作，避免牌局結算覆寫剛調整的數值。
 
+---
+
+## 9. 可觀測性與 Grafana Cloud 串接
+
+`--health-addr`（預設 `:8081`）同時提供 `GET /healthz` 與 `GET /metrics`（Prometheus text exposition `0.0.4`），並於 `compose.yaml` 提供選用 `profiles: ["monitoring"]` 的 **Grafana Alloy** 服務。
+
+完整的 Grafana Cloud 憑證設定、啟動排錯，以及建議的**公開玩家熱度 Dashboard** 與**內部維運 Dashboard** PromQL，請見 [docs/observability.md](./observability.md)。
+
+

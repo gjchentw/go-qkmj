@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
@@ -70,6 +71,7 @@ type Lobby struct {
 	shutdownFn     func()
 	clock          func() time.Time
 	rngFactory     func() rand.Source
+	metrics        *metrics.Registry
 	logger         *slog.Logger
 
 	// Single-owner actor state (mutated strictly inside run goroutine).
@@ -121,6 +123,7 @@ func NewLobby(ctx context.Context, accounts AccountStore, opts ...Option) (*Lobb
 		shutdownFn:     cfg.shutdownFn,
 		clock:          cfg.clock,
 		rngFactory:     cfg.rngFactory,
+		metrics:        cfg.metrics,
 		logger:         cfg.logger,
 		sessionsByID:   make(map[string]*sessionSlot),
 		sessionsByUser: make(map[string]*sessionSlot),
@@ -175,6 +178,7 @@ func (l *Lobby) shutdownAll() {
 	}
 	clear(l.sessionsByID)
 	clear(l.sessionsByUser)
+	l.metrics.SetLobbyHumanSessionsActive(0)
 
 	tables := make([]*table.Table, 0, len(l.tablesByID))
 	for _, entry := range l.tablesByID {
@@ -450,6 +454,7 @@ func (l *Lobby) registerSession(
 		}
 		l.sessionsByID[id] = slot
 		l.sessionsByUser[lower] = slot
+		l.metrics.SetLobbyHumanSessionsActive(int64(len(l.sessionsByID)))
 		sess = newClientSession(id, acc.Username, ch)
 	}); err != nil {
 		return nil, err
@@ -466,6 +471,7 @@ func (l *Lobby) removeSessionLocked(slot *sessionSlot, reason DisconnectReason, 
 	if cur, ok := l.sessionsByUser[slot.lower]; ok && cur.id == slot.id {
 		delete(l.sessionsByUser, slot.lower)
 	}
+	l.metrics.SetLobbyHumanSessionsActive(int64(len(l.sessionsByID)))
 
 	var cleanup *detachCleanup
 	if slot.tableID != "" {

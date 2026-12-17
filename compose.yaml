@@ -139,6 +139,21 @@ services:
       - "8083:8081"
     restart: unless-stopped
 
+  alloy:
+    image: grafana/alloy:v1.8.3
+    profiles: ["monitoring"]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+    environment:
+      GRAFANA_CLOUD_PROM_URL: ${GRAFANA_CLOUD_PROM_URL:-}
+      GRAFANA_CLOUD_PROM_USER: ${GRAFANA_CLOUD_PROM_USER:-}
+      GRAFANA_CLOUD_API_TOKEN: ${GRAFANA_CLOUD_API_TOKEN:-}
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+    restart: unless-stopped
+
 volumes:
   rqlite1-data:
   rqlite2-data:

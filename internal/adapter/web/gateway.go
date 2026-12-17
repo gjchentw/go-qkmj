@@ -22,6 +22,7 @@ import (
 	"github.com/gjchentw/go-kittyd/pkg/kittyd"
 	"github.com/gorilla/websocket"
 
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
@@ -68,6 +69,7 @@ type gatewayConfig struct {
 	writeTimeout        time.Duration
 	ui                  kittyd.UIConfig
 	healthProvider      HealthProvider
+	metrics             *metrics.Registry
 	logger              *slog.Logger
 }
 
@@ -335,6 +337,14 @@ func WithHealthProvider(fn HealthProvider) Option {
 	}
 }
 
+// WithMetrics injects an optional Prometheus metrics registry (nil disables recording).
+func WithMetrics(reg *metrics.Registry) Option {
+	return func(c *gatewayConfig) error {
+		c.metrics = reg
+		return nil
+	}
+}
+
 // WithLogger injects a structured logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *gatewayConfig) error {
@@ -416,6 +426,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		stopCh:     make(chan struct{}),
 		serveErrCh: make(chan error, 1),
 	}
+	cfg.metrics.SetWebSessionsCapacity(cfg.maxSessions)
 
 	kittydPing := cfg.pingInterval
 	if kittydPing == 0 {
@@ -590,9 +601,11 @@ func (g *Gateway) newSessionWithInfo(info kittyd.SessionInfo) (kittyd.Terminal, 
 		return nil, err
 	}
 
+	g.cfg.metrics.AddWebSessionsActive(1)
 	go func() {
 		defer func() {
 			g.activeCount.Add(-1)
+			g.cfg.metrics.AddWebSessionsActive(-1)
 			g.sessionsWG.Done()
 		}()
 		select {

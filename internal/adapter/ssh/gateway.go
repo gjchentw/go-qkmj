@@ -22,6 +22,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/gjchentw/go-qkmj/internal/lobby"
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
@@ -51,6 +52,7 @@ type config struct {
 	idleTimeout       time.Duration
 	keepAliveInterval time.Duration
 	keepAliveTimeout  time.Duration
+	metrics           *metrics.Registry
 	logger            *slog.Logger
 	modelFactory      modelFactoryFunc
 }
@@ -139,6 +141,14 @@ func WithKeepAliveTimeout(d time.Duration) Option {
 	}
 }
 
+// WithMetrics injects an optional Prometheus metrics registry (nil disables recording).
+func WithMetrics(reg *metrics.Registry) Option {
+	return func(c *config) error {
+		c.metrics = reg
+		return nil
+	}
+}
+
 // WithLogger injects a structured logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) error {
@@ -218,6 +228,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 		stopCh:      make(chan struct{}),
 		serveErrCh:  make(chan error, 1),
 	}
+	cfg.metrics.SetSSHSessionsCapacity(cfg.maxSessions)
 
 	sshOpts := []charmssh.Option{
 		wish.WithAddress(cfg.addr),
@@ -508,9 +519,11 @@ func (g *Gateway) sessionLimitMiddleware() wish.Middleware {
 				}
 				return
 			}
+			g.cfg.metrics.AddSSHSessionsActive(1)
 			g.sessionsWG.Add(1)
 			defer func() {
 				g.activeCount.Add(-1)
+				g.cfg.metrics.AddSSHSessionsActive(-1)
 				g.sessionsWG.Done()
 			}()
 			next(sess)

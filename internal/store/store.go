@@ -149,6 +149,14 @@ func openWithExecutor(ctx context.Context, exec executor, cfg storeConfig) (*Sto
 	return &Store{exec: exec, cfg: cfg}, nil
 }
 
+// Ping verifies backend reachability with a lightweight SELECT 1 probe.
+func (s *Store) Ping(ctx context.Context) error {
+	if _, err := s.exec.Query(ctx, stmt{query: "SELECT 1"}); err != nil {
+		return fmt.Errorf("ping store: %w", err)
+	}
+	return nil
+}
+
 // Close releases underlying database or HTTP resources.
 func (s *Store) Close() error {
 	return s.exec.Close()

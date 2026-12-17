@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/rules"
 	"github.com/gjchentw/go-qkmj/internal/table"
 )
@@ -390,6 +391,7 @@ type lobbyConfig struct {
 	shutdownFn     func()
 	clock          func() time.Time
 	rngFactory     func() rand.Source
+	metrics        *metrics.Registry
 	logger         *slog.Logger
 }
 
@@ -521,6 +523,14 @@ func WithRNGFactory(fn func() rand.Source) Option {
 			return fmt.Errorf("rng factory must not be nil: %w", ErrInvalidConfig)
 		}
 		c.rngFactory = fn
+		return nil
+	}
+}
+
+// WithMetrics injects an optional Prometheus metrics registry (nil disables recording).
+func WithMetrics(reg *metrics.Registry) Option {
+	return func(c *lobbyConfig) error {
+		c.metrics = reg
 		return nil
 	}
 }

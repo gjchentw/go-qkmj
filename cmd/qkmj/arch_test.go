@@ -21,23 +21,25 @@ func TestArchitecture_LayeringAndFrameworkBoundaries(t *testing.T) {
 
 	// Allowed internal/* imports per relative package under internal/.
 	allowedInternalImports := map[string][]string{
+		"metrics":     nil,
 		"rules":       nil,
 		"store":       nil,
-		"table":       {"rules"},
+		"table":       {"rules", "metrics"},
 		"bot":         {"rules", "table"},
-		"lobby":       {"rules", "table"},
+		"lobby":       {"rules", "table", "metrics"},
 		"tui":         {"rules", "table", "lobby"},
-		"adapter/ssh": {"rules", "table", "lobby", "tui"},
-		"adapter/web": {"rules", "table", "lobby", "tui"},
+		"adapter/ssh": {"rules", "table", "lobby", "tui", "metrics"},
+		"adapter/web": {"rules", "table", "lobby", "tui", "metrics"},
 	}
 
 	// Core layers that must never depend on HTTP/WebSocket/SSH/TUI presentation frameworks.
 	corePackages := map[string]bool{
-		"rules": true,
-		"store": true,
-		"table": true,
-		"bot":   true,
-		"lobby": true,
+		"metrics": true,
+		"rules":   true,
+		"store":   true,
+		"table":   true,
+		"bot":     true,
+		"lobby":   true,
 	}
 
 	forbiddenCoreFrameworks := []string{
@@ -137,7 +139,7 @@ func TestArchitecture_LayeringAndFrameworkBoundaries(t *testing.T) {
 		t.Fatalf("WalkDir(%s): %v", internalRoot, err)
 	}
 
-	for _, required := range []string{"rules", "store", "table", "bot", "lobby", "tui", "adapter/ssh", "adapter/web"} {
+	for _, required := range []string{"metrics", "rules", "store", "table", "bot", "lobby", "tui", "adapter/ssh", "adapter/web"} {
 		if seenPackages[required] == 0 {
 			t.Errorf("expected at least one non-test .go file in internal/%s, found 0", required)
 		}

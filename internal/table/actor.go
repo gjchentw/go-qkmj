@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gjchentw/go-qkmj/internal/metrics"
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
 
@@ -49,23 +50,28 @@ type Table struct {
 	blockChecker  BlockChecker
 	clock         func() time.Time
 	handIDGen     HandIDGenerator
+	metrics       *metrics.Registry
 	logger        *slog.Logger
 
 	// Actor-owned mutable state (accessed exclusively by the single run goroutine).
-	state            State
-	note             string
-	muted            bool
-	hostUsername     string
-	seats            [5]*seatSlot
-	kickedUsers      map[string]struct{}
-	match            *rules.MatchEngine
-	handSeq          uint64
-	handID           string
-	turnStartedAt    time.Time
-	cycleStartedAt   time.Time
-	pendingSlowSeats []rules.Seat
-	autoPlayTimer    *time.Timer
-	autoPlayCh       <-chan time.Time
+	state               State
+	note                string
+	muted               bool
+	hostUsername        string
+	seats               [5]*seatSlot
+	kickedUsers         map[string]struct{}
+	match               *rules.MatchEngine
+	handSeq             uint64
+	handID              string
+	turnStartedAt       time.Time
+	cycleStartedAt      time.Time
+	pendingSlowSeats    []rules.Seat
+	autoPlayTimer       *time.Timer
+	autoPlayCh          <-chan time.Time
+	reportedTableActive bool
+	reportedTableState  metrics.TableState
+	reportedHumans      int64
+	reportedBots        int64
 
 	cmdCh    chan func(context.Context)
 	cancel   context.CancelFunc
@@ -126,6 +132,7 @@ func NewTable(
 		blockChecker:  cfg.blockChecker,
 		clock:         cfg.clock,
 		handIDGen:     cfg.handIDGen,
+		metrics:       cfg.metrics,
 		logger:        cfg.logger,
 		state:         StateOpen,
 		note:          cfg.note,
@@ -139,6 +146,7 @@ func NewTable(
 		done:          make(chan struct{}),
 	}
 	t.seats[rules.Seat1] = hostSlot
+	t.syncMetrics()
 
 	go t.run(actorCtx)
 
@@ -178,6 +186,8 @@ func (t *Table) run(ctx context.Context) {
 				t.seats[s] = nil
 			}
 		}
+		t.state = StateDissolved
+		t.syncMetrics()
 		// Stage 3: Stop and release all remaining bots without holding the actor loop.
 		for _, bot := range botsToRelease {
 			t.stopAndReleaseBot(bot)
@@ -201,6 +211,7 @@ func (t *Table) run(ctx context.Context) {
 			if t.state != StateDissolved {
 				t.flushSlowConsumers(ctx)
 			}
+			t.syncMetrics()
 			if t.state == StateDissolved {
 				return
 			}
@@ -209,10 +220,67 @@ func (t *Table) run(ctx context.Context) {
 			if t.state != StateDissolved {
 				t.flushSlowConsumers(ctx)
 			}
+			t.syncMetrics()
 			if t.state == StateDissolved {
 				return
 			}
 		}
+	}
+}
+
+func toMetricsTableState(s State) metrics.TableState {
+	switch s {
+	case StateOpen:
+		return metrics.TableStateOpen
+	case StatePlaying:
+		return metrics.TableStatePlaying
+	case StateDissolved, StateUnknown:
+		return metrics.TableStateOther
+	default:
+		return metrics.TableStateOther
+	}
+}
+
+func (t *Table) syncMetrics() {
+	if t.metrics == nil {
+		return
+	}
+	active := t.state != StateDissolved
+	curState := toMetricsTableState(t.state)
+
+	switch {
+	case !t.reportedTableActive && active:
+		t.metrics.AddTablesActive(curState, 1)
+		t.reportedTableActive = true
+		t.reportedTableState = curState
+	case t.reportedTableActive && !active:
+		t.metrics.AddTablesActive(t.reportedTableState, -1)
+		t.reportedTableActive = false
+	case t.reportedTableActive && t.reportedTableState != curState:
+		t.metrics.AddTablesActive(t.reportedTableState, -1)
+		t.metrics.AddTablesActive(curState, 1)
+		t.reportedTableState = curState
+	}
+
+	var humans, bots int64
+	for _, s := range rules.AllSeats {
+		slot := t.seats[s]
+		if slot == nil {
+			continue
+		}
+		if slot.identity.IsBot {
+			bots++
+		} else {
+			humans++
+		}
+	}
+	if delta := humans - t.reportedHumans; delta != 0 {
+		t.metrics.AddTableSeatsOccupied(metrics.SeatKindHuman, delta)
+		t.reportedHumans = humans
+	}
+	if delta := bots - t.reportedBots; delta != 0 {
+		t.metrics.AddTableSeatsOccupied(metrics.SeatKindBot, delta)
+		t.reportedBots = bots
 	}
 }
 
@@ -234,6 +302,7 @@ func (t *Table) do(ctx context.Context, fn func(actorCtx context.Context)) error
 	wrapped := func(actorCtx context.Context) {
 		defer close(done)
 		fn(actorCtx)
+		t.syncMetrics()
 	}
 
 	select {
