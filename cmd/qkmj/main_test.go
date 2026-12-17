@@ -17,6 +17,7 @@ import (
 
 	"github.com/gjchentw/go-qkmj/internal/bot"
 	"github.com/gjchentw/go-qkmj/internal/store"
+	"github.com/gjchentw/go-qkmj/internal/tui"
 )
 
 func TestParseConfig_FlagsEnvDefaultsAndRandomNodeName(t *testing.T) {
@@ -1039,5 +1040,26 @@ func TestFileMOTDProvider(t *testing.T) {
 	got3 := provider()
 	if len(got3) != 1 || len(got3[0]) != maxMOTDBytes {
 		t.Fatalf("oversized len = (%d, %d), want (1, %d)", len(got3), len(got3[0]), maxMOTDBytes)
+	}
+}
+
+func TestDefaultMOTDFile_FitsLobbyWidth(t *testing.T) {
+	t.Parallel()
+
+	provider := newFileMOTDProvider(filepath.Join("..", "..", defaultMOTDFile), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	got := provider()
+	want := []string{
+		"※ 本站為重製 QKMJ，原始碼與 QKMJ 發展史：",
+		"https://github.com/gjchentw/go-qkmj",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("default motd.txt = %#v, want %#v", got, want)
+	}
+	for i, line := range got {
+		for _, mode := range []tui.GlyphMode{tui.GlyphModeNarrow, tui.GlyphModeWide} {
+			if w := tui.StringDisplayWidth(line, mode); w > tui.LobbyMsgW {
+				t.Fatalf("motd.txt line[%d] width (%v) = %d, exceeds %d: %q", i, mode, w, tui.LobbyMsgW, line)
+			}
+		}
 	}
 }

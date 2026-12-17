@@ -1,1 +1,2 @@
-※ 本站為開源重製作品，原始碼與 QKMJ 發展史：https://github.com/gjchentw/go-qkmj
+※ 本站為重製 QKMJ，原始碼與 QKMJ 發展史：
+https://github.com/gjchentw/go-qkmj
