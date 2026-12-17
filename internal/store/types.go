@@ -166,11 +166,14 @@ const (
 	ModActionUnban
 	ModActionAssignRole
 	ModActionRevokeRole
+	ModActionResetPassword
+	ModActionSetBalance
+	ModActionSetExp
 )
 
 // Valid reports whether a is a known moderation action.
 func (a ModerationAction) Valid() bool {
-	return a >= ModActionBan && a <= ModActionRevokeRole
+	return a >= ModActionBan && a <= ModActionSetExp
 }
 
 // String returns the canonical database action name.
@@ -184,6 +187,12 @@ func (a ModerationAction) String() string {
 		return "assign_role"
 	case ModActionRevokeRole:
 		return "revoke_role"
+	case ModActionResetPassword:
+		return "reset_password"
+	case ModActionSetBalance:
+		return "set_balance"
+	case ModActionSetExp:
+		return "set_exp"
 	case ModActionUnknown:
 		return "unknown"
 	default:
@@ -202,9 +211,25 @@ func ParseModerationAction(s string) (ModerationAction, error) {
 		return ModActionAssignRole, nil
 	case "revoke_role":
 		return ModActionRevokeRole, nil
+	case "reset_password":
+		return ModActionResetPassword, nil
+	case "set_balance":
+		return ModActionSetBalance, nil
+	case "set_exp":
+		return ModActionSetExp, nil
 	default:
 		return ModActionUnknown, fmt.Errorf("moderation action %q: %w", s, ErrInvalidAction)
 	}
+}
+
+// AccountFilter specifies optional filtering criteria for Store.ListAccounts.
+type AccountFilter struct {
+	MinBalance  *int64
+	MaxBalance  *int64
+	MinGames    *int64
+	OnlyBanned  bool
+	IncludeBots bool
+	Limit       int
 }
 
 // ReadConsistency controls rqlite query read consistency level.

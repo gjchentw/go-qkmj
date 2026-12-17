@@ -342,6 +342,9 @@ func runWithHooks(
 	info buildInfo,
 	hooks startupHooks,
 ) error {
+	if len(args) > 0 && args[0] == "mjrec" {
+		return runMJRec(ctx, args[1:], lookupEnv, stdout)
+	}
 	cfg, err := parseConfig(args, lookupEnv)
 	if err != nil {
 		return err

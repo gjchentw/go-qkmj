@@ -158,3 +158,47 @@ location / {
 
 - 建議僅於內網暴露 `:8081`，作為 Kubernetes `readinessProbe`／`livenessProbe` 或 Docker Compose `healthcheck` 目標。
 - Web 閘道預設限制單節點最高同時在線 **256** 個互動工作階段，並針對慢速消費者啟用有界輸出佇列與背壓剔除（預設逾時 `5s`），防止單一異常連線耗盡伺服器記憶體。
+
+---
+
+## 五、離線／遠端帳號管理工具（`qkmj mjrec`）
+
+致敬原版 QKMJ 的 `mjrec` 管理工具，`go-qkmj` 直接內建 `qkmj mjrec` CLI 子指令，共用 `QKMJ_STORE_DRIVER`、`QKMJ_STORE_DSN`、`QKMJ_RQLITE_CONSISTENCY` 環境變數與對應旗標，同時支援本機 SQLite 與遠端 `rqlite` 叢集，且不會啟動任何網路監聽埠：
+
+```bash
+# 查看所有子指令說明
+./bin/qkmj mjrec help
+
+# 查詢高籌碼帳號或目前被封鎖的帳號（預設排除內建 AI 機器人 QKMJ0..QKMJ9）
+./bin/qkmj mjrec list --min-balance 50000
+./bin/qkmj mjrec list --banned
+
+# 檢視單一帳號詳細戰績、VIP 等級與近期稽核紀錄
+./bin/qkmj mjrec show alice
+
+# 協助忘記密碼的玩家重設密碼（未指定 --password 時以 crypto/rand 產生 12 字元臨時密碼並輸出一次）
+./bin/qkmj mjrec resetpw alice
+./bin/qkmj mjrec resetpw alice --password newTempPass123
+
+# 調整籌碼／經驗值（含稽核日誌）
+./bin/qkmj mjrec setmoney alice 50000 --reason "異常回補"
+./bin/qkmj mjrec setexp alice 10000 --reason "資料校正"
+
+# 離線管理角色、封鎖與稽核日誌
+./bin/qkmj mjrec role add alice moderator --reason "值班管理員"
+./bin/qkmj mjrec ban baduser --duration 7d --reason "惡意洗版"
+./bin/qkmj mjrec unban baduser
+./bin/qkmj mjrec logs --limit 20
+
+# 刪除真人帳號與關聯資料（強制 --yes 防誤刪；禁止刪除內建機器人）
+./bin/qkmj mjrec delete olduser --yes
+```
+
+在 Docker／`rqlite` 環境中可直接透過 `docker exec` 執行：
+
+```bash
+docker exec go-qkmj /qkmj mjrec resetpw alice
+```
+
+> **維運提醒**：`resetpw`、`ban`、`list`、`show`、`logs` 可隨時安全執行；若欲對**正在線上**的玩家執行 `setmoney`、`setexp` 或 `delete`，建議先由線上管理員 `/kill <玩家>` 踢下線或於維護視窗操作，避免牌局結算覆寫剛調整的數值。
+

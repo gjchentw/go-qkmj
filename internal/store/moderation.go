@@ -198,36 +198,7 @@ func (s *Store) ListModerationLogs(ctx context.Context, targetUsername string, l
 	if err != nil {
 		return nil, fmt.Errorf("list moderation logs for %q: %w", target.account.Username, err)
 	}
-
-	out := make([]ModerationLog, 0, len(rows))
-	for _, r := range rows {
-		act, err := ParseModerationAction(toString(r[5]))
-		if err != nil {
-			return nil, err
-		}
-		var expiresAt *time.Time
-		if ts, ok, tsErr := parseOptionalTime(r[7]); tsErr != nil {
-			return nil, tsErr
-		} else if ok {
-			expiresAt = &ts
-		}
-		createdAt, err := toRequiredTime(r[8])
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ModerationLog{
-			ID:              toInt64(r[0]),
-			ActorAccountID:  toInt64(r[1]),
-			ActorUsername:   toString(r[2]),
-			TargetAccountID: toInt64(r[3]),
-			TargetUsername:  toString(r[4]),
-			Action:          act,
-			Reason:          toString(r[6]),
-			ExpiresAt:       expiresAt,
-			CreatedAt:       createdAt,
-		})
-	}
-	return out, nil
+	return decodeModerationLogRows(rows)
 }
 
 func (s *Store) authorizeModeration(ctx context.Context, actorUsername, targetUsername string, required Permission) (actor, target Account, err error) {
