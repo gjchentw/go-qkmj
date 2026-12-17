@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -30,6 +31,14 @@ const (
 	DefaultBotReplyDelay = 1500 * time.Millisecond
 	// DefaultActionSubmitTimeout bounds each SubmitAction / SendChat call back into Table Actor.
 	DefaultActionSubmitTimeout = 3 * time.Second
+	// DefaultThinkScale scales human-like thinking cooldowns (1.0 = ~3/4 human speed; 0 disables delays).
+	DefaultThinkScale = 1.0
+	// MaxThinkScale is the maximum multiplier accepted by WithThinkScale.
+	MaxThinkScale = 3.0
+	// DefaultBanterWaitTimeout caps how long a bot waits for its own in-flight banter before acting.
+	DefaultBanterWaitTimeout = 4 * time.Second
+	// DefaultPostBanterBeat adds a short natural beat after a bot's own chat lands before submitting its action.
+	DefaultPostBanterBeat = 400 * time.Millisecond
 )
 
 type botConfig struct {
@@ -40,6 +49,8 @@ type botConfig struct {
 	maxBotChatChain     int
 	botReplyProbability float64
 	botReplyDelay       time.Duration
+	thinkScale          float64
+	banterWaitTimeout   time.Duration
 	includeHints        bool
 	actionTimeout       time.Duration
 	clock               func() time.Time
@@ -167,6 +178,30 @@ func WithBanterRNG(src rand.Source) Option {
 	}
 }
 
+// WithThinkScale sets the multiplier applied to human-like thinking cooldowns and post-banter beats.
+// Valid range is [0, MaxThinkScale]; 0 disables all thinking and post-banter delays (ideal for fast tests).
+func WithThinkScale(scale float64) Option {
+	return func(c *botConfig) error {
+		if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0 || scale > MaxThinkScale {
+			return fmt.Errorf("think scale %v must be within [0, %v]: %w", scale, MaxThinkScale, ErrInvalidConfig)
+		}
+		c.thinkScale = scale
+		return nil
+	}
+}
+
+// WithBanterWaitTimeout sets the maximum duration a bot waits for its own in-flight banter before acting.
+// Set 0 to disable pre-action banter waiting; negative values return ErrInvalidConfig.
+func WithBanterWaitTimeout(d time.Duration) Option {
+	return func(c *botConfig) error {
+		if d < 0 {
+			return fmt.Errorf("banter wait timeout %v must not be negative: %w", d, ErrInvalidConfig)
+		}
+		c.banterWaitTimeout = d
+		return nil
+	}
+}
+
 // WithBotLogger injects a structured logger for operational diagnostics.
 func WithBotLogger(logger *slog.Logger) Option {
 	return func(c *botConfig) error {
@@ -184,11 +219,14 @@ type banterJob struct {
 	bypassCooldown bool
 	expectedStreak int
 	ctx            BanterContext
+	done           chan struct{}
+	finish         func()
+	sent           *atomic.Bool
 }
 
 // Bot implements table.BotHandle using at most two bounded goroutines:
 // a synchronous eventLoop for gameplay decisions and an isolated async banterLoop
-// fed via a capacity-1 replace-latest channel so LLM banter never blocks tile play.
+// fed via a capacity-1 replace-latest channel with bounded pre-action alignment.
 type Bot struct {
 	identity            table.PlayerIdentity
 	persona             Persona
@@ -200,15 +238,23 @@ type Bot struct {
 	maxBotChatChain     int
 	botReplyProbability float64
 	botReplyDelay       time.Duration
+	thinkScale          float64
+	banterWaitTimeout   time.Duration
 	includeHints        bool
 	actionTimeout       time.Duration
 	clock               func() time.Time
 	rng                 rand.Source
+	thinkRNG            *rand.Rand
 	logger              *slog.Logger
 
 	muted         atomic.Bool
 	botChatStreak atomic.Int64
+	banterRunning atomic.Bool
 	banterCh      chan banterJob
+
+	banterMu         sync.Mutex
+	activeBanterDone chan struct{}
+	activeBanterSent *atomic.Bool
 
 	mu       sync.Mutex
 	started  bool
@@ -229,6 +275,7 @@ func NewBot(identity table.PlayerIdentity, policy DecisionPolicy, opts ...Option
 	}
 	identity.IsBot = true
 
+	nowSeed := uint64(time.Now().UnixNano())
 	cfg := botConfig{
 		banterCooldown:      DefaultBanterCooldown,
 		maxBanterPerHand:    DefaultMaxBanterPerHand,
@@ -236,10 +283,12 @@ func NewBot(identity table.PlayerIdentity, policy DecisionPolicy, opts ...Option
 		maxBotChatChain:     DefaultMaxBotChatChain,
 		botReplyProbability: DefaultBotReplyProbability,
 		botReplyDelay:       DefaultBotReplyDelay,
+		thinkScale:          DefaultThinkScale,
+		banterWaitTimeout:   DefaultBanterWaitTimeout,
 		includeHints:        true,
 		actionTimeout:       DefaultActionSubmitTimeout,
 		clock:               time.Now,
-		rng:                 rand.NewPCG(uint64(time.Now().UnixNano()), 0x9e3779b97f4a7c15),
+		rng:                 rand.NewPCG(nowSeed, 0x9e3779b97f4a7c15),
 		logger:              slog.Default(),
 	}
 	if gc, ok := policy.(*GoogleClient); ok {
@@ -254,6 +303,9 @@ func NewBot(identity table.PlayerIdentity, policy DecisionPolicy, opts ...Option
 		}
 	}
 
+	//nolint:gosec // Non-cryptographic RNG dedicated to eventLoop thinking jitter; isolated from banterLoop RNG.
+	thinkRNG := rand.New(rand.NewPCG(nowSeed^0x517cc1b727220a95, 0x9e3779b97f4a7c15))
+
 	return &Bot{
 		identity:            identity,
 		persona:             PersonaFor(identity.Username),
@@ -265,10 +317,13 @@ func NewBot(identity table.PlayerIdentity, policy DecisionPolicy, opts ...Option
 		maxBotChatChain:     cfg.maxBotChatChain,
 		botReplyProbability: cfg.botReplyProbability,
 		botReplyDelay:       cfg.botReplyDelay,
+		thinkScale:          cfg.thinkScale,
+		banterWaitTimeout:   cfg.banterWaitTimeout,
 		includeHints:        cfg.includeHints,
 		actionTimeout:       cfg.actionTimeout,
 		clock:               cfg.clock,
 		rng:                 cfg.rng,
+		thinkRNG:            thinkRNG,
 		logger:              cfg.logger,
 		banterCh:            make(chan banterJob, 1),
 	}, nil
@@ -299,6 +354,7 @@ func (b *Bot) Start(player table.Player, submitter table.ActionSubmitter) {
 	// cancelFn and return from wg.Wait before these goroutines are tracked.
 	chatSubmitter, canChat := submitter.(table.ChatSubmitter)
 	if b.banter != nil && canChat && b.maxBanterPerHand > 0 {
+		b.banterRunning.Store(true)
 		b.wg.Go(func() {
 			b.banterLoop(runCtx, chatSubmitter)
 		})
@@ -376,7 +432,7 @@ func (b *Bot) handleEvent(tracker *StateTracker, ev table.Event) {
 	b.muted.Store(tracker.Muted())
 	b.botChatStreak.Store(int64(tracker.BotChatStreak()))
 
-	if b.banter == nil || tracker.Muted() {
+	if !b.banterRunning.Load() || b.banter == nil || tracker.Muted() {
 		return
 	}
 	if job, ok := b.buildBanterJob(tracker, ev); ok {
@@ -389,8 +445,12 @@ func (b *Bot) processPendingAction(ctx context.Context, tracker *StateTracker, s
 		if ctx.Err() != nil {
 			return
 		}
+		turnStart := time.Now()
 		action, consumed, ok := b.nextAction(ctx, tracker)
 		if !ok {
+			return
+		}
+		if !b.waitPacingAndBanter(ctx, action, turnStart) {
 			return
 		}
 		if action.Kind == rules.ActionSelfDeclare && action.SelfDeclare == rules.SelfDeclareConcealedKong {
@@ -737,16 +797,30 @@ func formatScoreFanDetail(totalFan int, fans []rules.Fan) string {
 }
 
 func (b *Bot) enqueueBanter(job banterJob) {
+	done := make(chan struct{})
+	job.done = done
+	job.finish = sync.OnceFunc(func() { close(done) })
+	job.sent = &atomic.Bool{}
+
+	b.banterMu.Lock()
+	b.activeBanterDone = done
+	b.activeBanterSent = job.sent
+	b.banterMu.Unlock()
+
 	select {
 	case b.banterCh <- job:
 	default:
 		select {
-		case <-b.banterCh:
+		case dropped := <-b.banterCh:
+			if dropped.finish != nil {
+				dropped.finish()
+			}
 		default:
 		}
 		select {
 		case b.banterCh <- job:
 		default:
+			job.finish()
 		}
 	}
 }
@@ -765,9 +839,23 @@ func (b *Bot) banterLoop(ctx context.Context, chat table.ChatSubmitter) {
 	for {
 		select {
 		case <-ctx.Done():
+			b.drainQueuedBanter()
 			return
 		case job := <-b.banterCh:
 			b.processBanterJob(ctx, chat, rng, job, &state)
+		}
+	}
+}
+
+func (b *Bot) drainQueuedBanter() {
+	for {
+		select {
+		case job := <-b.banterCh:
+			if job.finish != nil {
+				job.finish()
+			}
+		default:
+			return
 		}
 	}
 }
@@ -779,6 +867,9 @@ func (b *Bot) processBanterJob(
 	job banterJob,
 	state *banterRateState,
 ) {
+	if job.finish != nil {
+		defer job.finish()
+	}
 	if !b.allowBanterJob(rng, job, state) {
 		return
 	}
@@ -816,22 +907,15 @@ func (b *Bot) processBanterJob(
 		)
 		return
 	}
+	if job.sent != nil {
+		job.sent.Store(true)
+	}
 	state.handSentCount++
 	state.lastSentAt = b.clock()
 }
 
 func (b *Bot) waitBotReplyDelay(ctx context.Context) bool {
-	if b.botReplyDelay <= 0 {
-		return true
-	}
-	timer := time.NewTimer(b.botReplyDelay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	return sleepContext(ctx, b.botReplyDelay)
 }
 
 func (b *Bot) isJobStale(job banterJob) bool {

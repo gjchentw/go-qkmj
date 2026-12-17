@@ -106,6 +106,7 @@ docker compose --profile ha up -d
 |---|---|---|---|
 | `--gemini-api-key` | `GEMINI_API_KEY` | `""` | Google AI API Key；未設定時自動安全停用所有 AI 玩家 |
 | `--max-bots` | `QKMJ_MAX_BOTS` | `10` | 單一節點允許同時在線之 AI 上限（範圍 `0..10`，設為 `0` 停用） |
+| `--bot-think-scale` | `QKMJ_BOT_THINK_SCALE` | `1.0` | AI 類人類思考冷卻與「說完話再出牌」節奏倍率（範圍 `0..3.0`；`1.0` 約為真人 3/4 速度，`0` 停用思考延遲） |
 | `--gemini-decision-model` | `QKMJ_GEMINI_DECISION_MODEL` | `gemini-decision-2` | 出牌與吃碰槓胡決策模型 ID（Google Decisions API） |
 | `--gemini-chat-model` | `QKMJ_GEMINI_CHAT_MODEL` | `gemini-3.8-flash` | 牌桌閒聊模型 ID（明確設為空字串可停用 AI 閒聊但保留打牌決策） |
 | `--gemini-base-url` | `QKMJ_GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Google AI API 端點位址 |

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -98,6 +99,7 @@ type appConfig struct {
 	healthAddr            string
 	motdFile              string
 	maxBots               int
+	botThinkScale         float64
 	geminiAPIKey          string
 	geminiDecisionModel   string
 	geminiChatModel       string
@@ -154,6 +156,21 @@ func parseIntRangeEnv(name, raw string, fallback, minVal, maxVal int) (int, erro
 	return n, nil
 }
 
+func parseFloatRangeEnv(name, raw string, fallback, minVal, maxVal float64) (float64, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s %q: %w", name, trimmed, err)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < minVal || v > maxVal {
+		return 0, fmt.Errorf("%s %v must be between %v and %v", name, v, minVal, maxVal)
+	}
+	return v, nil
+}
+
 func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	fs := flag.NewFlagSet("qkmj", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -180,6 +197,10 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 		}
 	}
 	defaultMaxBots, err := parseIntRangeEnv("QKMJ_MAX_BOTS", getenv("QKMJ_MAX_BOTS"), bot.DefaultMaxBots, 0, bot.DefaultMaxBots)
+	if err != nil {
+		return appConfig{}, err
+	}
+	defaultBotThinkScale, err := parseFloatRangeEnv("QKMJ_BOT_THINK_SCALE", getenv("QKMJ_BOT_THINK_SCALE"), bot.DefaultThinkScale, 0, bot.MaxThinkScale)
 	if err != nil {
 		return appConfig{}, err
 	}
@@ -223,6 +244,7 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	fs.StringVar(&cfg.healthAddr, "health-addr", defaultHealthAddr, "optional HTTP healthcheck listen address (empty to disable)")
 	fs.StringVar(&cfg.motdFile, "motd-file", defaultMOTD, "optional plain-text MOTD file hot-reloaded on each connection (empty to disable)")
 	fs.IntVar(&cfg.maxBots, "max-bots", defaultMaxBots, "maximum concurrent AI bots allowed across the node (0 disables AI, range 0..10)")
+	fs.Float64Var(&cfg.botThinkScale, "bot-think-scale", defaultBotThinkScale, "multiplier for AI human-like thinking cooldowns (0 disables delays, range 0..3.0)")
 	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
 	fs.StringVar(&cfg.geminiChatModel, "gemini-chat-model", defaultChatModel, "Google GenerateContent model ID for table banter (explicit empty disables AI chat)")
@@ -233,14 +255,8 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	if err := fs.Parse(args); err != nil {
 		return appConfig{}, fmt.Errorf("parse flags: %w", err)
 	}
-	if cfg.maxBots < 0 || cfg.maxBots > bot.DefaultMaxBots {
-		return appConfig{}, fmt.Errorf("max-bots %d must be between 0 and %d", cfg.maxBots, bot.DefaultMaxBots)
-	}
-	if cfg.geminiDecisionTimeout <= 0 {
-		return appConfig{}, fmt.Errorf("gemini-decision-timeout %v must be positive", cfg.geminiDecisionTimeout)
-	}
-	if cfg.geminiChatTimeout <= 0 {
-		return appConfig{}, fmt.Errorf("gemini-chat-timeout %v must be positive", cfg.geminiChatTimeout)
+	if err := validateConfig(cfg); err != nil {
+		return appConfig{}, err
 	}
 	cfg.storeDriver = strings.ToLower(strings.TrimSpace(cfg.storeDriver))
 	cfg.storeDSN = strings.TrimSpace(cfg.storeDSN)
@@ -264,6 +280,22 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	cfg.geminiChatModel = strings.TrimSpace(cfg.geminiChatModel)
 	cfg.geminiBaseURL = strings.TrimSpace(cfg.geminiBaseURL)
 	return cfg, nil
+}
+
+func validateConfig(cfg appConfig) error {
+	if cfg.maxBots < 0 || cfg.maxBots > bot.DefaultMaxBots {
+		return fmt.Errorf("max-bots %d must be between 0 and %d", cfg.maxBots, bot.DefaultMaxBots)
+	}
+	if math.IsNaN(cfg.botThinkScale) || math.IsInf(cfg.botThinkScale, 0) || cfg.botThinkScale < 0 || cfg.botThinkScale > bot.MaxThinkScale {
+		return fmt.Errorf("bot-think-scale %v must be between 0 and %v", cfg.botThinkScale, bot.MaxThinkScale)
+	}
+	if cfg.geminiDecisionTimeout <= 0 {
+		return fmt.Errorf("gemini-decision-timeout %v must be positive", cfg.geminiDecisionTimeout)
+	}
+	if cfg.geminiChatTimeout <= 0 {
+		return fmt.Errorf("gemini-chat-timeout %v must be positive", cfg.geminiChatTimeout)
+	}
+	return nil
 }
 
 type readyEndpoints struct {
@@ -436,7 +468,7 @@ func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount i
 		return nil, false, err
 	}
 	if botFactory == nil && cfg.localTUI {
-		localPool, poolErr := buildLocalBotFactory(ctx, cfg.maxBots, st, logger)
+		localPool, poolErr := buildLocalBotFactory(ctx, cfg.maxBots, cfg.botThinkScale, st, logger)
 		if poolErr != nil {
 			return nil, false, poolErr
 		}
@@ -445,7 +477,7 @@ func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount i
 	return botFactory, aiEnabled, nil
 }
 
-func buildLocalBotFactory(ctx context.Context, maxBots int, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
+func buildLocalBotFactory(ctx context.Context, maxBots int, thinkScale float64, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
 	identities, err := loadBotIdentities(ctx, st)
 	if err != nil {
 		return nil, fmt.Errorf("load local bot identities: %w", err)
@@ -458,7 +490,10 @@ func buildLocalBotFactory(ctx context.Context, maxBots int, st *store.Store, log
 			return loadBotIdentities(loadCtx, st)
 		}),
 		bot.WithPoolLogger(logger),
-		bot.WithPoolBotOptions(bot.WithBotLogger(logger)),
+		bot.WithPoolBotOptions(
+			bot.WithBotLogger(logger),
+			bot.WithThinkScale(thinkScale),
+		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("init local heuristic bot pool: %w", err)
@@ -816,6 +851,7 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 		"node", cfg.nodeName,
 		"bots", botCount,
 		"max_bots", cfg.maxBots,
+		"think_scale", cfg.botThinkScale,
 		"decision_model", cfg.geminiDecisionModel,
 		"chat_model", cfg.geminiChatModel,
 		"chat_enabled", cfg.geminiChatModel != "",
@@ -850,7 +886,10 @@ func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger
 			return loadBotIdentities(loadCtx, st)
 		}),
 		bot.WithPoolLogger(logger),
-		bot.WithPoolBotOptions(bot.WithBotLogger(logger)),
+		bot.WithPoolBotOptions(
+			bot.WithBotLogger(logger),
+			bot.WithThinkScale(cfg.botThinkScale),
+		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("init google ai bot pool: %w", err)

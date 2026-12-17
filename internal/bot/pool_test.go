@@ -211,6 +211,7 @@ func TestPool_RealTableIntegration_MultiHandMatchWithGoogleClient(t *testing.T) 
 			WithBotReplyProbability(1.0),
 			WithBotReplyDelay(0),
 			WithMaxBanterPerHand(1),
+			WithThinkScale(0),
 		),
 	)
 	if err != nil {
@@ -251,6 +252,7 @@ func TestPool_RealTableIntegration_MultiHandMatchWithGoogleClient(t *testing.T) 
 	hostDriver, err := NewBot(
 		table.PlayerIdentity{Username: "alice", Balance: 20000},
 		NewHeuristicPolicy(),
+		WithThinkScale(0),
 	)
 	if err != nil {
 		t.Fatalf("NewBot(hostDriver) err = %v", err)

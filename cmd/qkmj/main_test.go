@@ -1063,3 +1063,105 @@ func TestDefaultMOTDFile_FitsLobbyWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestParseConfig_BotThinkScaleAndWiring(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default, env override, flag override, and zero", func(t *testing.T) {
+		t.Parallel()
+
+		cfgDefault, err := parseConfig(nil, emptyLookupEnv)
+		if err != nil {
+			t.Fatalf("parseConfig(default): %v", err)
+		}
+		if cfgDefault.botThinkScale != bot.DefaultThinkScale {
+			t.Fatalf("default botThinkScale = %v, want %v", cfgDefault.botThinkScale, bot.DefaultThinkScale)
+		}
+
+		envFn := mapLookupEnv(map[string]string{"QKMJ_BOT_THINK_SCALE": "0.5"})
+		cfgEnv, err := parseConfig(nil, envFn)
+		if err != nil {
+			t.Fatalf("parseConfig(env): %v", err)
+		}
+		if cfgEnv.botThinkScale != 0.5 {
+			t.Fatalf("env botThinkScale = %v, want 0.5", cfgEnv.botThinkScale)
+		}
+
+		cfgFlag, err := parseConfig([]string{"--bot-think-scale=1.5"}, envFn)
+		if err != nil {
+			t.Fatalf("parseConfig(flag): %v", err)
+		}
+		if cfgFlag.botThinkScale != 1.5 {
+			t.Fatalf("flag botThinkScale = %v, want 1.5", cfgFlag.botThinkScale)
+		}
+
+		cfgZero, err := parseConfig([]string{"--bot-think-scale=0"}, envFn)
+		if err != nil {
+			t.Fatalf("parseConfig(zero): %v", err)
+		}
+		if cfgZero.botThinkScale != 0 {
+			t.Fatalf("zero botThinkScale = %v, want 0", cfgZero.botThinkScale)
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		args []string
+		env  map[string]string
+	}{
+		{name: "negative env", env: map[string]string{"QKMJ_BOT_THINK_SCALE": "-0.1"}},
+		{name: "above max env", env: map[string]string{"QKMJ_BOT_THINK_SCALE": "3.1"}},
+		{name: "NaN env", env: map[string]string{"QKMJ_BOT_THINK_SCALE": "NaN"}},
+		{name: "Inf env", env: map[string]string{"QKMJ_BOT_THINK_SCALE": "Inf"}},
+		{name: "non-numeric env", env: map[string]string{"QKMJ_BOT_THINK_SCALE": "abc"}},
+		{name: "negative flag", args: []string{"--bot-think-scale=-0.5"}},
+		{name: "above max flag", args: []string{"--bot-think-scale=3.5"}},
+		{name: "NaN flag", args: []string{"--bot-think-scale=NaN"}},
+		{name: "Inf flag", args: []string{"--bot-think-scale=+Inf"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := parseConfig(tc.args, mapLookupEnv(tc.env)); err == nil {
+				t.Fatalf("parseConfig(%v, %v) succeeded, want validation error", tc.args, tc.env)
+			}
+		})
+	}
+
+	t.Run("initAI logs think_scale and local bot factory wires think_scale", func(t *testing.T) {
+		t.Parallel()
+		st, err := store.OpenSQLite(t.Context(), ":memory:")
+		if err != nil {
+			t.Fatalf("OpenSQLite: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		cfg, err := parseConfig(
+			[]string{"--bot-think-scale=0.75"},
+			mapLookupEnv(map[string]string{"GEMINI_API_KEY": "test-key"}),
+		)
+		if err != nil {
+			t.Fatalf("parseConfig: %v", err)
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		factory, enabled, err := initAI(t.Context(), cfg, st, 10, logger)
+		if err != nil || !enabled || factory == nil {
+			t.Fatalf("initAI = (%v, %v, %v), want enabled non-nil factory", factory, enabled, err)
+		}
+		if !strings.Contains(logBuf.String(), "think_scale=0.75") {
+			t.Fatalf("initAI log missing think_scale=0.75: %s", logBuf.String())
+		}
+
+		localFactory, err := buildLocalBotFactory(t.Context(), cfg.maxBots, cfg.botThinkScale, st, logger)
+		if err != nil || localFactory == nil {
+			t.Fatalf("buildLocalBotFactory = (%v, %v), want non-nil", localFactory, err)
+		}
+		h, err := localFactory.AcquireBot(t.Context(), "tbl-local", nil)
+		if err != nil {
+			t.Fatalf("AcquireBot(local): %v", err)
+		}
+		localFactory.ReleaseBot(h)
+	})
+}

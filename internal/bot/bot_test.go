@@ -115,6 +115,7 @@ func TestBot_FastPathZeroPolicyCallsAndSlowBanterNeverBlocksPlay(t *testing.T) {
 		WithBanterCooldown(0),
 		WithBanterProbability(1.0),
 		WithBanterRNG(rand.NewPCG(1, 2)),
+		WithThinkScale(0),
 	)
 	if err != nil {
 		t.Fatalf("NewBot() err = %v", err)
@@ -568,6 +569,7 @@ func TestBot_ActionPromptsAndFallback(t *testing.T) {
 		failingPolicy{},
 		WithBotLogger(discardLogger),
 		WithActionTimeout(time.Second),
+		WithThinkScale(0),
 	)
 	if err != nil {
 		t.Fatalf("NewBot: %v", err)
