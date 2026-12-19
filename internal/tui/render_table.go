@@ -473,10 +473,32 @@ func renderHandOverlay(c *Canvas, state TableRenderState, gs GlyphSet) {
 		renderSettleOverlay(c, state)
 	case OverlayDraw:
 		c.ClearRect(5, 12, 8, 34)
-		c.WriteString(8, 24, "海 底 流 局", CellStyle{Bold: true})
+		c.WriteString(8, 24, drawOverlayTitle(state.Settled), CellStyle{Bold: true})
 	case OverlayCycleStats:
 		renderCycleStatsScreen(c, state, gs)
 	case OverlayNone, OverlayPager:
+	}
+}
+
+func drawOverlayTitle(settled *rules.HandSettledEvent) string {
+	if settled == nil {
+		return "和 局 流 局"
+	}
+	switch settled.Reason {
+	case rules.HandEndExhausted:
+		return "海 底 流 局"
+	case rules.HandEndFourWinds:
+		return "四 風 連 和"
+	case rules.HandEndFourKongs:
+		return "四 槓 流 局"
+	case rules.HandEndTripleRon:
+		return "一 炮 三 響"
+	case rules.HandEndNineTerminals:
+		return "九 么 九 和"
+	case rules.HandEndUnknown, rules.HandEndWin, rules.HandEndAborted:
+		return "和 局 流 局"
+	default:
+		return "和 局 流 局"
 	}
 }
 

@@ -59,7 +59,20 @@ func TestGateway_MetricsActiveCapacityRejectionAndDrain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial conn1: %v", err)
 	}
-	assertMetric("qkmj_web_sessions_active 1")
+	waitMetric := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			var buf bytes.Buffer
+			reg.WritePrometheus(&buf)
+			if strings.Contains(buf.String(), want) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		assertMetric(want)
+	}
+	waitMetric("qkmj_web_sessions_active 1")
 
 	// Second connection exceeds maxSessions=1 and must be rejected without leaking active count.
 	_, resp2, err := dialer.DialContext(ctx, wsURL, nil)

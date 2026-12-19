@@ -460,9 +460,48 @@ func TestRenderTableCanvas_WinSettleDrawOverlays(t *testing.T) {
 
 	// 3. Draw overlay.
 	state.Overlay = OverlayDraw
+	state.Settled.Reason = rules.HandEndExhausted
 	drawCanvas, _, _ := RenderTableCanvas(state)
 	if !strings.Contains(drawCanvas.PlainRow(8, FrameCols), "海 底 流 局") {
 		t.Fatalf("draw overlay row 8 = %q", drawCanvas.PlainRow(8, FrameCols))
+	}
+}
+
+func TestRenderTableCanvas_DrawOverlayReasons(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		settled *rules.HandSettledEvent
+		want    string
+	}{
+		{name: "exhausted", settled: &rules.HandSettledEvent{Reason: rules.HandEndExhausted}, want: "海 底 流 局"},
+		{name: "four winds", settled: &rules.HandSettledEvent{Reason: rules.HandEndFourWinds}, want: "四 風 連 和"},
+		{name: "four kongs", settled: &rules.HandSettledEvent{Reason: rules.HandEndFourKongs}, want: "四 槓 流 局"},
+		{name: "triple ron", settled: &rules.HandSettledEvent{Reason: rules.HandEndTripleRon}, want: "一 炮 三 響"},
+		{name: "nine terminals", settled: &rules.HandSettledEvent{Reason: rules.HandEndNineTerminals}, want: "九 么 九 和"},
+		{name: "unknown fallback", settled: &rules.HandSettledEvent{Reason: rules.HandEndUnknown}, want: "和 局 流 局"},
+		{name: "nil settled fallback", settled: nil, want: "和 局 流 局"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := sampleTableRenderState()
+			state.Overlay = OverlayDraw
+			state.Settled = tc.settled
+
+			canvas, _, _ := RenderTableCanvas(state)
+			row8 := canvas.PlainRow(8, FrameCols)
+			if !strings.Contains(row8, tc.want) {
+				t.Fatalf("row 8 = %q, want %q", row8, tc.want)
+			}
+			for r := range ScreenRows {
+				if w := canvas.RowWidth(r, FrameCols); w != FrameCols {
+					t.Fatalf("row %d width = %d, want %d", r, w, FrameCols)
+				}
+			}
+		})
 	}
 }
 
