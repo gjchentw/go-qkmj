@@ -79,7 +79,7 @@ stateDiagram-v2
 - **THEN** 系統不送出 `SelfDeclarePromptEvent`，直接進入 `WaitDiscard` 讓玩家自由選牌或附帶宣告聽牌
 
 ### Requirement: 等待出牌與宣告結果轉移
-在 `WaitDiscard` 系統 SHALL 僅接受該家打出暗手（含剛摸牌）中的一張非花牌（可選附帶 `DeclareRiichi`；已立直者 MUST 僅接受不附帶重複宣告且打出剛摸進或補進之牌，否則拒絕）；公開打出牌、依規則驗證附帶之聽牌宣告、更新出牌紀錄與思考時間後開啟出牌宣告視窗，並清除回合引擎的 `LastDrawn`（重設為 `TileInvalid`）。依仲裁結果：胡則結束、一炮三響則和局、明槓則換宣告者進 `WaitDraw`、碰吃則換宣告者進 `WaitDiscard`；唯有真正摸牌、補牌、莊家起手第 17 張與放棄自身宣告轉入 `WaitDiscard` 保留 `LastDrawn`。無人宣告則依序檢查四風連和、四槓和與海底流局。
+在 `WaitDiscard` 系統 SHALL 僅接受該家打出暗手（含剛摸牌）中的一張非花牌（可選附帶 `DeclareRiichi`；已立直者 MUST 僅接受不附帶重複宣告且打出剛摸進或補進之牌，否則拒絕）；公開打出牌、依規則驗證附帶之聽牌宣告、更新出牌紀錄與思考時間後開啟出牌宣告視窗，並清除回合引擎的 `LastDrawn`（重設為 `TileInvalid`）。依仲裁結果：放槍胡則自牌河移除該張放槍牌並結束、一炮三響則和局、明槓則換宣告者進 `WaitDraw`、碰吃則換宣告者進 `WaitDiscard`；唯有真正摸牌、補牌、莊家起手第 17 張與放棄自身宣告轉入 `WaitDiscard` 保留 `LastDrawn`。無人宣告則依序檢查四風連和、四槓和與海底流局。
 
 #### Scenario: 對家碰牌跳過中間座位並移走牌河該牌
 - **WHEN** 1 號打出三筒，3 號碰三筒後打出九萬且無人宣告
@@ -96,6 +96,10 @@ stateDiagram-v2
 #### Scenario: 摸牌後放棄自身宣告進入等待出牌仍保留本人 LastDrawn
 - **WHEN** 玩家摸進暗牌白板並觸發 `WaitSelfDeclare`（例如可暗槓、加槓或自摸），選擇「過」（`SelfDeclarePass`）進入 `WaitDiscard`
 - **THEN** `HandSnapshotFor(該玩家).Private.LastDrawn` MUST 仍為白板，且已立直玩家之摸切鎖定檢查維持正確
+
+#### Scenario: 放槍胡牌時將放槍張自牌河移除
+- **WHEN** 牌河已有 1 張棄牌，隨後玩家打出放槍張並由他家宣告 `ClaimWin` 胡牌
+- **THEN** 該張放槍牌自 `Discards()` 移除（僅保留先前棄牌），並由贏家之 `Score.WinTile` 呈現
 
 ### Requirement: 可摸張數為 0 僅能胡與海底流局
 可摸張數為 0 時，系統 SHALL 禁止暗槓、加槓以及出牌後的吃、碰、明槓，僅允許自摸（海底摸月）或胡最後打出之牌（河底撈魚）。若可摸張數為 0 且出牌後無人宣告胡，系統 SHALL 立即以海底流局結束本局。

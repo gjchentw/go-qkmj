@@ -621,6 +621,7 @@ func (e *TurnEngine) resolveDiscardClaim(cw *ClaimWindow, res ClaimResolution) [
 
 	switch res.Kind {
 	case ClaimWin:
+		e.popLastDiscard()
 		return e.finishHandByWin(WinDiscard, res.Winner, triggerSeat, tile)
 	case ClaimKong:
 		e.popLastDiscard()

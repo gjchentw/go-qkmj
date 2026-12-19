@@ -1502,3 +1502,59 @@ func TestTurnEngine_ThinkingTimeByPhase(t *testing.T) {
 		}
 	})
 }
+
+func TestTurnEngine_ClaimWinRemovesDiscardFromRiver(t *testing.T) {
+	t.Parallel()
+
+	hands := defaultTurnHands(t)
+	hands[rules.Seat1] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七索 八索 九索 二筒 三筒 四筒 六筒 七筒 東風 南風 西風")
+	hands[rules.Seat2] = mustTiles(t, "一萬 二萬 三萬 五萬 六萬 七萬 四索 五索 六索 七索 八索 九索 一筒 二筒 三筒 北風")
+	hands[rules.Seat3] = mustTiles(t, "一萬 二萬 三萬 四萬 五萬 六萬 七萬 八萬 九萬 一筒 二筒 三筒 一索 二索 三索 紅中")
+	sixDot := mustTiles(t, "六筒")[0]
+	wall := makePreparedWall(t, hands, nil, []rules.Tile{rules.RedDragon, rules.WhiteDragon})
+
+	eng, err := rules.NewTurnEngine(rules.TurnConfig{
+		Wall:      wall,
+		RoundWind: rules.WindEast,
+		SeatWinds: defaultSeatWinds(),
+		Dealer:    rules.Seat1,
+		Hands:     hands,
+	})
+	if err != nil {
+		t.Fatalf("NewTurnEngine: %v", err)
+	}
+	eng.Start()
+
+	// Seat1 discards 六筒 (no claims -> remains in river).
+	if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat1, Kind: rules.ActionDiscard, Tile: sixDot}, 0); err != nil {
+		t.Fatalf("Seat1 discard sixDot: %v", err)
+	}
+	if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDraw}, 0); err != nil {
+		t.Fatalf("Seat2 draw RedDragon: %v", err)
+	}
+	// Seat2 discards RedDragon -> Seat3 claims WinDiscard!
+	if _, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.RedDragon}, 0); err != nil {
+		t.Fatalf("Seat2 discard RedDragon: %v", err)
+	}
+	events, err := eng.Apply(rules.PlayerAction{Seat: rules.Seat3, Kind: rules.ActionClaim, Claim: rules.ClaimWin}, 0)
+	if err != nil {
+		t.Fatalf("Seat3 ClaimWin: %v", err)
+	}
+
+	var ended rules.HandEndedEvent
+	var foundEnded bool
+	for _, ev := range events {
+		if he, ok := ev.(rules.HandEndedEvent); ok {
+			ended = he
+			foundEnded = true
+		}
+	}
+	if !foundEnded || ended.Score == nil || ended.Score.WinTile != rules.RedDragon {
+		t.Fatalf("expected HandEndedEvent with WinTile=RedDragon, got %+v", ended)
+	}
+
+	discards := eng.Discards()
+	if len(discards) != 1 || discards[0].Tile != sixDot {
+		t.Fatalf("Discards() after ClaimWin = %+v, want only [六筒] (dealt-in tile removed)", discards)
+	}
+}
