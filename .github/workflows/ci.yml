@@ -76,7 +76,7 @@ jobs:
           cache-from: type=gha
           cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=gha,mode=max' || '' }}
 
-      - name: Validate compose.yaml (default and HA profile)
+      - name: Validate compose.yaml (default and monitoring profile)
         run: |
           docker compose config --quiet
-          docker compose --profile ha config --quiet
+          docker compose --profile monitoring config --quiet

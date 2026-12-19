@@ -7,9 +7,6 @@
 prometheus.scrape "qkmj" {
   targets = [
     {"__address__" = "qkmj:8081", "instance" = "qkmj-node-1"},
-    // Uncomment when running with --profile ha:
-    // {"__address__" = "qkmj-2:8081", "instance" = "qkmj-node-2"},
-    // {"__address__" = "qkmj-3:8081", "instance" = "qkmj-node-3"},
   ]
   metrics_path    = "/metrics"
   scrape_interval = "15s"
@@ -20,9 +17,6 @@ prometheus.scrape "qkmj" {
 prometheus.scrape "rqlite" {
   targets = [
     {"__address__" = "rqlite-1:4001", "instance" = "rqlite-1"},
-    // Uncomment when running with --profile ha:
-    // {"__address__" = "rqlite-2:4001", "instance" = "rqlite-2"},
-    // {"__address__" = "rqlite-3:4001", "instance" = "rqlite-3"},
   ]
   metrics_path    = "/metrics"
   scrape_interval = "30s"

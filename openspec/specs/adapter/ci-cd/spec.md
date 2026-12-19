@@ -18,11 +18,11 @@
 - **THEN** GitHub Actions `concurrency` 機制 SHALL 自動取消同 PR 的過期執行，僅保留最新 commit 的檢查結果
 
 ### Requirement: CI 容器映像與 Compose 編排驗證
-CI 工作流程 SHALL 在每次 PR 與 `main` 推送時驗證容器化交付設定：在不推送映像至遠端登錄檔的前提下，使用 Docker Buildx 執行 `Dockerfile` 建置乾跑驗證，並以 `docker compose config --quiet` 驗證預設設定與 `--profile ha` 設定檔語法正確。
+CI 工作流程 SHALL 在每次 PR 與 `main` 推送時驗證容器化交付設定：在不推送映像至遠端登錄檔的前提下，使用 Docker Buildx 執行 `Dockerfile` 建置乾跑驗證，並以 `docker compose config --quiet` 驗證預設單節點設定與 `--profile monitoring` 設定檔語法正確（不再驗證已移除的 `--profile ha`）。
 
 #### Scenario: PR 修改 Dockerfile 或 compose.yaml 後觸發驗證
 - **WHEN** PR 修改了 `Dockerfile`、`compose.yaml` 或 Go 原始碼
-- **THEN** CI 工作流程 SHALL 驗證 `Dockerfile` 可成功完成靜態建置且不執行 `push`，同時驗證 `compose.yaml`（預設與 `ha` profile）皆通過語法解析
+- **THEN** CI 工作流程 SHALL 驗證 `Dockerfile` 可成功完成靜態建置且不執行 `push`，同時驗證 `compose.yaml`（預設與 `monitoring` profile）皆通過語法解析
 
 ### Requirement: 雙軌 CD 多架構容器映像推送至 GHCR
 系統 SHALL 提供 `.github/workflows/release.yml`，先呼叫 `ci.yml` 確認品質閘門通過，再使用 `GITHUB_TOKEN` 推送 `linux/amd64` 與 `linux/arm64` 多架構映像至 `ghcr.io/gjchentw/go-qkmj`（含 OCI labels 與建置版本參數）。正式語意化標籤（`vMAJOR.MINOR.PATCH`）推送版本與 `latest`；預發佈標籤 MUST NOT 覆寫 `latest`；`main` 推送與 `workflow_dispatch` 推送 `edge` 與 `sha-<short>`，且 MUST NOT 建立 Release。

@@ -21,3 +21,7 @@ go.work.sum
 .DS_Store
 .idea/
 .vscode/
+
+# Local environment secrets (copy from .env.example)
+.env
+

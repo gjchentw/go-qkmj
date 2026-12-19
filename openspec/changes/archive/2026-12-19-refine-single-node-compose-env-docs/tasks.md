@@ -1,0 +1,27 @@
+# Tasks: `refine-single-node-compose-env-docs`
+
+- [x] 1. **Baseline 驗證**
+  - 檢查現有 `compose.yaml`、`deploy/alloy/config.alloy`、`.github/workflows/ci.yml` 與 `docs/deployment.md`，記錄目前 `docker compose config --quiet` 與 `make check` 基準狀態。
+- [x] 2. **建立 `.env.example` 與更新 `.gitignore`**
+  - 將 `.env` 加入 `.gitignore`。
+  - 建立 `.env.example`，依功能分組（rqlite 單節點與註解叢集範例、qkmj store/node/SSH/Web TLS/health/MOTD/Gemini AI、Grafana Alloy），明確標示 required 與 optional（預設註解），確保不含任何真實憑證。
+- [x] 3. **精煉 `compose.yaml` 為單節點範例**
+  - 移除 `rqlite-2`、`rqlite-3`、`qkmj-2`、`qkmj-3`、`ha` profile 與 `rqlite2-data`、`rqlite3-data`。
+  - 將 `rqlite-1` 鎖定為 `rqlite/rqlite:10.10.2`（掛載 `rqlite1-data:/rqlite/file` 符合 `uid=1000` 非 root 權限，並省略重複結尾資料目錄參數）。
+  - 將 `qkmj` 改為 `image: ghcr.io/gjchentw/go-qkmj:edge` 搭配 `pull_policy: always`。
+  - 統一透過 `env_file: [{ path: .env, required: false }]` 注入環境變數。
+- [x] 4. **清理 `deploy/alloy/config.alloy` 與 CI 驗證設定**
+  - 移除 `deploy/alloy/config.alloy` 中註解掉的 `qkmj-2/3` 與 `rqlite-2/3` HA targets。
+  - 更新 `.github/workflows/ci.yml` 改為驗證預設與 `--profile monitoring`。
+- [x] 5. **Compose 語法與執行期相容性驗證**
+  - 執行 `docker compose config --quiet` 與 `docker compose --profile monitoring config --quiet`（無 `.env` 與有 `.env` 皆須通過）。
+  - 確認 `docker compose --profile ha config` 不再包含任何 `ha` 服務。
+  - 驗證 `ghcr.io/gjchentw/go-qkmj:edge` manifest 支援 `linux/amd64` 與 `linux/arm64`。
+  - 啟動 `docker compose up -d qkmj`，確認 `rqlite-1`（`10.10.2`）達 `healthy`、`curl http://localhost:8081/healthz` 回傳 `200` 且 `/metrics` 顯示 `qkmj_node_ready 1` 與 `qkmj_dependency_ready{dependency="store"} 1`。
+  - 測試 `--profile monitoring` 啟動 Alloy 與 metrics scrape 行為。
+- [x] 6. **更新部署與維運文件（正體中文）**
+  - 更新 `docs/deployment.md`，清楚區分「預設單節點」、「選用 Alloy 監控」與「未來多節點叢集擴展」，涵蓋 edge image、固定版本切換、rqlite 10.10.2、`.env` 建立與安全注意事項、`/healthz` 檢查與叢集 env 轉換。
+  - 同步更新 `README.md`、`README.en.md` 與 `docs/observability.md` 中的 Compose 指令。
+- [x] 7. **品質閘門與 Rollback 確認**
+  - 執行 `make check` 與 `GOWORK=off make check` 確認所有專案品質閘門通過。
+  - 確認回退方案（`git checkout` 還原設定檔不影響 `rqlite1-data` volume）並清理測試容器。

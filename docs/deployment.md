@@ -40,23 +40,65 @@ docker run -d --name go-qkmj \
 
 > 專案 CI 亦會自動將多架構映像推送至 GitHub Container Registry：`ghcr.io/gjchentw/go-qkmj`。
 
-### 3. Docker Compose：單節點與 3 節點 `rqlite` Raft HA
+### 3. Docker Compose：預設單節點與選用監控／未來叢集擴展
 
-專案根目錄的 [compose.yaml](../compose.yaml) 內建兩種拓樸：
+專案根目錄的 [compose.yaml](../compose.yaml) 為**可重現的單節點部署範例**，包含 `rqlite-1`（鎖定 `rqlite/rqlite:10.10.2`）與 `qkmj`（使用官方預編譯多架構映像 `ghcr.io/gjchentw/go-qkmj:edge` 搭配 `pull_policy: always`，無須本機編譯），並將選用的 **Grafana Alloy** 監控服務置於 `monitoring` profile。
+
+> **注意**：`compose.yaml` 已精煉為單節點範例，**不再支援**舊版 `docker compose --profile ha`。若需多節點高可用叢集，請見下方「未來擴展為多節點叢集」說明。
+
+#### 步驟 1：建立 `.env` 設定檔
+
+所有服務環境變數皆透過 `env_file`（`path: .env`、`required: false`）注入。初次試跑可不建立 `.env` 直接以預設值啟動；正式或客製化部署建議先複製範本：
 
 ```bash
-# 預設模式：1 節點 rqlite + 1 節點 go-qkmj
-docker compose up -d
-
-# 高可用（HA）模式：3 節點 rqlite Raft 叢集 + 3 節點 go-qkmj
-# 對外埠位：
-#   node-1: SSH 2222 / Web 8443 / Health 8081
-#   node-2: SSH 2223 / Web 8444 / Health 8082
-#   node-3: SSH 2224 / Web 8445 / Health 8083
-docker compose --profile ha up -d
+cp .env.example .env
 ```
 
+[.env.example](../.env.example) 已依功能分組（rqlite、Store、Node、SSH、Web/TLS、Health/MOTD、Gemini AI、Grafana Alloy），必填項保留安全預設值，選填項預設以 `#` 註解：
+- **安全注意事項**：`.env` 已列入 `.gitignore`，**切勿將包含 `GEMINI_API_KEY`、`GRAFANA_CLOUD_API_TOKEN` 或私鑰路徑的 `.env` 提交至版本控制**。
+- **MOTD 路徑說明**：程式預設 `QKMJ_MOTD_FILE=motd.txt`，而容器映像將公告檔打包於 `/motd.txt`，因此 `.env.example` 與 `compose.yaml` 預設使用 `/motd.txt`。
+- **rqlite Volume 權限與 10.10.2 注意事項**：`rqlite/rqlite:10.10.2` 以非 root 使用者 `rqlite`（`uid=1000`）執行，且 entrypoint 會自動附加 `DATA_DIR`（預設 `/rqlite/file/data`），因此 `compose.yaml` 將 named volume 掛載於 `/rqlite/file` 並省略結尾資料目錄參數；若改為宿主機 bind mount，請確認目錄對 `uid=1000` 具備寫入權限。
+
+#### 步驟 2：啟動預設單節點並驗證 `/healthz`
+
+```bash
+# 預設單節點：啟動 rqlite-1 (10.10.2) + qkmj (edge)
+# 對外埠位：SSH 2222 / Web HTTPS/WSS 8443 / Health & Metrics 8081 / rqlite 4001
+docker compose up -d
+
+# 檢查節點健康狀態與版本資訊
+curl http://localhost:8081/healthz
+```
+
+#### 切換至固定版本映像（生產環境推薦）
+
+`compose.yaml` 預設追蹤 `ghcr.io/gjchentw/go-qkmj:edge`（每次啟動由 `pull_policy: always` 檢查最新 `main` 建置）。若生產環境需鎖定版本，可將 `qkmj` 的 `image` 改為特定語意化標籤並將 `pull_policy` 改為 `if_not_present`（或移除）：
+
+```yaml
+  qkmj:
+    image: ghcr.io/gjchentw/go-qkmj:v0.2.0
+    pull_policy: if_not_present
+```
+
+#### 選用監控：啟用 Grafana Alloy（`--profile monitoring`）
+
+若要將指標推送至 Grafana Cloud，請於 `.env` 取消註解並填入 `GRAFANA_CLOUD_PROM_URL`、`GRAFANA_CLOUD_PROM_USER` 與 `GRAFANA_CLOUD_API_TOKEN`，再以 `monitoring` profile 啟動：
+
+```bash
+docker compose --profile monitoring up -d
+```
+
+- 未啟用 `monitoring` profile 時，單節點啟動完全不依賴 Grafana Cloud 設定。
+- 若啟用 `--profile monitoring` 但未設定上述三個變數，`qkmj` 與 `rqlite-1` 仍會正常運作，而 `alloy` 容器日誌會明確記錄 `remote_write` 端點或驗證錯誤（可用 `docker compose --profile monitoring logs alloy` 排查）。
+
+#### 未來擴展為多節點叢集（Cluster）
+
 每個 `go-qkmj` 節點皆維護各自獨立的記憶體內 Lobby 與 Table Actor，僅在帳號認證、偏好讀寫與單局結算（`SettleHand`）時對 `rqlite` 發出語意原子批次交易，避免高頻心跳寫入造成 Raft 瓶頸。
+
+當單節點流量成長、需要擴展為 3 節點 `rqlite` Raft 叢集時，請參考 `.env.example` 中註解保留的叢集變數（預設註解、不影響單節點啟動）並建立獨立的 `compose.override.yaml`：
+1. 為每個 `rqlite` 節點設定唯一的 `NODE_ID`、`HTTP_ADV_ADDR` 與 `RAFT_ADV_ADDR`。
+2. `rqlite 10.10.2` 的叢集加入與自動引導係透過 CLI 旗標設定：於新增節點的 `command:` 加上 `-join=http://rqlite-1:4001`（或全節點統一使用 `-bootstrap-expect=3 -join=...`）。
+3. 將 `qkmj` 的 `QKMJ_STORE_DSN` 更新為以逗號分隔的所有 rqlite 節點位址（例如 `http://rqlite-1:4001,http://rqlite-2:4001,http://rqlite-3:4001`），並為額外 `qkmj` 節點設定獨立的 `QKMJ_NODE_NAME`。
 
 ---
 

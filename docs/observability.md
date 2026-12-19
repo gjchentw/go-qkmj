@@ -51,7 +51,7 @@
 
 ### 步驟 2：設定環境變數並啟動
 
-於專案根目錄建立 `.env`（切勿提交至 Git）：
+於專案根目錄從 `.env.example` 複製建立 `.env`（已在 `.gitignore` 中，切勿提交至 Git），取消註解並填入以下三項：
 
 ```env
 GRAFANA_CLOUD_PROM_URL=https://prometheus-prod-XX-prod-XX.grafana.net/api/prom/push
@@ -65,11 +65,7 @@ GRAFANA_CLOUD_API_TOKEN=glc_xxxxxxxxxxxxxxxxxxxx
 docker compose --profile monitoring up -d
 ```
 
-若為 3 節點 HA 部署，先取消 [`deploy/alloy/config.alloy`](../deploy/alloy/config.alloy) 中 `qkmj-2`、`qkmj-3`、`rqlite-2`、`rqlite-3` 的註解，再執行：
-
-```bash
-docker compose --profile ha --profile monitoring up -d
-```
+> 若未來透過自訂 override 擴展為多節點叢集，請同步於 [`deploy/alloy/config.alloy`](../deploy/alloy/config.alloy) 新增對應節點的 scrape target。
 
 ### 步驟 3：驗證資料送達與排錯
 

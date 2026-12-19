@@ -55,9 +55,10 @@ ssh -p 2222 localhost
 # Or open in browser (auto self-signed TLS cert by default)
 # https://localhost:8443/
 
-# Docker Compose (single node or 3-node rqlite Raft HA)
+# Docker Compose (single-node rqlite 10.10.2 + ghcr.io/gjchentw/go-qkmj:edge)
+cp .env.example .env   # optional: customize settings or add API keys
 docker compose up -d
-docker compose --profile ha up -d
+docker compose --profile monitoring up -d  # optional Grafana Alloy -> Grafana Cloud
 ```
 
 ---

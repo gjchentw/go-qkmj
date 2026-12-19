@@ -119,14 +119,17 @@ go run ./cmd/qkmj --local-tui
 ### 3. Docker Compose 快速部署
 
 ```bash
-# 單節點 rqlite + go-qkmj（SSH :2222、HTTPS/WSS :8443、Health :8081）
+# （選用）複製並自訂環境變數範本
+cp .env.example .env
+
+# 預設單節點：rqlite 10.10.2 + go-qkmj:edge（SSH :2222、HTTPS/WSS :8443、Health :8081）
 docker compose up -d
 
-# 3 節點 rqlite Raft HA + 3 節點 go-qkmj 叢集
-docker compose --profile ha up -d
+# 選用監控：同時啟動 Grafana Alloy 推送指標至 Grafana Cloud（需於 .env 設定憑證）
+docker compose --profile monitoring up -d
 ```
 
-若要啟用 Gemini AI 玩家陪打，設定環境變數 `GEMINI_API_KEY` 即可（詳見 [docs/deployment.md](docs/deployment.md)）。
+若要啟用 Gemini AI 玩家陪打，於 `.env` 取消註解並設定 `GEMINI_API_KEY` 即可（完整設定、固定版本切換與多節點擴展說明請見 [docs/deployment.md](docs/deployment.md)）。
 
 ---
 
