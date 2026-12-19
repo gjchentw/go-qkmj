@@ -463,7 +463,7 @@ func appendReadyDeclarationFans(fans []Fan, ctx ScoreContext, f handFeatures) []
 func appendSituationalFans(fans []Fan, ctx ScoreContext) []Fan {
 	isSelfDraw := ctx.WinKind == WinSelfDraw
 	if isSelfDraw && ctx.IsAfterSupplement {
-		fans = append(fans, Fan{ID: FanKongFlowerWin, Name: "杠上開花", Points: 1})
+		fans = append(fans, Fan{ID: FanKongFlowerWin, Name: "槓上開花", Points: 1})
 	}
 	if isSelfDraw && ctx.IsLastDrawable {
 		fans = append(fans, Fan{ID: FanLastTileSelfDraw, Name: "海底摸月", Points: 1})
@@ -472,7 +472,7 @@ func appendSituationalFans(fans []Fan, ctx ScoreContext) []Fan {
 		fans = append(fans, Fan{ID: FanLastTileDiscard, Name: "河底撈魚", Points: 1})
 	}
 	if ctx.WinKind == WinRobKong {
-		fans = append(fans, Fan{ID: FanRobKong, Name: "搶杠", Points: 1})
+		fans = append(fans, Fan{ID: FanRobKong, Name: "搶槓", Points: 1})
 	}
 	if !isSelfDraw && len(ctx.Concealed) == 1 {
 		fans = append(fans, Fan{ID: FanAllClaimed, Name: "全求人", Points: 2})
@@ -677,9 +677,9 @@ func appendTripletAndKongFans(fans []Fan, f handFeatures) []Fan {
 
 	switch f.kongCount {
 	case 4:
-		fans = append(fans, Fan{ID: FanFourKongs, Name: "四杠子", Points: 6})
+		fans = append(fans, Fan{ID: FanFourKongs, Name: "四槓子", Points: 6})
 	case 3:
-		fans = append(fans, Fan{ID: FanThreeKongs, Name: "三杠子", Points: 2})
+		fans = append(fans, Fan{ID: FanThreeKongs, Name: "三槓子", Points: 2})
 	}
 
 	if hasThreeSuitedTriplets(f) {
@@ -719,13 +719,13 @@ func appendSuitAndTerminalFans(fans []Fan, f handFeatures) []Fan {
 	case f.allTerminalOrHonor && f.hasNumber:
 		fans = append(fans, Fan{ID: FanMixedTerminals, Name: "混老頭", Points: 4})
 	case f.everySetHasTerminal && !f.hasHonor:
-		fans = append(fans, Fan{ID: FanPureOutsideHand, Name: "純全帶麼", Points: 4})
+		fans = append(fans, Fan{ID: FanPureOutsideHand, Name: "純全帶么", Points: 4})
 	case f.everySetHasTerminalOrHonor && f.hasNumber:
 		pts := 1
 		if f.isConcealed {
 			pts = 2
 		}
-		fans = append(fans, Fan{ID: FanMixedOutsideHand, Name: "混全帶麼", Points: pts})
+		fans = append(fans, Fan{ID: FanMixedOutsideHand, Name: "混全帶么", Points: pts})
 	}
 	return fans
 }

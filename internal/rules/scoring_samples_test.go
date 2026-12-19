@@ -91,7 +91,7 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 6,
 		},
 		{
-			name:      "A05_斷麼九",
+			name:      "A05_斷么九",
 			concealed: "二萬 三萬 四萬 五萬 六萬 七萬 八索 八索 三筒 四筒 五筒 六筒 七筒",
 			melds:     []rules.Meld{pong(rules.Suo2)},
 			winTile:   "八筒",
@@ -180,7 +180,7 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 11,
 		},
 		{
-			name:      "A17_三杠子",
+			name:      "A17_三槓子",
 			concealed: "二萬 三萬 四萬 九索 九索 五筒 六筒",
 			melds:     []rules.Meld{exposedKong(rules.Suo2), concealedKong(rules.Tong8), addedKong(rules.Wan5)},
 			winTile:   "七筒",
@@ -188,7 +188,7 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 2,
 		},
 		{
-			name:      "A18_四杠子",
+			name:      "A18_四槓子",
 			concealed: "九索 九索 五筒 六筒",
 			melds:     []rules.Meld{exposedKong(rules.Suo2), exposedKong(rules.Tong3), concealedKong(rules.Tong8), addedKong(rules.Wan5)},
 			winTile:   "七筒",
@@ -227,14 +227,14 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 8,
 		},
 		{
-			name:      "A22_混全帶麼_門清",
+			name:      "A22_混全帶么_門清",
 			concealed: "一萬 二萬 三萬 七萬 八萬 九萬 一索 一索 一索 七索 八索 九索 一筒 二筒 南風 南風",
 			winTile:   "三筒",
 			wantFans:  []fanExpectation{{rules.FanMixedOutsideHand, 2}, {rules.FanConcealed, 1}},
 			wantTotal: 3,
 		},
 		{
-			name:      "A23_混全帶麼_吃過牌",
+			name:      "A23_混全帶么_吃過牌",
 			concealed: "七萬 八萬 九萬 一索 一索 一索 七索 八索 九索 一筒 二筒 南風 南風",
 			melds:     []rules.Meld{chow(rules.Wan1)},
 			winTile:   "三筒",
@@ -242,7 +242,7 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 1,
 		},
 		{
-			name:      "A24_純全帶麼",
+			name:      "A24_純全帶么",
 			concealed: "一萬 二萬 三萬 七萬 八萬 九萬 一索 一索 一索 七索 八索 九索 一筒 二筒 九筒 九筒",
 			winTile:   "三筒",
 			wantFans:  []fanExpectation{{rules.FanPureOutsideHand, 4}, {rules.FanConcealed, 1}},
@@ -408,7 +408,7 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 2,
 		},
 		{
-			name:      "A43_杠上開花_暗槓後補牌自摸",
+			name:      "A43_槓上開花_暗槓後補牌自摸",
 			concealed: "二萬 三萬 四萬 三索 四索 五索 六索 七索 五筒 六筒 七筒 九筒 九筒",
 			melds:     []rules.Meld{concealedKong(rules.Suo2)},
 			winTile:   "八索",
@@ -559,7 +559,7 @@ func TestScore_QKMJGoldenSamples(t *testing.T) {
 			wantTotal: 3,
 		},
 		{
-			name:      "C01_搶杠",
+			name:      "C01_搶槓",
 			concealed: "二萬 三萬 四萬 五筒 六筒 七筒 三索 四索 五索 六索 七索 九筒 九筒",
 			melds:     []rules.Meld{pong(rules.Suo2)},
 			winTile:   "八索",
@@ -755,5 +755,140 @@ func TestScoreHand_AllSimplesName(t *testing.T) {
 	}
 	if len(res.Fans) != 1 || res.Fans[0].ID != rules.FanAllSimples || res.Fans[0].Name != "斷么九" {
 		t.Fatalf("Fans = %+v, want [{ID:FanAllSimples Name:\"斷么九\" Points:1}]", res.Fans)
+	}
+}
+
+func TestScore_TraditionalChineseFanNames(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		ctx      rules.ScoreContext
+		wantID   rules.FanID
+		wantName string
+	}{
+		{
+			name: "槓上開花",
+			ctx: rules.ScoreContext{
+				Concealed:         mustTiles(t, "二萬 三萬 四萬 三索 四索 五索 六索 七索 五筒 六筒 七筒 九筒 九筒"),
+				Melds:             []rules.Meld{{Kind: rules.MeldConcealedKong, Tiles: mustTiles(t, "二索 二索 二索 二索"), FromSeat: rules.Seat2}},
+				WinTile:           mustTiles(t, "八索")[0],
+				WinKind:           rules.WinSelfDraw,
+				Winner:            rules.Seat2,
+				Dealer:            rules.Seat1,
+				RoundWind:         rules.WindEast,
+				SeatWind:          rules.WindSouth,
+				IsAfterSupplement: true,
+			},
+			wantID:   rules.FanKongFlowerWin,
+			wantName: "槓上開花",
+		},
+		{
+			name: "搶槓",
+			ctx: rules.ScoreContext{
+				Concealed: mustTiles(t, "二萬 三萬 四萬 五筒 六筒 七筒 三索 四索 五索 六索 七索 九筒 九筒"),
+				Melds:     []rules.Meld{{Kind: rules.MeldPong, Tiles: mustTiles(t, "二索 二索 二索"), FromSeat: rules.Seat1}},
+				WinTile:   mustTiles(t, "八索")[0],
+				WinKind:   rules.WinRobKong,
+				Winner:    rules.Seat2,
+				Payer:     rules.Seat3,
+				Dealer:    rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindSouth,
+			},
+			wantID:   rules.FanRobKong,
+			wantName: "搶槓",
+		},
+		{
+			name: "三槓子",
+			ctx: rules.ScoreContext{
+				Concealed: mustTiles(t, "二萬 三萬 四萬 九索 九索 五筒 六筒"),
+				Melds: []rules.Meld{
+					{Kind: rules.MeldExposedKong, Tiles: mustTiles(t, "二索 二索 二索 二索"), FromSeat: rules.Seat1},
+					{Kind: rules.MeldConcealedKong, Tiles: mustTiles(t, "八筒 八筒 八筒 八筒"), FromSeat: rules.Seat2},
+					{Kind: rules.MeldAddedKong, Tiles: mustTiles(t, "五萬 五萬 五萬 五萬"), FromSeat: rules.Seat1},
+				},
+				WinTile:   mustTiles(t, "七筒")[0],
+				WinKind:   rules.WinDiscard,
+				Winner:    rules.Seat2,
+				Payer:     rules.Seat3,
+				Dealer:    rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindSouth,
+			},
+			wantID:   rules.FanThreeKongs,
+			wantName: "三槓子",
+		},
+		{
+			name: "四槓子",
+			ctx: rules.ScoreContext{
+				Concealed: mustTiles(t, "九索 九索 五筒 六筒"),
+				Melds: []rules.Meld{
+					{Kind: rules.MeldExposedKong, Tiles: mustTiles(t, "二索 二索 二索 二索"), FromSeat: rules.Seat1},
+					{Kind: rules.MeldExposedKong, Tiles: mustTiles(t, "三筒 三筒 三筒 三筒"), FromSeat: rules.Seat1},
+					{Kind: rules.MeldConcealedKong, Tiles: mustTiles(t, "八筒 八筒 八筒 八筒"), FromSeat: rules.Seat2},
+					{Kind: rules.MeldAddedKong, Tiles: mustTiles(t, "五萬 五萬 五萬 五萬"), FromSeat: rules.Seat1},
+				},
+				WinTile:   mustTiles(t, "七筒")[0],
+				WinKind:   rules.WinDiscard,
+				Winner:    rules.Seat2,
+				Payer:     rules.Seat3,
+				Dealer:    rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindSouth,
+			},
+			wantID:   rules.FanFourKongs,
+			wantName: "四槓子",
+		},
+		{
+			name: "混全帶么",
+			ctx: rules.ScoreContext{
+				Concealed: mustTiles(t, "一萬 二萬 三萬 七萬 八萬 九萬 一索 一索 一索 七索 八索 九索 一筒 二筒 南風 南風"),
+				WinTile:   mustTiles(t, "三筒")[0],
+				WinKind:   rules.WinDiscard,
+				Winner:    rules.Seat2,
+				Payer:     rules.Seat3,
+				Dealer:    rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindSouth,
+			},
+			wantID:   rules.FanMixedOutsideHand,
+			wantName: "混全帶么",
+		},
+		{
+			name: "純全帶么",
+			ctx: rules.ScoreContext{
+				Concealed: mustTiles(t, "一萬 二萬 三萬 七萬 八萬 九萬 一索 一索 一索 七索 八索 九索 一筒 二筒 九筒 九筒"),
+				WinTile:   mustTiles(t, "三筒")[0],
+				WinKind:   rules.WinDiscard,
+				Winner:    rules.Seat2,
+				Payer:     rules.Seat3,
+				Dealer:    rules.Seat1,
+				RoundWind: rules.WindEast,
+				SeatWind:  rules.WindSouth,
+			},
+			wantID:   rules.FanPureOutsideHand,
+			wantName: "純全帶么",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, err := rules.Score(tc.ctx)
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			var gotName string
+			for _, f := range res.Fans {
+				if f.ID == tc.wantID {
+					gotName = f.Name
+					break
+				}
+			}
+			if gotName != tc.wantName {
+				t.Fatalf("Fan(%v).Name = %q, want %q (all=%+v)", tc.wantID, gotName, tc.wantName, res.Fans)
+			}
+		})
 	}
 }
