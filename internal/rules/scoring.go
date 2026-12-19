@@ -624,7 +624,7 @@ func appendSequenceFans(fans []Fan, ctx ScoreContext, d Decomposition, f handFea
 		fans = append(fans, Fan{ID: FanPureStraight, Name: "一條龍", Points: pts})
 	}
 	if f.allSimples {
-		fans = append(fans, Fan{ID: FanAllSimples, Name: "斷麼九", Points: 1})
+		fans = append(fans, Fan{ID: FanAllSimples, Name: "斷么九", Points: 1})
 	}
 	return fans
 }

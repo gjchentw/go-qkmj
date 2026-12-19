@@ -735,3 +735,25 @@ func assertExactFans(t *testing.T, got []rules.Fan, want []fanExpectation) {
 		t.Errorf("fans mismatch:\n got: %+v (%+v)\nwant: %+v", gotPairs, got, wantCopy)
 	}
 }
+
+func TestScoreHand_AllSimplesName(t *testing.T) {
+	t.Parallel()
+
+	res, err := rules.Score(rules.ScoreContext{
+		Concealed: mustTiles(t, "二萬 三萬 四萬 五萬 六萬 七萬 八索 八索 三筒 四筒 五筒 六筒 七筒"),
+		Melds:     []rules.Meld{{Kind: rules.MeldPong, Tiles: mustTiles(t, "二索 二索 二索"), FromSeat: rules.Seat1}},
+		WinTile:   mustTiles(t, "八筒")[0],
+		WinKind:   rules.WinDiscard,
+		Winner:    rules.Seat2,
+		Payer:     rules.Seat1,
+		Dealer:    rules.Seat1,
+		RoundWind: rules.WindEast,
+		SeatWind:  rules.WindSouth,
+	})
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	if len(res.Fans) != 1 || res.Fans[0].ID != rules.FanAllSimples || res.Fans[0].Name != "斷么九" {
+		t.Fatalf("Fans = %+v, want [{ID:FanAllSimples Name:\"斷么九\" Points:1}]", res.Fans)
+	}
+}
