@@ -573,7 +573,7 @@ func (m *Model) handlePasswdResult(msg passwdResultMsg) tea.Cmd {
 func formatAuthError(err error) string {
 	switch {
 	case errors.Is(err, lobby.ErrInvalidUsername):
-		return "帳號名稱格式不合法（限 1–20 位英數字）"
+		return "帳號名稱格式不合法（限 1–10 位英數字）"
 	case errors.Is(err, lobby.ErrReservedUsername):
 		return "此帳號前綴為系統保留名稱"
 	case errors.Is(err, lobby.ErrUsernameTaken):

@@ -2342,3 +2342,43 @@ func TestModel_DeferredBotReliefClearedOnAbortLeaveFailureAndDissolve(t *testing
 		})
 	}
 }
+
+func TestModel_UsernameMax10CharsAndFullDisplay(t *testing.T) {
+	t.Parallel()
+
+	m, err := NewModel(newStubLobbyClient(), WithInitialSize(80, 24))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	m.Update(tea.PasteMsg{Content: "AbCdEfGhIj12"})
+	if got := m.promptEditor.Value(); got != "AbCdEfGhIj" {
+		t.Fatalf("PhaseWaitName pasted value = %q, want %q", got, "AbCdEfGhIj")
+	}
+
+	if got := formatAuthError(lobby.ErrInvalidUsername); got != "帳號名稱格式不合法（限 1–10 位英數字）" {
+		t.Fatalf("formatAuthError(ErrInvalidUsername) = %q, want 1-10 limit message", got)
+	}
+
+	// Verify 10-character username renders completely in both right-panel player list and cycle stats.
+	const maxID = "TenCharID1"
+	state := sampleTableRenderState()
+	state.Summary.Seats[0].Username = maxID
+
+	canvas, _, _ := RenderTableCanvas(state)
+	if rendered, _, _ := canvas.Render(ColorLevelNone, -1, -1); !strings.Contains(rendered, maxID) {
+		t.Fatalf("RenderTableCanvas output missing full 10-char username %q", maxID)
+	}
+
+	state.Overlay = OverlayCycleStats
+	state.InputMode = InputModeContinue
+	state.CycleStats = &rules.RoundCycleCompletedEvent{
+		CycleNumber: 1,
+		Stats: map[rules.Seat]rules.SeatCycleStats{
+			rules.Seat1: {NetDelta: 1000},
+		},
+	}
+	canvasStats, _, _ := RenderTableCanvas(state)
+	if rendered, _, _ := canvasStats.Render(ColorLevelNone, -1, -1); !strings.Contains(rendered, maxID) {
+		t.Fatalf("RenderTableCanvas (cycle stats) missing full 10-char username %q", maxID)
+	}
+}

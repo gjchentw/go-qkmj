@@ -16,20 +16,21 @@ const (
 	BotAccountCount   = 10
 	BotUsernamePrefix = "QKMJ"
 	ReservedPrefix    = "qkmj"
+	MaxUsernameLen    = 10
 )
 
-var usernameRegex = regexp.MustCompile(`^[0-9A-Za-z]{1,20}$`)
+var usernameRegex = regexp.MustCompile(`^[0-9A-Za-z]{1,10}$`)
 
 // IsReservedUsername reports whether name starts with the system-reserved prefix ("qkmj", case-insensitive).
 func IsReservedUsername(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), ReservedPrefix)
 }
 
-// ValidateUsername checks ASCII alphanumeric syntax (1..20 chars) and returns canonical and lowercase forms.
+// ValidateUsername checks ASCII alphanumeric syntax (1..10 chars) and returns canonical and lowercase forms.
 // It allows reserved prefixes so callers can query built-in bot accounts (e.g., QKMJ0).
 func ValidateUsername(name string) (canonical, lower string, err error) {
 	if !usernameRegex.MatchString(name) {
-		return "", "", fmt.Errorf("username %q must match ^[0-9A-Za-z]{1,20}$: %w", name, ErrInvalidUsername)
+		return "", "", fmt.Errorf("username %q must match ^[0-9A-Za-z]{1,10}$: %w", name, ErrInvalidUsername)
 	}
 	return name, strings.ToLower(name), nil
 }

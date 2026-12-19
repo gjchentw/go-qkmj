@@ -19,7 +19,7 @@ func TestValidateUsernameAndReservedPrefix(t *testing.T) {
 	}{
 		{name: "single char", input: "A", wantCanon: "A", wantLower: "a"},
 		{name: "mixed alphanumeric", input: "Alice99", wantCanon: "Alice99", wantLower: "alice99"},
-		{name: "max 20 chars", input: "AbCdEfGhIj1234567890", wantCanon: "AbCdEfGhIj1234567890", wantLower: "abcdefghij1234567890"},
+		{name: "max 10 chars", input: "AbCdEfGh10", wantCanon: "AbCdEfGh10", wantLower: "abcdefgh10"},
 	}
 
 	for _, tc := range validCases {
@@ -41,7 +41,7 @@ func TestValidateUsernameAndReservedPrefix(t *testing.T) {
 		wantErr error
 	}{
 		{name: "empty", input: "", wantErr: store.ErrInvalidUsername},
-		{name: "too long 21 chars", input: "AbCdEfGhIj12345678901", wantErr: store.ErrInvalidUsername},
+		{name: "too long 11 chars", input: "AbCdEfGhIj1", wantErr: store.ErrInvalidUsername},
 		{name: "space", input: "Alice 1", wantErr: store.ErrInvalidUsername},
 		{name: "underscore", input: "alice_1", wantErr: store.ErrInvalidUsername},
 		{name: "dash", input: "alice-1", wantErr: store.ErrInvalidUsername},

@@ -203,7 +203,8 @@ func (m *Model) cancelPasswdPrompt() {
 }
 
 func (m *Model) insertPromptText(s string) {
-	maxRunes := 20
+	const maxUsernameInputRunes = 10
+	maxRunes := maxUsernameInputRunes
 	if m.passwdStep != passwdStepNone || m.phase == PhaseWaitPassword || m.phase == PhaseWaitNewPassword || m.phase == PhaseWaitConfirmPassword {
 		maxRunes = 64
 	} else if m.phase == PhaseWaitNewUser || m.phase == PhaseWaitKillDup {

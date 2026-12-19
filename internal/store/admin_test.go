@@ -161,8 +161,8 @@ func TestStore_ListAccountsAndAdminDeleteAccount(t *testing.T) {
 	if _, err := st.CreateAccount(ctx, "PoorPlayer", "password123"); err != nil {
 		t.Fatalf("CreateAccount(PoorPlayer): %v", err)
 	}
-	if _, err := st.CreateAccount(ctx, "BannedPlayer", "password123"); err != nil {
-		t.Fatalf("CreateAccount(BannedPlayer): %v", err)
+	if _, err := st.CreateAccount(ctx, "BannedUser", "password123"); err != nil {
+		t.Fatalf("CreateAccount(BannedUser): %v", err)
 	}
 
 	if err := st.AdminSetBalance(ctx, "RichPlayer", 100000, ""); err != nil {
@@ -171,13 +171,13 @@ func TestStore_ListAccountsAndAdminDeleteAccount(t *testing.T) {
 	if err := st.AdminSetBalance(ctx, "PoorPlayer", 5000, ""); err != nil {
 		t.Fatalf("AdminSetBalance(PoorPlayer): %v", err)
 	}
-	if err := st.AdminBanAccount(ctx, "BannedPlayer", "spam", nil); err != nil {
+	if err := st.AdminBanAccount(ctx, "BannedUser", "spam", nil); err != nil {
 		t.Fatalf("AdminBanAccount: %v", err)
 	}
-	if err := st.BlockUser(ctx, "RichPlayer", "BannedPlayer"); err != nil {
+	if err := st.BlockUser(ctx, "RichPlayer", "BannedUser"); err != nil {
 		t.Fatalf("BlockUser: %v", err)
 	}
-	if err := st.SavePreferences(ctx, "BannedPlayer", UserPreferences{}); err != nil {
+	if err := st.SavePreferences(ctx, "BannedUser", UserPreferences{}); err != nil {
 		t.Fatalf("SavePreferences: %v", err)
 	}
 
@@ -222,8 +222,8 @@ func TestStore_ListAccountsAndAdminDeleteAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAccounts(OnlyBanned): %v", err)
 	}
-	if len(banned) != 1 || banned[0].Username != "BannedPlayer" {
-		t.Fatalf("ListAccounts(OnlyBanned) = %+v, want [BannedPlayer]", banned)
+	if len(banned) != 1 || banned[0].Username != "BannedUser" {
+		t.Fatalf("ListAccounts(OnlyBanned) = %+v, want [BannedUser]", banned)
 	}
 
 	// AdminDeleteAccount refuses built-in bot accounts.
@@ -232,10 +232,10 @@ func TestStore_ListAccountsAndAdminDeleteAccount(t *testing.T) {
 	}
 
 	// AdminDeleteAccount cleanly removes account with moderation_logs, user_blocks, user_preferences, roles.
-	if err := st.AdminDeleteAccount(ctx, "BannedPlayer"); err != nil {
-		t.Fatalf("AdminDeleteAccount(BannedPlayer): %v", err)
+	if err := st.AdminDeleteAccount(ctx, "BannedUser"); err != nil {
+		t.Fatalf("AdminDeleteAccount(BannedUser): %v", err)
 	}
-	if _, err := st.GetAccount(ctx, "BannedPlayer"); !errors.Is(err, ErrAccountNotFound) {
+	if _, err := st.GetAccount(ctx, "BannedUser"); !errors.Is(err, ErrAccountNotFound) {
 		t.Fatalf("GetAccount(deleted) err = %v, want ErrAccountNotFound", err)
 	}
 }
