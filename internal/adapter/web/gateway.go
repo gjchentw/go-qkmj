@@ -435,6 +435,7 @@ func NewGateway(client tui.LobbyClient, opts ...Option) (*Gateway, error) {
 	kittydCfg := kittyd.Config{
 		SessionFactoryWithInfo: g.newSessionWithInfo,
 		Logger:                 slogKittydLogger{logger: cfg.logger},
+		Dist:                   defaultFrontendDist(),
 		CheckOrigin:            buildOriginChecker(cfg.allowedOrigins),
 		Subprotocols:           cfg.subprotocols,
 		PingInterval:           kittydPing,

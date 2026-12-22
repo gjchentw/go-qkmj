@@ -11,7 +11,7 @@ COVERAGE_MIN ?= 90.0
 
 GO_PKGS := $(shell $(GO) list ./... 2>/dev/null)
 
-.PHONY: help fmt fmt-check vet lint lint-fix test test-race test-coverage coverage-html coverage-check check clean
+.PHONY: help fmt fmt-check vet lint lint-fix test test-race test-coverage coverage-html coverage-check check clean web-build
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -94,6 +94,9 @@ coverage-check: test-coverage ## Enforce minimum total coverage (default 90.0%, 
 
 check: fmt-check vet lint test-coverage ## Full pre-archive / pre-PR verification gate
 	@echo "All verification checks passed."
+
+web-build: ## Build customized xterm.js web frontend into web/frontend/dist/
+	@npm --prefix web/frontend run build
 
 clean: ## Remove generated coverage and build artifacts
 	@rm -rf $(COVERAGE_DIR) bin

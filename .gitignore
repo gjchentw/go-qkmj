@@ -25,3 +25,5 @@ go.work.sum
 # Local environment secrets (copy from .env.example)
 .env
 
+# Frontend node_modules (dist/ is committed for pure-Go builds)
+web/frontend/node_modules/
