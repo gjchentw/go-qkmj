@@ -23,6 +23,7 @@ var (
 	scriptAssetRe        = regexp.MustCompile(`<script[^>]+src="(/dist/assets/[^"]+\.js)"`)
 	requestModeDefRe     = regexp.MustCompile(`\brequestMode\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*\)\{`)
 	esbuildDroppedDeclRe = regexp.MustCompile(`void 0\|\|\([A-Za-z_$][\w$]*=\{\}\)`)
+	blackBackgroundRe    = regexp.MustCompile(`(?i)background-color\s*:\s*#000(?:000)?\b`)
 )
 
 func insecureHTTPSClient() *http.Client {
@@ -637,8 +638,8 @@ func TestGateway_DefaultUIConfigAndRootDistConsistency(t *testing.T) {
 	if !strings.Contains(rootDoc, "<title>go-qkmj — 台灣十六張麻將</title>") {
 		t.Fatalf("GET / missing default qkmj title: %s", rootDoc)
 	}
-	if !strings.Contains(rootDoc, "background-color: #000000;") {
-		t.Fatalf("GET / missing #000000 background style")
+	if !blackBackgroundRe.MatchString(rootDoc) {
+		t.Fatalf("GET / missing #000000/#000 background style")
 	}
 
 	ui := extractTestInjectedUI(t, rootDoc)

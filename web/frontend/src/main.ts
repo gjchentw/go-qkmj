@@ -474,7 +474,7 @@ async function startTerminal(): Promise<void> {
     });
     cmdBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      setCmdMenuOpen(cmdPopover.hidden);
+      setCmdMenuOpen(Boolean(cmdPopover.hidden));
     });
     document.addEventListener('click', (e) => {
       if (!cmdPopover.hidden && !cmdPopover.contains(e.target as Node) && e.target !== cmdBtn) {
