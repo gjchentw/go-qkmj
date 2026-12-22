@@ -7,7 +7,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	charm.land/ssh v0.4.3
 	charm.land/wish/v2 v2.0.6
-	github.com/VictoriaMetrics/metrics v1.45.0
+	github.com/VictoriaMetrics/metrics v1.45.1
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/gin-gonic/gin v1.12.0
 	github.com/ginmills/ginmill v1.2.0
