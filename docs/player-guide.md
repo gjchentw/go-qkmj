@@ -1,6 +1,6 @@
 # 玩家手冊（Player Guide）
 
-[← 返回首頁](../README.md) | [QKMJ 發展史](history.md) | [維運部署](deployment.md) | [系統架構](architecture.md)
+[← 返回首頁](../README.md) | [公開站台](sites.md) | [QKMJ 發展史](history.md) | [維運部署](deployment.md) | [系統架構](architecture.md)
 
 這份手冊整理了在 `go-qkmj` 上連線、註冊、開桌、打牌與調整顯示偏好的完整操作指南。許多經典快捷鍵、斜線指令、立直（聽牌）與五級卡片制度，皆延續自 1994—1996 年代在 `tw.bbs.rec.mj` 與全台校園 BBS 站淬鍊出的台灣十六張文字牌桌傳統。
 
@@ -8,7 +8,7 @@
 
 ## 一、連線方式
 
-`go-qkmj` 採伺服器端渲染（Server-Side TUI）與原生 UTF-8 設計，無須安裝舊時代的 Big5 轉碼工具或專屬執行檔，支援四種上桌管道：
+`go-qkmj` 採伺服器端渲染（Server-Side TUI）與原生 UTF-8 設計，無須安裝舊時代的 Big5 轉碼工具或專屬執行檔，支援四種上桌管道；若想直接連上現有公開站台遊玩，請見 **[公開站台列表](sites.md)**（例如 <https://qkmj.win/>、`wss://qkmj.win`、`ssh go.qkmj.win`）：
 
 ### 1. SSH 終端（推薦桌面玩家）
 

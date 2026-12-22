@@ -92,6 +92,16 @@ flowchart LR
 
 ---
 
+## 公開站台（立即試玩）
+
+目前對外開放的 `go-qkmj` 站台如下（完整清單請見 [docs/sites.md](docs/sites.md)）：
+
+| 站台 | 瀏覽器（HTTPS） | BBS WSS（Telnet） | SSH 終端 |
+|---|---|---|---|
+| **qkmj.win** | <https://qkmj.win/> | `wss://qkmj.win` | `ssh go.qkmj.win` |
+
+---
+
 ## 快速開始
 
 ### 1. 本機直接編譯與試玩（需求：Go 1.27+）
@@ -137,6 +147,7 @@ docker compose --profile monitoring up -d
 
 | 文件 | 適合對象 | 內容摘要 |
 |---|---|---|
+| [docs/sites.md](docs/sites.md) | 玩家／站長 | 目前運行中之公開 `go-qkmj` 站台列表（HTTPS／WSS／SSH）與登錄說明 |
 | [docs/history.md](docs/history.md) | 所有讀者 | 《QKMJ 發展史：從開創先河的文字牌桌到跨越三十年的回望》完整史料與時代省思 |
 | [docs/player-guide.md](docs/player-guide.md) | 玩家 | SSH／Web／BBS 客戶端連線教學、十六張規則與台數、大廳與牌桌指令、快捷鍵與顯示設定 |
 | [docs/deployment.md](docs/deployment.md) | 維運者 | 完整 CLI 旗標與環境變數、Docker／rqlite HA 部署、TLS 憑證與反向代理、Gemini AI 設定 |

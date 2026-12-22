@@ -40,6 +40,16 @@ Three decades later, the original workstations, `a.out` binaries, and Big5 termi
 
 ---
 
+## Public Sites
+
+Currently available public `go-qkmj` server (see [docs/sites.md](docs/sites.md) for the full list):
+
+| Site | Web (HTTPS) | BBS WSS (Telnet) | SSH |
+|---|---|---|---|
+| **qkmj.win** | <https://qkmj.win/> | `wss://qkmj.win` | `ssh go.qkmj.win` |
+
+---
+
 ## Quick Start
 
 ```bash
@@ -67,6 +77,7 @@ docker compose --profile monitoring up -d  # optional Grafana Alloy -> Grafana C
 
 Primary documentation is maintained in Traditional Chinese to serve the Taiwanese 16-tile Mahjong and BBS community:
 
+- [docs/sites.md](docs/sites.md) — Live public `go-qkmj` site list (HTTPS / WSS / SSH)
 - [docs/history.md](docs/history.md) — Full 30-year history of QKMJ (1994–present)
 - [docs/player-guide.md](docs/player-guide.md) — Connection guides (SSH / Web / BBS WSS Telnet), rules & fan table, commands, keybindings
 - [docs/deployment.md](docs/deployment.md) — CLI flags & environment variables, Docker / `rqlite` HA, TLS & reverse proxy, Gemini AI setup
