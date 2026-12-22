@@ -14,7 +14,7 @@
 - **THEN** 伺服器以自動產生之自簽 ECDSA 憑證完成 TLS 1.2+ 握手，啟動資訊包含可驗證之憑證 SHA-256 指紋
 
 ### Requirement: 根路徑 / Protocol Upgrade 分流、Fallback 與 /ws 相容
-`web.Gateway` SHALL 透過 `gin` 與 `ginmill` 註冊路由：`GET /` 偵測為 WebSocket Protocol Upgrade 請求時升級並轉交 `kittyd.WS`，否則作為 Fallback 回傳經 `go-kittyd v0.3.0+` 伺服器端注入 UI 組態之 `index.html`（HTTP 200，`text/html; charset=utf-8`，維持網址於 `/`）；`GET /ws` 維持為 WebSocket 終端機別名；`GET /dist/*filepath` 提供內嵌前端與字型資產；`GET /healthz` 回傳節點健康 JSON。
+`web.Gateway` SHALL 透過 `gin` 與 `ginmill` 註冊路由：`GET /` 偵測為 WebSocket Protocol Upgrade 請求時升級並轉交 `kittyd.WS`，否則作為 Fallback 回傳經 `go-kittyd v0.3.0+` 伺服器端注入 UI 組態之 `index.html`（HTTP 200，`text/html; charset=utf-8`，維持網址於 `/`）；`GET /ws` 維持為 WebSocket 終端機別名；`GET /dist/*filepath` 透過 Overlay `http.FileSystem` 優先提供 `go-qkmj` 客製前端並回落至 `go-kittyd` 內嵌字型資產；`GET /healthz` 回傳節點健康 JSON。
 
 #### Scenario: GET / 同時服務瀏覽器頁面與 WebSocket 升級
 - **WHEN** 一般 HTTPS 請求存取 `GET /`，以及帶有 `Upgrade: websocket` 標頭的請求存取 `wss://<host>/` 與 `wss://<host>/ws`
