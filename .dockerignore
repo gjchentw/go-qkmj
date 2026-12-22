@@ -1,0 +1,12 @@
+.git
+.github
+.coverage
+bin
+openspec
+.env
+*.test
+*.out
+go.work
+go.work.sum
+web/frontend/node_modules
+web/frontend/dist
