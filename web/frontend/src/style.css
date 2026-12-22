@@ -172,13 +172,15 @@ body {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  width: min(300px, calc(100vw - 20px));
-  max-height: min(72vh, 420px);
+  width: max-content;
+  min-width: 164px;
+  max-width: calc(100vw - 16px);
+  max-height: min(76vh, 460px);
   overflow-y: auto;
   background: var(--bg-chrome);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  padding: 8px;
+  padding: 6px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
   z-index: 50;
 }
@@ -188,8 +190,8 @@ body {
 }
 
 .cmd-group + .cmd-group {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -198,34 +200,37 @@ body {
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.04em;
-  padding: 0 4px 5px;
+  padding: 0 6px 4px;
 }
 
 .cmd-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .cmd-item {
+  width: 100%;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 6px 8px;
-  border: 1px solid var(--border-subtle);
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
   border-radius: 5px;
-  background: var(--bg-surface);
+  background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .cmd-item:hover {
   background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  border-color: var(--border-subtle);
 }
 
 .cmd-item:active {
@@ -306,6 +311,10 @@ body.mode-fixed.no-scrollback #terminal .xterm-viewport {
   .tool-btn {
     height: 30px;
     padding: 0 10px;
+  }
+
+  .cmd-item {
+    padding: 7px 9px;
   }
 }
 
@@ -423,10 +432,6 @@ body.mode-fixed.no-scrollback #terminal .xterm-viewport {
 
   .tool-btn {
     padding: 0 8px;
-  }
-
-  .cmd-grid {
-    grid-template-columns: 1fr;
   }
 }
 
