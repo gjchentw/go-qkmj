@@ -13,7 +13,7 @@ require (
 	github.com/ginmills/ginmill v1.2.0
 	github.com/gjchentw/go-kittyd v0.3.2
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 )
 
