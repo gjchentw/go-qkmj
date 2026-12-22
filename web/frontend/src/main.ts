@@ -456,12 +456,33 @@ async function startTerminal(): Promise<void> {
   }
 
   // Slash command popover
+  const positionCmdPopover = (): void => {
+    if (!cmdPopover || !cmdBtn || cmdPopover.hidden) {
+      return;
+    }
+    const margin = 8;
+    const btnRect = cmdBtn.getBoundingClientRect();
+    const menuRect = cmdPopover.getBoundingClientRect();
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const top = Math.round(btnRect.bottom + 6);
+    const maxLeft = Math.max(margin, vw - menuRect.width - margin);
+    const left = Math.round(Math.min(Math.max(margin, btnRect.left), maxLeft));
+    const maxHeight = Math.max(120, Math.floor(vh - top - margin));
+    cmdPopover.style.top = `${top}px`;
+    cmdPopover.style.left = `${left}px`;
+    cmdPopover.style.maxHeight = `${Math.min(460, maxHeight)}px`;
+  };
+
   const setCmdMenuOpen = (open: boolean): void => {
     if (!cmdPopover || !cmdBtn) {
       return;
     }
     cmdPopover.hidden = !open;
     cmdBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      positionCmdPopover();
+    }
   };
 
   if (cmdPopover && cmdBtn) {
@@ -561,13 +582,18 @@ async function startTerminal(): Promise<void> {
     });
   }
 
-  const resizeObserver = new ResizeObserver(() => {
+  const handleViewportChange = (): void => {
     scheduleLayout();
+    positionCmdPopover();
+  };
+
+  const resizeObserver = new ResizeObserver(() => {
+    handleViewportChange();
   });
   resizeObserver.observe(stage);
-  window.addEventListener('resize', scheduleLayout);
-  window.addEventListener('orientationchange', scheduleLayout);
-  window.visualViewport?.addEventListener('resize', scheduleLayout);
+  window.addEventListener('resize', handleViewportChange);
+  window.addEventListener('orientationchange', handleViewportChange);
+  window.visualViewport?.addEventListener('resize', handleViewportChange);
 
   connect(false);
 }

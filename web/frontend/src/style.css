@@ -169,9 +169,9 @@ body {
 }
 
 .cmd-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  position: fixed;
+  top: 0;
+  left: 0;
   width: max-content;
   min-width: 164px;
   max-width: calc(100vw - 16px);
