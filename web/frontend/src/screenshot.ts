@@ -111,6 +111,270 @@ function makeScreenshotFilename(): string {
   return `go-qkmj-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
 }
 
+const FONT_PRELOAD_TIMEOUT_MS = 1500;
+
+const LOWER_BLOCK_FRACTIONS: Record<string, number> = {
+  '▁': 1 / 8,
+  '▂': 2 / 8,
+  '▃': 3 / 8,
+  '▄': 4 / 8,
+  '▅': 5 / 8,
+  '▆': 6 / 8,
+  '▇': 7 / 8,
+  '█': 1,
+};
+
+const LEFT_BLOCK_FRACTIONS: Record<string, number> = {
+  '▏': 1 / 8,
+  '▎': 2 / 8,
+  '▍': 3 / 8,
+  '▌': 4 / 8,
+  '▋': 5 / 8,
+  '▊': 6 / 8,
+  '▉': 7 / 8,
+};
+
+// Bitmask for single-line box-drawing segments: 1=left, 2=right, 4=up, 8=down.
+const LIGHT_BOX_MASK: Record<string, number> = {
+  '─': 1 | 2,
+  '│': 4 | 8,
+  '┌': 2 | 8,
+  '┐': 1 | 8,
+  '└': 2 | 4,
+  '┘': 1 | 4,
+  '├': 2 | 4 | 8,
+  '┤': 1 | 4 | 8,
+  '┬': 1 | 2 | 8,
+  '┴': 1 | 2 | 4,
+  '┼': 1 | 2 | 4 | 8,
+};
+
+function isCustomGlyph(ch: string): boolean {
+  return (
+    ch in LIGHT_BOX_MASK ||
+    ch in LOWER_BLOCK_FRACTIONS ||
+    ch in LEFT_BLOCK_FRACTIONS ||
+    ch === '▀' ||
+    ch === '▐' ||
+    ch === '╭' ||
+    ch === '╮' ||
+    ch === '╰' ||
+    ch === '╯' ||
+    ch === '═' ||
+    ch === '║' ||
+    ch === '╞' ||
+    ch === '╤' ||
+    ch === '╡'
+  );
+}
+
+/**
+ * Draws box-drawing and block-element characters with exact cell-aligned geometry
+ * (matching xterm.js customGlyphs: true) so lines join seamlessly even before
+ * box-drawing WOFF2 chunks are downloaded.
+ */
+function drawCustomGlyph(
+  ctx: CanvasRenderingContext2D,
+  ch: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fg: string,
+  strokeWidth: number,
+): boolean {
+  if (ch in LOWER_BLOCK_FRACTIONS) {
+    const bh = h * LOWER_BLOCK_FRACTIONS[ch];
+    ctx.fillStyle = fg;
+    ctx.fillRect(x, y + h - bh, w + 0.5, bh + 0.5);
+    return true;
+  }
+  if (ch in LEFT_BLOCK_FRACTIONS) {
+    const bw = w * LEFT_BLOCK_FRACTIONS[ch];
+    ctx.fillStyle = fg;
+    ctx.fillRect(x, y, bw + 0.5, h + 0.5);
+    return true;
+  }
+  if (ch === '▀') {
+    ctx.fillStyle = fg;
+    ctx.fillRect(x, y, w + 0.5, h / 2 + 0.5);
+    return true;
+  }
+  if (ch === '▐') {
+    ctx.fillStyle = fg;
+    ctx.fillRect(x + w / 2, y, w / 2 + 0.5, h + 0.5);
+    return true;
+  }
+
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const x2 = x + w;
+  const y2 = y + h;
+
+  ctx.save();
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = strokeWidth;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  if (ch in LIGHT_BOX_MASK) {
+    const mask = LIGHT_BOX_MASK[ch];
+    ctx.beginPath();
+    if (mask & 1) {
+      ctx.moveTo(x, cy);
+      ctx.lineTo(cx, cy);
+    }
+    if (mask & 2) {
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(x2, cy);
+    }
+    if (mask & 4) {
+      ctx.moveTo(cx, y);
+      ctx.lineTo(cx, cy);
+    }
+    if (mask & 8) {
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx, y2);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return true;
+  }
+
+  const r = Math.min(w, h) * 0.45;
+  if (ch === '╭' || ch === '╮' || ch === '╰' || ch === '╯') {
+    ctx.beginPath();
+    if (ch === '╭') {
+      ctx.moveTo(cx, y2);
+      ctx.arcTo(cx, cy, x2, cy, r);
+      ctx.lineTo(x2, cy);
+    } else if (ch === '╮') {
+      ctx.moveTo(x, cy);
+      ctx.arcTo(cx, cy, cx, y2, r);
+      ctx.lineTo(cx, y2);
+    } else if (ch === '╰') {
+      ctx.moveTo(cx, y);
+      ctx.arcTo(cx, cy, x2, cy, r);
+      ctx.lineTo(x2, cy);
+    } else {
+      ctx.moveTo(x, cy);
+      ctx.arcTo(cx, cy, cx, y, r);
+      ctx.lineTo(cx, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return true;
+  }
+
+  const gap = Math.max(1.2, strokeWidth * 1.35);
+  if (ch === '═' || ch === '║' || ch === '╞' || ch === '╤' || ch === '╡') {
+    ctx.beginPath();
+    if (ch === '═') {
+      ctx.moveTo(x, cy - gap);
+      ctx.lineTo(x2, cy - gap);
+      ctx.moveTo(x, cy + gap);
+      ctx.lineTo(x2, cy + gap);
+    } else if (ch === '║') {
+      ctx.moveTo(cx - gap, y);
+      ctx.lineTo(cx - gap, y2);
+      ctx.moveTo(cx + gap, y);
+      ctx.lineTo(cx + gap, y2);
+    } else if (ch === '╞') {
+      ctx.moveTo(cx, y);
+      ctx.lineTo(cx, y2);
+      ctx.moveTo(cx, cy - gap);
+      ctx.lineTo(x2, cy - gap);
+      ctx.moveTo(cx, cy + gap);
+      ctx.lineTo(x2, cy + gap);
+    } else if (ch === '╡') {
+      ctx.moveTo(cx, y);
+      ctx.lineTo(cx, y2);
+      ctx.moveTo(x, cy - gap);
+      ctx.lineTo(cx, cy - gap);
+      ctx.moveTo(x, cy + gap);
+      ctx.lineTo(cx, cy + gap);
+    } else if (ch === '╤') {
+      ctx.moveTo(x, cy - gap);
+      ctx.lineTo(x2, cy - gap);
+      ctx.moveTo(x, cy + gap);
+      ctx.lineTo(x2, cy + gap);
+      ctx.moveTo(cx, cy + gap);
+      ctx.lineTo(cx, y2);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return true;
+  }
+
+  ctx.restore();
+  return false;
+}
+
+function collectBufferChars(term: Terminal): string {
+  const buf = term.buffer.active;
+  const baseY = buf.viewportY;
+  const reusable = buf.getNullCell();
+  const unique = new Set<string>();
+
+  for (let row = 0; row < term.rows; row++) {
+    const line = buf.getLine(baseY + row);
+    if (!line) {
+      continue;
+    }
+    for (let col = 0; col < term.cols; col++) {
+      const cell = line.getCell(col, reusable);
+      if (!cell || cell.getWidth() === 0) {
+        continue;
+      }
+      const ch = cell.getChars();
+      if (ch && ch !== ' ' && !isCustomGlyph(ch)) {
+        unique.add(ch);
+      }
+    }
+  }
+  return Array.from(unique).join('');
+}
+
+async function ensureBufferFontsLoaded(
+  term: Terminal,
+  fontSize: number,
+  fontFamily: string,
+): Promise<void> {
+  if (!('fonts' in document)) {
+    return;
+  }
+  const sample = collectBufferChars(term) || 'M';
+  const loadPromise = Promise.allSettled([
+    document.fonts.load(`400 ${fontSize}px ${fontFamily}`, sample),
+    document.fonts.load(`700 ${fontSize}px ${fontFamily}`, sample),
+    document.fonts.ready,
+  ]);
+  await Promise.race([
+    loadPromise,
+    new Promise<void>((resolve) => {
+      window.setTimeout(resolve, FONT_PRELOAD_TIMEOUT_MS);
+    }),
+  ]);
+}
+
+function resolveCellHeight(
+  term: Terminal,
+  cellW: number,
+  fontSize: number,
+  lineHeightRatio: number,
+): number {
+  const screen = term.element?.querySelector<HTMLElement>('.xterm-screen');
+  if (screen && screen.offsetWidth > 0 && screen.offsetHeight > 0 && term.cols > 0 && term.rows > 0) {
+    const liveCellW = screen.offsetWidth / term.cols;
+    const liveCellH = screen.offsetHeight / term.rows;
+    const aspect = liveCellH / liveCellW;
+    if (Number.isFinite(aspect) && aspect >= 1.6 && aspect <= 2.6) {
+      return Math.ceil(cellW * aspect);
+    }
+  }
+  return Math.ceil(fontSize * Math.max(1.18, lineHeightRatio));
+}
+
 /**
  * Renders the active xterm.js buffer directly onto an offscreen 2D canvas at >= 2x DPR
  * so screenshots stay sharp across WebGL, DOM fallback, and mobile Safari.
@@ -120,16 +384,15 @@ export async function renderTerminalToPNGBlob(
   theme: ITheme,
   fontFamily: string,
 ): Promise<Blob> {
-  if ('fonts' in document) {
-    await document.fonts.ready;
-  }
-
   const cols = term.cols;
   const rows = term.rows;
   const fontSize = Math.max(16, Math.round(term.options.fontSize ?? 16));
   const lineHeightRatio = typeof term.options.lineHeight === 'number' && term.options.lineHeight > 0
     ? term.options.lineHeight
     : 1.0;
+
+  await ensureBufferFontsLoaded(term, fontSize, fontFamily);
+
   const dpr = Math.max(2, window.devicePixelRatio || 2);
   const padX = Math.round(fontSize * 0.75);
   const padY = Math.round(fontSize * 0.6);
@@ -142,7 +405,8 @@ export async function renderTerminalToPNGBlob(
   mctx.font = `400 ${fontSize}px ${fontFamily}`;
   const metrics = mctx.measureText('M');
   const cellW = Math.max(fontSize * 0.5, metrics.width);
-  const cellH = Math.ceil(fontSize * lineHeightRatio);
+  const cellH = resolveCellHeight(term, cellW, fontSize, lineHeightRatio);
+  const strokeWidth = Math.max(1, fontSize / 15);
 
   const logicalW = Math.ceil(cols * cellW + padX * 2);
   const logicalH = Math.ceil(rows * cellH + padY * 2);
@@ -166,7 +430,7 @@ export async function renderTerminalToPNGBlob(
   const baseY = buf.viewportY;
   const reusableCell = buf.getNullCell();
 
-  ctx.textBaseline = 'top';
+  ctx.textBaseline = 'middle';
 
   for (let row = 0; row < rows; row++) {
     const line = buf.getLine(baseY + row);
@@ -199,15 +463,16 @@ export async function renderTerminalToPNGBlob(
 
       const ch = cell.getChars();
       if (ch && ch !== ' ') {
-        const isBold = Boolean(cell.isBold());
-        const isItalic = Boolean(cell.isItalic());
-        const weight = isBold ? '700' : '400';
-        const style = isItalic ? 'italic ' : '';
-        ctx.font = `${style}${weight} ${fontSize}px ${fontFamily}`;
-        ctx.fillStyle = fg;
         ctx.globalAlpha = cell.isDim() ? 0.65 : 1.0;
-        const textY = y + Math.max(0, (cellH - fontSize) / 2);
-        ctx.fillText(ch, x, textY);
+        if (!drawCustomGlyph(ctx, ch, x, y, drawW, cellH, fg, strokeWidth)) {
+          const isBold = Boolean(cell.isBold());
+          const isItalic = Boolean(cell.isItalic());
+          const weight = isBold ? '700' : '400';
+          const style = isItalic ? 'italic ' : '';
+          ctx.font = `${style}${weight} ${fontSize}px ${fontFamily}`;
+          ctx.fillStyle = fg;
+          ctx.fillText(ch, x, y + cellH / 2);
+        }
         ctx.globalAlpha = 1.0;
       }
 
