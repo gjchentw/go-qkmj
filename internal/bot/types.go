@@ -146,6 +146,7 @@ type BoardView struct {
 	DrawableRemaining int
 	Concealed         []rules.Tile
 	LastDrawn         rules.Tile
+	JustClaimedTile   rules.Tile
 	OwnMelds          []rules.PublicMeld
 	OwnFlowers        []rules.Tile
 	SelfRiichi        bool

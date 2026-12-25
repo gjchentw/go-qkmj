@@ -529,3 +529,100 @@ func TestStateTracker_MatchStandingAndRecentAIMemoryLifecycle(t *testing.T) {
 		t.Fatalf("expected MatchStartedEvent to reset standing and AI memory, got standing=%q mem=%v", st.MatchStandingSummary(), st.RecentBanter())
 	}
 }
+
+func TestStateTracker_JustClaimedTileLifecycle(t *testing.T) {
+	t.Parallel()
+
+	st := NewStateTracker(rules.Seat2, "QKMJ1")
+	st.Apply(table.RulesEvent{Event: rules.HandStartedEvent{
+		RoundWind: rules.WindEast,
+		Dealer:    rules.Seat1,
+	}})
+	st.Apply(table.RulesEvent{Event: rules.HandDealtEvent{
+		Seat: rules.Seat2,
+		Tiles: []rules.Tile{
+			rules.Wan3, rules.Wan4, rules.Wan5,
+			rules.Suo2, rules.Suo3, rules.Suo4,
+			rules.Tong5, rules.Tong5,
+			rules.EastWind, rules.EastWind,
+			rules.RedDragon, rules.RedDragon, rules.RedDragon,
+			rules.Wan8, rules.Suo9, rules.Tong1,
+		},
+	}})
+
+	if got := st.Snapshot().JustClaimedTile; got != rules.TileInvalid {
+		t.Fatalf("initial JustClaimedTile = %v, want TileInvalid", got)
+	}
+
+	// Opponent discards Wan4, bot chows Wan4 -> JustClaimedTile set to Wan4.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat1, Tile: rules.Wan4}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat:             rules.Seat2,
+		RemovedFromRiver: true,
+		Meld: rules.PublicMeld{
+			Kind:     rules.MeldChow,
+			Tiles:    []rules.Tile{rules.Wan3, rules.Wan4, rules.Wan5},
+			FromSeat: rules.Seat1,
+		},
+	}})
+	if got := st.Snapshot().JustClaimedTile; got != rules.Wan4 {
+		t.Fatalf("after self chow JustClaimedTile = %v, want %v", got, rules.Wan4)
+	}
+
+	// Self discard clears JustClaimedTile.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat2, Tile: rules.Tong1}})
+	if got := st.Snapshot().JustClaimedTile; got != rules.TileInvalid {
+		t.Fatalf("after self discard JustClaimedTile = %v, want TileInvalid", got)
+	}
+
+	// Opponent discards Tong5, bot pongs Tong5 -> JustClaimedTile set to Tong5.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat3, Tile: rules.Tong5}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat:             rules.Seat2,
+		RemovedFromRiver: true,
+		Meld: rules.PublicMeld{
+			Kind:     rules.MeldPong,
+			Tiles:    []rules.Tile{rules.Tong5, rules.Tong5, rules.Tong5},
+			FromSeat: rules.Seat3,
+		},
+	}})
+	if got := st.Snapshot().JustClaimedTile; got != rules.Tong5 {
+		t.Fatalf("after self pong JustClaimedTile = %v, want %v", got, rules.Tong5)
+	}
+
+	// Self draw clears JustClaimedTile.
+	st.Apply(table.RulesEvent{Event: rules.TileDrawnEvent{Seat: rules.Seat2, Tile: rules.Wan9}})
+	if got := st.Snapshot().JustClaimedTile; got != rules.TileInvalid {
+		t.Fatalf("after self draw JustClaimedTile = %v, want TileInvalid", got)
+	}
+
+	// Exposed kong (draws replacement next) must NOT set JustClaimedTile.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat4, Tile: rules.RedDragon}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat:             rules.Seat2,
+		RemovedFromRiver: true,
+		Meld: rules.PublicMeld{
+			Kind:     rules.MeldExposedKong,
+			Tiles:    []rules.Tile{rules.RedDragon, rules.RedDragon, rules.RedDragon, rules.RedDragon},
+			FromSeat: rules.Seat4,
+		},
+	}})
+	if got := st.Snapshot().JustClaimedTile; got != rules.TileInvalid {
+		t.Fatalf("after self exposed kong JustClaimedTile = %v, want TileInvalid", got)
+	}
+
+	// Opponent meld does not affect bot's JustClaimedTile.
+	st.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat1, Tile: rules.Suo5}})
+	st.Apply(table.RulesEvent{Event: rules.MeldDeclaredEvent{
+		Seat:             rules.Seat3,
+		RemovedFromRiver: true,
+		Meld: rules.PublicMeld{
+			Kind:     rules.MeldPong,
+			Tiles:    []rules.Tile{rules.Suo5, rules.Suo5, rules.Suo5},
+			FromSeat: rules.Seat1,
+		},
+	}})
+	if got := st.Snapshot().JustClaimedTile; got != rules.TileInvalid {
+		t.Fatalf("after opponent meld JustClaimedTile = %v, want TileInvalid", got)
+	}
+}

@@ -871,3 +871,166 @@ func TestHighFanStrategy_BalancedAmbition(t *testing.T) {
 		}
 	})
 }
+
+func TestHeuristic_PreventsClaimAndDiscardSameTile(t *testing.T) {
+	t.Parallel()
+
+	policy := NewHeuristicPolicy()
+
+	t.Run("triplet_in_hand_never_pongs_fourth_copy", func(t *testing.T) {
+		t.Parallel()
+		// Bot holds 3 RedDragons (concealed triplet) and opponent declared riichi (so kong is skipped).
+		// Must NOT choose ClaimPong (which would leave a dead 4th RedDragon to discard immediately).
+		view := BoardView{
+			Seat:              rules.Seat2,
+			Dealer:            rules.Seat1,
+			RoundWind:         rules.WindEast,
+			SeatWind:          rules.WindSouth,
+			DrawableRemaining: 30,
+			OpponentRiichi:    map[rules.Seat]bool{rules.Seat1: true},
+			Concealed: []rules.Tile{
+				rules.RedDragon, rules.RedDragon, rules.RedDragon,
+				rules.Wan2, rules.Wan3, rules.Wan4,
+				rules.Suo3, rules.Suo4, rules.Suo5,
+				rules.Tong6, rules.Tong7, rules.Tong8,
+				rules.Wan7, rules.Wan8,
+				rules.Tong2, rules.Tong2,
+			},
+		}
+		prompt := rules.ClaimPromptEvent{
+			Seat:        rules.Seat2,
+			TriggerTile: rules.RedDragon,
+			Options:     []rules.ClaimKind{rules.ClaimKong, rules.ClaimPong, rules.ClaimPass},
+		}
+		req := BuildClaimRequest(view, prompt, true)
+		for _, opt := range req.Options {
+			if opt.Action.Claim == rules.ClaimPong {
+				t.Fatalf("BuildClaimRequest must exclude ClaimPong when bot already holds 3 copies of %v; opts=%+v", rules.RedDragon, req.Options)
+			}
+		}
+
+		// Even if ClaimPong is passed directly to HeuristicPolicy, it must refuse to pong a triplet.
+		directReq := DecisionRequest{
+			Kind:        DecisionClaim,
+			Seat:        rules.Seat2,
+			TriggerTile: rules.RedDragon,
+			State:       view,
+			Options: []CandidateOption{
+				{Key: "claim_pong", Label: "碰紅中", Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimPong}},
+				{Key: "claim_pass", Label: "過", Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionClaim, Claim: rules.ClaimPass}},
+			},
+		}
+		act, err := policy.Decide(t.Context(), directReq)
+		if err != nil {
+			t.Fatalf("Decide error: %v", err)
+		}
+		if act.Claim != rules.ClaimPass {
+			t.Fatalf("Decide claim = %v, want ClaimPass (must not pong existing triplet)", act.Claim)
+		}
+	})
+
+	t.Run("chow_requiring_same_tile_discard_is_filtered_and_rejected", func(t *testing.T) {
+		t.Parallel()
+		// Bot already holds complete sequence Wan3-Wan4-Wan5. Chowing Wan4 with Wan3+Wan5
+		// would leave Wan4 only to be discarded back (pure kuikae).
+		view := BoardView{
+			Seat:              rules.Seat2,
+			Dealer:            rules.Seat1,
+			RoundWind:         rules.WindEast,
+			SeatWind:          rules.WindSouth,
+			DrawableRemaining: 20,
+			OwnMelds: []rules.PublicMeld{{
+				Kind:  rules.MeldPong,
+				Tiles: []rules.Tile{rules.GreenDragon, rules.GreenDragon, rules.GreenDragon},
+			}},
+			Concealed: []rules.Tile{
+				rules.Wan3, rules.Wan4, rules.Wan5,
+				rules.Suo2, rules.Suo3, rules.Suo4,
+				rules.Tong5, rules.Tong6, rules.Tong7,
+				rules.Wan8, rules.Wan8,
+				rules.Tong1, rules.Suo9,
+			},
+		}
+		chowOpt := rules.ChowOption{Tiles: [3]rules.Tile{rules.Wan3, rules.Wan4, rules.Wan5}}
+		prompt := rules.ClaimPromptEvent{
+			Seat:        rules.Seat2,
+			TriggerTile: rules.Wan4,
+			Options:     []rules.ClaimKind{rules.ClaimChow, rules.ClaimPass},
+			ChowOptions: []rules.ChowOption{chowOpt},
+		}
+		req := BuildClaimRequest(view, prompt, true)
+		for _, opt := range req.Options {
+			if opt.Action.Claim == rules.ClaimChow {
+				t.Fatalf("BuildClaimRequest must filter kuikae chow option %+v; opts=%+v", chowOpt, req.Options)
+			}
+		}
+
+		baseShanten := Shanten16(view.Concealed, len(view.OwnMelds))
+		if gain := evaluateChowClaimGain(view, rules.Wan4, baseShanten, chowOpt); gain != 0 {
+			t.Fatalf("evaluateChowClaimGain for kuikae chow = %d, want 0", gain)
+		}
+	})
+
+	t.Run("discard_excludes_just_claimed_tile_when_alternatives_exist", func(t *testing.T) {
+		t.Parallel()
+		// Even if the just-claimed tile Wan4 looks like the worst orphan, BuildDiscardRequest and
+		// HeuristicPolicy must not discard Wan4 immediately when other tiles exist.
+		view := BoardView{
+			Seat:              rules.Seat2,
+			Dealer:            rules.Seat1,
+			RoundWind:         rules.WindEast,
+			SeatWind:          rules.WindSouth,
+			DrawableRemaining: 40,
+			JustClaimedTile:   rules.Wan4,
+			OwnMelds: []rules.PublicMeld{{
+				Kind:  rules.MeldChow,
+				Tiles: []rules.Tile{rules.Wan3, rules.Wan4, rules.Wan5},
+			}},
+			Concealed: []rules.Tile{
+				rules.Wan4, // orphan copy of just-claimed tile
+				rules.Suo2, rules.Suo3, rules.Suo4,
+				rules.Tong5, rules.Tong6, rules.Tong7,
+				rules.Wan7, rules.Wan8, rules.Wan9,
+				rules.Tong2, rules.Tong2,
+				rules.Suo8, rules.Suo8,
+			},
+		}
+		req := BuildDiscardRequest(view, true)
+		for _, opt := range req.Options {
+			if opt.Action.Tile == rules.Wan4 {
+				t.Fatalf("BuildDiscardRequest must exclude JustClaimedTile %v when alternatives exist", rules.Wan4)
+			}
+		}
+
+		// Also verify HeuristicPolicy directly even when caller manually includes Wan4 in Options.
+		manualReq := DecisionRequest{
+			Kind:  DecisionDiscard,
+			Seat:  rules.Seat2,
+			State: view,
+			Options: []CandidateOption{
+				{Key: "discard_4m", Label: "打出四萬", Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Wan4}},
+				{Key: "discard_8s", Label: "打出八條", Action: rules.PlayerAction{Seat: rules.Seat2, Kind: rules.ActionDiscard, Tile: rules.Suo8}},
+			},
+		}
+		act, err := policy.Decide(t.Context(), manualReq)
+		if err != nil {
+			t.Fatalf("Decide error: %v", err)
+		}
+		if act.Tile == rules.Wan4 {
+			t.Fatalf("HeuristicPolicy discarded JustClaimedTile %v despite alternative", rules.Wan4)
+		}
+	})
+
+	t.Run("discard_allows_just_claimed_tile_if_no_alternative_exists", func(t *testing.T) {
+		t.Parallel()
+		view := BoardView{
+			Seat:            rules.Seat2,
+			JustClaimedTile: rules.Wan4,
+			Concealed:       []rules.Tile{rules.Wan4},
+		}
+		req := BuildDiscardRequest(view, true)
+		if len(req.Options) != 1 || req.Options[0].Action.Tile != rules.Wan4 {
+			t.Fatalf("expected sole legal discard Wan4 when no alternatives exist, got %+v", req.Options)
+		}
+	})
+}

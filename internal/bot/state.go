@@ -672,6 +672,7 @@ func (s *StateTracker) applyTileDrawn(e rules.TileDrawnEvent) {
 	s.view.Concealed = append(s.view.Concealed, e.Tile)
 	slices.Sort(s.view.Concealed)
 	s.view.LastDrawn = e.Tile
+	s.view.JustClaimedTile = rules.TileInvalid
 	s.incVisible(e.Tile)
 	s.mood.onSelfDraw(s.view.Concealed, len(s.view.OwnMelds), s.view.DrawableRemaining)
 	if !s.view.SelfRiichi {
@@ -699,6 +700,7 @@ func (s *StateTracker) applyDiscarded(e rules.DiscardedEvent) {
 	if e.Seat == s.seat {
 		s.removeFromConcealed(e.Tile, 1)
 		s.view.LastDrawn = rules.TileInvalid
+		s.view.JustClaimedTile = rules.TileInvalid
 		s.awaitDisc = false
 		s.mood.onSelfDiscard(s.view.Concealed, len(s.view.OwnMelds))
 		return
@@ -786,6 +788,7 @@ func formatRiichiSummary(role string, isSelf, isTianTing bool) string {
 func (s *StateTracker) applySelfMeld(meld rules.PublicMeld, claimedTile rules.Tile) {
 	switch meld.Kind {
 	case rules.MeldConcealedKong:
+		s.view.JustClaimedTile = rules.TileInvalid
 		tile := s.pendingCK
 		s.pendingCK = rules.TileInvalid
 		if !tile.Valid() && len(meld.Tiles) > 0 {
@@ -801,6 +804,7 @@ func (s *StateTracker) applySelfMeld(meld rules.PublicMeld, claimedTile rules.Ti
 			FromSeat: meld.FromSeat,
 		})
 	case rules.MeldAddedKong:
+		s.view.JustClaimedTile = rules.TileInvalid
 		if len(meld.Tiles) > 0 {
 			tile := meld.Tiles[0]
 			s.removeFromConcealed(tile, 1)
@@ -815,6 +819,11 @@ func (s *StateTracker) applySelfMeld(meld rules.PublicMeld, claimedTile rules.Ti
 				continue
 			}
 			s.removeFromConcealed(t, 1)
+		}
+		if meld.Kind == rules.MeldExposedKong {
+			s.view.JustClaimedTile = rules.TileInvalid
+		} else {
+			s.view.JustClaimedTile = claimedTile
 		}
 		cloned := rules.PublicMeld{Kind: meld.Kind, Tiles: slices.Clone(meld.Tiles), FromSeat: meld.FromSeat}
 		s.view.OwnMelds = append(s.view.OwnMelds, cloned)

@@ -55,11 +55,19 @@ func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction 
 		return bestRiichi.Action
 	}
 
+	avoidTile := rules.TileInvalid
+	if req.State.JustClaimedTile.Valid() && hasAlternativeDiscardOption(req.Options, req.State.JustClaimedTile) {
+		avoidTile = req.State.JustClaimedTile
+	}
+
 	var bestOpt CandidateOption
 	hasBest := false
 	bestScore := 0
 	for _, opt := range req.Options {
 		if opt.Action.DeclareRiichi {
+			continue
+		}
+		if avoidTile.Valid() && opt.Action.Tile == avoidTile {
 			continue
 		}
 		sc := scoreDiscardFeature(req.State, eval.evaluate(opt.Action.Tile))
@@ -73,6 +81,18 @@ func (p *HeuristicPolicy) decideDiscard(req DecisionRequest) rules.PlayerAction 
 		return req.Options[0].Action
 	}
 	return bestOpt.Action
+}
+
+func hasAlternativeDiscardOption(opts []CandidateOption, excluded rules.Tile) bool {
+	for _, opt := range opts {
+		if opt.Action.DeclareRiichi {
+			continue
+		}
+		if opt.Action.Tile.Valid() && opt.Action.Tile != excluded {
+			return true
+		}
+	}
+	return false
 }
 
 func bestRiichiDiscardOption(req DecisionRequest, eval discardBaseEvaluator) *CandidateOption {
@@ -273,13 +293,17 @@ func evaluateClaimGain(view BoardView, trigger rules.Tile, baseShanten int, act 
 	}
 }
 
+func isRedundantPongFromTriplet(concealed []rules.Tile, trigger rules.Tile) bool {
+	return trigger.Valid() && countTileCopies(concealed, trigger) >= 3
+}
+
 func evaluatePongClaimGain(view BoardView, trigger rules.Tile, baseShanten int) int {
-	if !trigger.Valid() {
+	if !trigger.Valid() || isRedundantPongFromTriplet(view.Concealed, trigger) {
 		return 0
 	}
 	after := removeTileCopies(view.Concealed, trigger, 2)
-	nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
-	if nextShanten > baseShanten {
+	nextShanten, ok := bestDiscardShantenExcluding(after, len(view.OwnMelds)+1, trigger)
+	if !ok || nextShanten > baseShanten {
 		return 0
 	}
 	afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
@@ -316,7 +340,10 @@ func evaluateChowClaimGain(view BoardView, trigger rules.Tile, baseShanten int, 
 		return 0
 	}
 	after := removeChowFromConcealed(view.Concealed, chow, trigger)
-	nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+	nextShanten, ok := bestDiscardShantenExcluding(after, len(view.OwnMelds)+1, trigger)
+	if !ok {
+		return 0
+	}
 	improvement := baseShanten - nextShanten
 	if improvement <= 0 {
 		return 0
@@ -358,7 +385,10 @@ func (p *HeuristicPolicy) decideChowChoice(req DecisionRequest) rules.PlayerActi
 	bestShanten := 99
 	for _, opt := range req.Options {
 		after := removeChowFromConcealed(req.State.Concealed, opt.Action.Chow, trigger)
-		sh := bestDiscardShanten(after, len(req.State.OwnMelds)+1)
+		sh, ok := bestDiscardShantenExcluding(after, len(req.State.OwnMelds)+1, trigger)
+		if !ok {
+			sh = bestDiscardShanten(after, len(req.State.OwnMelds)+1)
+		}
 		if sh < bestShanten {
 			bestShanten = sh
 			bestOpt = opt
@@ -377,22 +407,32 @@ func findPassClaim(options []CandidateOption) CandidateOption {
 }
 
 func bestDiscardShanten(concealed []rules.Tile, meldCount int) int {
-	if len(concealed) == 0 {
+	sh, ok := bestDiscardShantenExcluding(concealed, meldCount, rules.TileInvalid)
+	if !ok {
 		return Shanten16(concealed, meldCount)
 	}
+	return sh
+}
+
+func bestDiscardShantenExcluding(concealed []rules.Tile, meldCount int, excluded rules.Tile) (int, bool) {
+	if len(concealed) == 0 {
+		return Shanten16(concealed, meldCount), false
+	}
 	best := 99
+	found := false
 	seen := make(map[rules.Tile]bool, len(concealed))
 	for _, t := range concealed {
-		if seen[t] {
+		if (excluded.Valid() && t == excluded) || seen[t] {
 			continue
 		}
 		seen[t] = true
+		found = true
 		after := removeTileCopies(concealed, t, 1)
 		if sh := Shanten16(after, meldCount); sh < best {
 			best = sh
 		}
 	}
-	return best
+	return best, found
 }
 
 func hasOpponentRiichi(view BoardView) bool {
@@ -475,10 +515,14 @@ func BuildDiscardRequest(view BoardView, includeHints bool) DecisionRequest {
 	if includeHints {
 		eval = newDiscardBaseEvaluator(view)
 	}
+	avoidTile := rules.TileInvalid
+	if view.JustClaimedTile.Valid() && hasAlternativeDiscard(view.Concealed, view.JustClaimedTile) {
+		avoidTile = view.JustClaimedTile
+	}
 	seen := make(map[rules.Tile]bool, len(view.Concealed))
 	opts := make([]CandidateOption, 0, len(view.Concealed))
 	for _, t := range view.Concealed {
-		if !t.Valid() || t.IsFlower() || seen[t] {
+		if !t.Valid() || t.IsFlower() || seen[t] || (avoidTile.Valid() && t == avoidTile) {
 			continue
 		}
 		seen[t] = true
@@ -499,6 +543,15 @@ func BuildDiscardRequest(view BoardView, includeHints bool) DecisionRequest {
 	opts = appendRiichiDiscardOptions(opts, view, &eval, includeHints)
 	req.Options = opts
 	return req
+}
+
+func hasAlternativeDiscard(concealed []rules.Tile, excluded rules.Tile) bool {
+	for _, t := range concealed {
+		if t.Valid() && !t.IsFlower() && t != excluded {
+			return true
+		}
+	}
+	return false
 }
 
 func appendRiichiDiscardOptions(opts []CandidateOption, view BoardView, eval *discardBaseEvaluator, includeHints bool) []CandidateOption {
@@ -683,6 +736,9 @@ func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHin
 			}
 			opts = append(opts, opt)
 		case rules.ClaimPong:
+			if isRedundantPongFromTriplet(view.Concealed, prompt.TriggerTile) {
+				continue
+			}
 			opt := CandidateOption{
 				Key:   "claim_pong",
 				Label: fmt.Sprintf("碰%s", prompt.TriggerTile),
@@ -694,7 +750,10 @@ func BuildClaimRequest(view BoardView, prompt rules.ClaimPromptEvent, includeHin
 			}
 			if includeHints {
 				after := removeTileCopies(view.Concealed, prompt.TriggerTile, 2)
-				nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+				nextShanten, ok := bestDiscardShantenExcluding(after, len(view.OwnMelds)+1, prompt.TriggerTile)
+				if !ok {
+					nextShanten = bestDiscardShanten(after, len(view.OwnMelds)+1)
+				}
 				afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
 					Kind:  rules.MeldPong,
 					Tiles: []rules.Tile{prompt.TriggerTile, prompt.TriggerTile, prompt.TriggerTile},
@@ -789,6 +848,11 @@ func buildClaimChowOptions(
 	}
 	opts := make([]CandidateOption, 0, len(prompt.ChowOptions))
 	for i, ch := range prompt.ChowOptions {
+		after := removeChowFromConcealed(view.Concealed, ch, prompt.TriggerTile)
+		nextShanten, ok := bestDiscardShantenExcluding(after, len(view.OwnMelds)+1, prompt.TriggerTile)
+		if countTileCopies(after, prompt.TriggerTile) > 0 && (!ok || nextShanten >= baseShanten) {
+			continue
+		}
 		opt := CandidateOption{
 			Key:   fmt.Sprintf("claim_chow_%d", i),
 			Label: fmt.Sprintf("吃%s（%s%s%s）", prompt.TriggerTile, ch.Tiles[0], ch.Tiles[1], ch.Tiles[2]),
@@ -800,8 +864,9 @@ func buildClaimChowOptions(
 			},
 		}
 		if includeHints {
-			after := removeChowFromConcealed(view.Concealed, ch, prompt.TriggerTile)
-			nextShanten := bestDiscardShanten(after, len(view.OwnMelds)+1)
+			if !ok {
+				nextShanten = bestDiscardShanten(after, len(view.OwnMelds)+1)
+			}
 			afterMelds := appendOwnMeldCopy(view.OwnMelds, rules.PublicMeld{
 				Kind:  rules.MeldChow,
 				Tiles: slices.Clone(ch.Tiles[:]),
