@@ -377,7 +377,7 @@ function resolveCellHeight(
 
 /**
  * Renders the active xterm.js buffer directly onto an offscreen 2D canvas at >= 2x DPR
- * so screenshots stay sharp across WebGL, DOM fallback, and mobile Safari.
+ * so screenshots stay sharp across DOM rendering and mobile Safari.
  */
 export async function renderTerminalToPNGBlob(
   term: Terminal,

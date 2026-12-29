@@ -3,7 +3,6 @@ import './style.css';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { WebglAddon } from '@xterm/addon-webgl';
 import {
   computeDownscaleFactor,
   computeFixedGridLayout,
@@ -15,7 +14,6 @@ import { renderMobileKeyPad } from './mobile_keys.ts';
 import { copyScreenshotToClipboard, saveScreenshot } from './screenshot.ts';
 
 type CursorStyle = 'block' | 'underline' | 'bar';
-type RendererMode = 'auto' | 'webgl' | 'dom';
 type ConnState = 'connecting' | 'connected' | 'disconnected';
 
 interface ClientUIConfig {
@@ -36,7 +34,6 @@ interface ClientUIConfig {
   wsPath: string;
   closeMessage: string;
   scrollback?: number;
-  renderer: RendererMode;
 }
 
 const DEFAULT_CONFIG: ClientUIConfig = {
@@ -59,7 +56,6 @@ const DEFAULT_CONFIG: ClientUIConfig = {
   wsPath: '/ws',
   closeMessage: '\r\n連線已關閉。\r\n',
   scrollback: 0,
-  renderer: 'auto',
 };
 
 const FONT_LOAD_TIMEOUT_MS = 1500;
@@ -112,7 +108,6 @@ function readClientConfig(): ClientUIConfig {
           ? raw.closeMessage
           : DEFAULT_CONFIG.closeMessage,
       scrollback: typeof raw.scrollback === 'number' && raw.scrollback >= 0 ? Math.round(raw.scrollback) : undefined,
-      renderer: raw.renderer === 'webgl' || raw.renderer === 'dom' ? raw.renderer : DEFAULT_CONFIG.renderer,
     };
   } catch {
     return DEFAULT_CONFIG;
@@ -134,21 +129,6 @@ async function waitForFonts(fontSize: number, timeoutMs: number): Promise<void> 
       window.setTimeout(resolve, timeoutMs);
     }),
   ]);
-}
-
-function attachWebglWithFallback(term: Terminal, renderer: RendererMode): void {
-  if (renderer === 'dom') {
-    return;
-  }
-  try {
-    const webglAddon = new WebglAddon();
-    webglAddon.onContextLoss(() => {
-      webglAddon.dispose();
-    });
-    term.loadAddon(webglAddon);
-  } catch {
-    // Gracefully fall back to xterm.js default DOM renderer.
-  }
 }
 
 function getStageViewportSize(stage: HTMLElement): { width: number; height: number } {
@@ -275,7 +255,6 @@ async function startTerminal(): Promise<void> {
   term.unicode.activeVersion = '11';
 
   term.open(elem);
-  attachWebglWithFallback(term, cfg.renderer);
 
   const queryScale = parseScaleQuery(window.location.search);
   let cellWidthPerPx = 0.5;
@@ -338,7 +317,7 @@ async function startTerminal(): Promise<void> {
     const fontSizeChanged = term.options.fontSize !== plan.fontSize;
     if (fontSizeChanged) {
       term.options.fontSize = plan.fontSize;
-      term.clearTextureAtlas();
+      term.refresh(0, Math.max(0, term.rows - 1));
     }
 
     const { width: actualW, height: actualH } = measureScreenSize(elem);
@@ -366,7 +345,7 @@ async function startTerminal(): Promise<void> {
 
   if ('fonts' in document) {
     document.fonts.addEventListener('loadingdone', () => {
-      term.clearTextureAtlas();
+      term.refresh(0, Math.max(0, term.rows - 1));
       scheduleLayout();
     });
   }

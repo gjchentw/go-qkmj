@@ -82,3 +82,57 @@ func TestDefaultFrontendDist_ServesCustomIndexAndKittydFonts(t *testing.T) {
 	}
 	_ = fontCSS.Close()
 }
+
+func TestDefaultFrontendDist_UsesDOMRendererWithoutWebGL(t *testing.T) {
+	t.Parallel()
+
+	dist := defaultFrontendDist()
+	dir, err := dist.Open("assets")
+	if err != nil {
+		t.Fatalf("open assets dir: %v", err)
+	}
+	entries, err := dir.Readdir(-1)
+	_ = dir.Close()
+	if err != nil {
+		t.Fatalf("readdir assets: %v", err)
+	}
+
+	var jsCount, cssCount int
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		f, openErr := dist.Open("assets/" + name)
+		if openErr != nil {
+			t.Fatalf("open assets/%s: %v", name, openErr)
+		}
+		raw, readErr := io.ReadAll(f)
+		_ = f.Close()
+		if readErr != nil {
+			t.Fatalf("read assets/%s: %v", name, readErr)
+		}
+		body := string(raw)
+
+		switch {
+		case strings.HasSuffix(name, ".js"):
+			jsCount++
+			for _, forbidden := range []string{"webgl2", "webglcontextlost", "WebglAddon"} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("assets/%s still contains WebGL token %q; frontend must use DOM renderer only", name, forbidden)
+				}
+			}
+		case strings.HasSuffix(name, ".css"):
+			cssCount++
+			if strings.Contains(body, "will-change:transform") || strings.Contains(body, "will-change: transform") {
+				t.Errorf("assets/%s still contains unconditional will-change: transform", name)
+			}
+		}
+	}
+	if jsCount == 0 {
+		t.Fatalf("expected at least one JS asset in assets/")
+	}
+	if cssCount == 0 {
+		t.Fatalf("expected at least one CSS asset in assets/")
+	}
+}

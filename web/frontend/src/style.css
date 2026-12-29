@@ -277,7 +277,6 @@ body.mode-fixed #terminal-wrap {
   align-items: center;
   justify-content: center;
   transform-origin: center center;
-  will-change: transform;
 }
 
 body.mode-fixed.no-scrollback #terminal .xterm-viewport {

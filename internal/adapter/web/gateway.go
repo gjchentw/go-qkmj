@@ -89,6 +89,7 @@ func defaultUIConfig() kittyd.UIConfig {
 		},
 		Scrollback:   new(0),
 		CloseMessage: "\r\n連線已關閉。\r\n",
+		Renderer:     kittyd.RendererDOM,
 	}
 }
 

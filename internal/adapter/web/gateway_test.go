@@ -564,6 +564,7 @@ type testInjectedUI struct {
 	} `json:"theme"`
 	Scrollback   *int   `json:"scrollback"`
 	CloseMessage string `json:"closeMessage"`
+	Renderer     string `json:"renderer"`
 }
 
 func extractTestInjectedUI(t *testing.T, doc string) testInjectedUI {
@@ -660,6 +661,9 @@ func TestGateway_DefaultUIConfigAndRootDistConsistency(t *testing.T) {
 	}
 	if ui.CloseMessage != "\r\n連線已關閉。\r\n" {
 		t.Fatalf("closeMessage = %q, want Traditional Chinese close message", ui.CloseMessage)
+	}
+	if ui.Renderer != string(kittyd.RendererDOM) {
+		t.Fatalf("renderer = %q, want %q", ui.Renderer, kittyd.RendererDOM)
 	}
 }
 
