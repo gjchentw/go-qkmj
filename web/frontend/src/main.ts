@@ -6,7 +6,10 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import {
   computeDownscaleFactor,
   computeFixedGridLayout,
+  createFontSizeStabilizer,
+  invalidateDomFontMetrics,
   parseScaleQuery,
+  viewportSizeKey,
   type ScaleMode,
 } from './layout.ts';
 import { renderCommandMenu } from './commands.ts';
@@ -59,6 +62,9 @@ const DEFAULT_CONFIG: ClientUIConfig = {
 };
 
 const FONT_LOAD_TIMEOUT_MS = 1500;
+const FONT_LOADING_DEBOUNCE_MS = 60;
+const PRELOAD_FONT_SAMPLE =
+  'W0─│┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬█▉▇★※連往節點歡迎來到網路休閒麻將對話大廳請輸入你的名字萬筒條東南西北中發白';
 
 function readClientConfig(): ClientUIConfig {
   const el = document.getElementById('kittyd-config');
@@ -119,8 +125,8 @@ async function waitForFonts(fontSize: number, timeoutMs: number): Promise<void> 
     return;
   }
   const loadPromise = Promise.allSettled([
-    document.fonts.load(`400 ${fontSize}px "Sarasa Fixed TC"`),
-    document.fonts.load(`700 ${fontSize}px "Sarasa Fixed TC"`),
+    document.fonts.load(`400 ${fontSize}px "Sarasa Fixed TC"`, PRELOAD_FONT_SAMPLE),
+    document.fonts.load(`700 ${fontSize}px "Sarasa Fixed TC"`, PRELOAD_FONT_SAMPLE),
     document.fonts.ready,
   ]);
   await Promise.race([
@@ -259,6 +265,7 @@ async function startTerminal(): Promise<void> {
   const queryScale = parseScaleQuery(window.location.search);
   let cellWidthPerPx = 0.5;
   let cellHeightPerPx = cfg.lineHeight;
+  const fontSizeStabilizer = createFontSizeStabilizer();
 
   const updateMeasuredCellRatios = (): void => {
     if (!fixedGrid) {
@@ -299,6 +306,7 @@ async function startTerminal(): Promise<void> {
     }
     updateMeasuredCellRatios();
     const { width: vw, height: vh } = getStageViewportSize(stage);
+    const currentFs = term.options.fontSize ?? cfg.fontSize;
     const plan = computeFixedGridLayout({
       viewportWidth: vw,
       viewportHeight: vh,
@@ -314,9 +322,10 @@ async function startTerminal(): Promise<void> {
       cellHeightPerPx,
     });
 
-    const fontSizeChanged = term.options.fontSize !== plan.fontSize;
+    const decision = fontSizeStabilizer.step(viewportSizeKey(vw, vh), currentFs, plan.fontSize);
+    const fontSizeChanged = currentFs !== decision.fontSize;
     if (fontSizeChanged) {
-      term.options.fontSize = plan.fontSize;
+      term.options.fontSize = decision.fontSize;
       term.refresh(0, Math.max(0, term.rows - 1));
     }
 
@@ -331,11 +340,14 @@ async function startTerminal(): Promise<void> {
       actualW > 0 && actualH > 0
         ? computeDownscaleFactor(boundW, boundH, actualW, actualH)
         : plan.cssScale;
-    const finalScale = Math.min(1, fontSizeChanged ? Math.min(plan.cssScale, measuredScale) : measuredScale);
+    const finalScale = Math.min(
+      1,
+      decision.shouldReschedule ? Math.min(plan.cssScale, measuredScale) : measuredScale,
+    );
 
     wrap.style.transform = finalScale < 0.999 ? `scale(${finalScale.toFixed(6)})` : '';
 
-    if (fontSizeChanged) {
+    if (decision.shouldReschedule) {
       scheduleLayout();
     }
   };
@@ -343,10 +355,20 @@ async function startTerminal(): Promise<void> {
   applyLayout();
   term.focus();
 
+  let fontRefreshTimer = 0;
   if ('fonts' in document) {
-    document.fonts.addEventListener('loadingdone', () => {
-      term.refresh(0, Math.max(0, term.rows - 1));
-      scheduleLayout();
+    document.fonts.addEventListener('loadingdone', (event: Event) => {
+      const loadEvent = event as FontFaceSetLoadEvent;
+      if (Array.isArray(loadEvent.fontfaces) && loadEvent.fontfaces.length === 0) {
+        return;
+      }
+      window.clearTimeout(fontRefreshTimer);
+      fontRefreshTimer = window.setTimeout(() => {
+        fontRefreshTimer = 0;
+        invalidateDomFontMetrics(term, cfg.fontFamily);
+        fontSizeStabilizer.reset();
+        scheduleLayout();
+      }, FONT_LOADING_DEBOUNCE_MS);
     });
   }
 

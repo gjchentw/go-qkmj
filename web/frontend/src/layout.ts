@@ -125,3 +125,104 @@ export function computeFixedGridLayout(input: FixedGridLayoutInput): FixedGridLa
 
   return { fontSize, cssScale };
 }
+
+export interface FontSizeStepResult {
+  fontSize: number;
+  shouldReschedule: boolean;
+}
+
+export interface FontSizeStabilizer {
+  step(viewportKey: string, currentFontSize: number, proposedFontSize: number): FontSizeStepResult;
+  reset(): void;
+}
+
+const DEFAULT_MAX_CONVERGENCE_PASSES = 3;
+
+/**
+ * Builds an integer-rounded viewport key to ignore sub-pixel layout jitter.
+ */
+export function viewportSizeKey(width: number, height: number): string {
+  return `${Math.round(width)}x${Math.round(height)}`;
+}
+
+/**
+ * Guards fixed-grid fontSize convergence against N <-> N+1 oscillation caused by
+ * non-monotonic cell-height quantization (Math.ceil(charHeight * dpr)) in DOM rendering.
+ */
+export function createFontSizeStabilizer(
+  maxPasses: number = DEFAULT_MAX_CONVERGENCE_PASSES,
+): FontSizeStabilizer {
+  const passLimit = Math.max(1, Math.floor(maxPasses));
+  let activeKey = '';
+  let visited = new Set<number>();
+  let passes = 0;
+  let lockedFontSize: number | null = null;
+
+  const reset = (): void => {
+    activeKey = '';
+    visited = new Set<number>();
+    passes = 0;
+    lockedFontSize = null;
+  };
+
+  const step = (
+    viewportKey: string,
+    currentFontSize: number,
+    proposedFontSize: number,
+  ): FontSizeStepResult => {
+    if (viewportKey !== activeKey) {
+      activeKey = viewportKey;
+      visited = new Set<number>([currentFontSize]);
+      passes = 0;
+      lockedFontSize = null;
+    }
+
+    if (lockedFontSize !== null) {
+      return { fontSize: lockedFontSize, shouldReschedule: false };
+    }
+
+    if (proposedFontSize === currentFontSize) {
+      lockedFontSize = currentFontSize;
+      return { fontSize: currentFontSize, shouldReschedule: false };
+    }
+
+    if (visited.has(proposedFontSize) || passes >= passLimit) {
+      // Oscillation detected (e.g. N <-> N+1) or pass budget reached: lock at the
+      // smaller size so the terminal fits without overflowing the stage.
+      const chosen = Math.min(currentFontSize, proposedFontSize);
+      lockedFontSize = chosen;
+      return { fontSize: chosen, shouldReschedule: false };
+    }
+
+    visited.add(proposedFontSize);
+    passes += 1;
+    return { fontSize: proposedFontSize, shouldReschedule: true };
+  };
+
+  return { step, reset };
+}
+
+export interface DomFontMetricTarget {
+  rows: number;
+  options: {
+    fontFamily?: string;
+  };
+  refresh(start: number, end: number): void;
+}
+
+/**
+ * Forces xterm.js DomRenderer to clear its internal glyph WidthCache and re-measure
+ * character widths after lazy unicode-range WOFF2 font chunks finish downloading.
+ */
+export function invalidateDomFontMetrics(
+  term: DomFontMetricTarget,
+  canonicalFontFamily: string,
+): void {
+  const canonical = canonicalFontFamily.trim();
+  const alternate = canonical.endsWith(', monospace')
+    ? `${canonical}, sans-serif`
+    : `${canonical}, monospace`;
+  term.options.fontFamily = alternate;
+  term.options.fontFamily = canonical;
+  term.refresh(0, Math.max(0, term.rows - 1));
+}
