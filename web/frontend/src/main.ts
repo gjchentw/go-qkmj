@@ -37,7 +37,7 @@ interface ClientUIConfig {
 }
 
 const DEFAULT_CONFIG: ClientUIConfig = {
-  title: 'go-qkmj — 台灣十六張麻將',
+  title: 'QKMJ 網路休閒麻將',
   lang: 'zh-Hant',
   cols: 80,
   rows: 24,

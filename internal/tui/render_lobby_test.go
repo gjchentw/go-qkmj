@@ -305,7 +305,7 @@ func TestFormatWelcomeBanner(t *testing.T) {
 	lines := FormatWelcomeBanner("v1.2.3", "calm-otter")
 	want := []string{
 		"連往 go-qkmj 節點 [calm-otter]  (v1.2.3)",
-		"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+		"歡迎來到 QKMJ 網路休閒麻將",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("FormatWelcomeBanner len = %d, want %d (%v)", len(lines), len(want), lines)
@@ -343,7 +343,7 @@ func TestNewModel_MOTDProvider(t *testing.T) {
 			opt:  nil,
 			wantMsgs: []string{
 				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
-				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+				"歡迎來到 QKMJ 網路休閒麻將",
 			},
 		},
 		{
@@ -351,7 +351,7 @@ func TestNewModel_MOTDProvider(t *testing.T) {
 			opt:  WithMOTDProvider(nil),
 			wantMsgs: []string{
 				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
-				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+				"歡迎來到 QKMJ 網路休閒麻將",
 			},
 		},
 		{
@@ -359,7 +359,7 @@ func TestNewModel_MOTDProvider(t *testing.T) {
 			opt:  WithMOTDProvider(func() []string { return []string{"", "   "} }),
 			wantMsgs: []string{
 				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
-				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+				"歡迎來到 QKMJ 網路休閒麻將",
 			},
 		},
 		{
@@ -367,7 +367,7 @@ func TestNewModel_MOTDProvider(t *testing.T) {
 			opt:  WithMOTDProvider(func() []string { return []string{defaultMOTD, "維護公告"} }),
 			wantMsgs: []string{
 				"連往 go-qkmj 節點 [motd-node]  (v1.0.0)",
-				"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+				"歡迎來到 QKMJ 網路休閒麻將",
 				"",
 				defaultMOTD,
 				"維護公告",

@@ -75,7 +75,7 @@ type gatewayConfig struct {
 
 func defaultUIConfig() kittyd.UIConfig {
 	return kittyd.UIConfig{
-		Title:       "go-qkmj — 台灣十六張麻將",
+		Title:       "QKMJ 網路休閒麻將",
 		Lang:        "zh-Hant",
 		Cols:        80,
 		Rows:        24,

@@ -26,4 +26,10 @@ func TestGetFileSystem_ServesIndexHTML(t *testing.T) {
 	if !strings.Contains(got, "qkmj-toolbar") {
 		t.Errorf("index.html missing qkmj-toolbar")
 	}
+	if !strings.Contains(got, "<title>QKMJ 網路休閒麻將</title>") {
+		t.Errorf("index.html missing expected title QKMJ 網路休閒麻將")
+	}
+	if !strings.Contains(got, `content="QKMJ 網路休閒麻將 Web 終端介面"`) {
+		t.Errorf("index.html missing expected meta description")
+	}
 }

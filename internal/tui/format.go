@@ -65,7 +65,7 @@ func PadRightWidth(s string, targetCols int, mode GlyphMode) string {
 func FormatWelcomeBanner(version, nodeName string) []string {
 	return []string{
 		fmt.Sprintf("連往 go-qkmj 節點 [%s]  (%s)", nodeName, version),
-		"歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）",
+		"歡迎來到 QKMJ 網路休閒麻將",
 	}
 }
 

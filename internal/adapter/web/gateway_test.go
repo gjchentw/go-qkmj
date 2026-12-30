@@ -636,7 +636,7 @@ func TestGateway_DefaultUIConfigAndRootDistConsistency(t *testing.T) {
 	if rootDoc != distDoc {
 		t.Fatalf("GET / and GET /dist/ HTML diverged")
 	}
-	if !strings.Contains(rootDoc, "<title>go-qkmj — 台灣十六張麻將</title>") {
+	if !strings.Contains(rootDoc, "<title>QKMJ 網路休閒麻將</title>") {
 		t.Fatalf("GET / missing default qkmj title: %s", rootDoc)
 	}
 	if !blackBackgroundRe.MatchString(rootDoc) {

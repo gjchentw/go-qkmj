@@ -157,11 +157,11 @@
 - **THEN** 宣告者羅盤計時自其累計值起算增加 3 秒，原丟牌者與其他座位維持不變
 
 ### Requirement: 精簡客觀之連線歡迎橫幅
-`internal/tui` 的 `FormatWelcomeBanner(version, nodeName)` SHALL 僅輸出 2 行客觀連線歡迎訊息：第 1 行為 `連往 go-qkmj 節點 [<nodeName>]  (<version>)`，第 2 行為 `歡迎來到 go-qkmj — 台灣十六張麻將（QKMJ Remake）`。歡迎橫幅 MUST NOT 未經同意直接列名原版作者姓名，且每行於 `GlyphModeNarrow` 與 `GlyphModeWide` 下皆不超出 74 欄。
+`internal/tui` 的 `FormatWelcomeBanner(version, nodeName)` SHALL 僅輸出 2 行客觀連線歡迎訊息：第 1 行為 `連往 go-qkmj 節點 [<nodeName>]  (<version>)`，第 2 行為 `歡迎來到 QKMJ 網路休閒麻將`。歡迎橫幅 MUST NOT 未經同意直接列名原版作者姓名，且每行於 `GlyphModeNarrow` 與 `GlyphModeWide` 下皆不超出 74 欄。
 
 #### Scenario: 連線歡迎橫幅僅輸出精簡 2 行且不含原作者姓名
 - **WHEN** `FormatWelcomeBanner("v1.2.3", "calm-otter")` 被呼叫並渲染至 80×24 大廳畫布
-- **THEN** 回傳精確 2 行，包含 `calm-otter`、`v1.2.3` 與 `台灣十六張麻將（QKMJ Remake）`，不含原版作者姓名，且單行寬度皆小於等於 74 欄
+- **THEN** 回傳精確 2 行，包含 `calm-otter`、`v1.2.3` 與 `歡迎來到 QKMJ 網路休閒麻將`，不含原版作者姓名，且單行寬度皆小於等於 74 欄
 
 ### Requirement: 選配 MOTD 公告於歡迎橫幅下方顯示
 `internal/tui` SHALL 提供 `WithMOTDProvider(fn func() []string)` 選項，於建立 `tui.Model` 時呼叫一次該提供者；當回傳至少一筆非空白內容時，系統 MUST 在歡迎橫幅下方插入一列分隔空白後依序附加各行 MOTD 訊息，並沿用既有的 74 欄顯示寬度自動換行與捲動機制。未設定提供者或回傳空切片時 MUST NOT 產生多餘空列。
