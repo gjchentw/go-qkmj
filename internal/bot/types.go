@@ -176,6 +176,9 @@ type BanterContext struct {
 	DealerStreak       int
 	DrawableRemaining  int
 	TotalFan           int
+	TopFan             string
+	WinHighlights      []string
+	AllPayLoss         bool
 	Mood               MoodSnapshot
 	MoodHint           string
 	EventSummary       string

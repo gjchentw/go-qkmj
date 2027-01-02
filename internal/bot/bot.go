@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -23,6 +24,9 @@ const (
 	DefaultMaxBanterPerHand = 2
 	// DefaultBanterProbability gates how often a non-bot-chat milestone triggers banter.
 	DefaultBanterProbability = 0.45
+	// DramaticWinBanterProbFloor is the minimum trigger probability for direct win stakeholders
+	// when a hand features high fans (>= 2), concealed hand, or dramatic win situations.
+	DramaticWinBanterProbFloor = 0.90
 	// DefaultMaxBotChatChain caps consecutive AI chat messages in one AI-A => AI-B => AI-A skit.
 	DefaultMaxBotChatChain = 3
 	// DefaultBotReplyProbability gates how often the designated partner replies in a ping-pong skit.
@@ -214,14 +218,16 @@ func WithBotLogger(logger *slog.Logger) Option {
 }
 
 type banterJob struct {
-	handSeq        uint64
-	isBotReply     bool
-	bypassCooldown bool
-	expectedStreak int
-	ctx            BanterContext
-	done           chan struct{}
-	finish         func()
-	sent           *atomic.Bool
+	handSeq         uint64
+	isBotReply      bool
+	bypassCooldown  bool
+	bypassHandLimit bool
+	probFloor       float64
+	expectedStreak  int
+	ctx             BanterContext
+	done            chan struct{}
+	finish          func()
+	sent            *atomic.Bool
 }
 
 // Bot implements table.BotHandle using at most two bounded goroutines:
@@ -683,17 +689,39 @@ func buildHandEndedBanter(tracker *StateTracker, base BanterContext, e rules.Han
 	if e.Reason != rules.HandEndWin || e.Score == nil {
 		return banterJob{}, false
 	}
-	base.TotalFan = e.Score.TotalFan
+
 	switch {
 	case e.Score.Winner == tracker.seat:
 		base.Trigger = BanterTriggerHandWon
-	case e.Score.Payer == tracker.seat:
+	case !e.Score.WinKind.IsAllPay() && e.Score.Payer == tracker.seat:
 		base.Trigger = BanterTriggerHandDealtIn
-	default:
+	case e.Score.WinKind.IsAllPay() && e.Score.Winner != tracker.seat:
+		if !tracker.IsDesignatedAllPayLoser(e.Score.Winner) {
+			return banterJob{}, false
+		}
 		base.Trigger = BanterTriggerHandLost
+		base.AllPayLoss = true
+	default:
+		return banterJob{}, false
 	}
+
+	base.TotalFan = e.Score.TotalFan
+	topFan, highlights, dramatic := extractWinHighlights(e.Score, base.DealerStreak)
+	base.TopFan = topFan
+	base.WinHighlights = highlights
 	base.EventSummary = formatHandWinSummary(tracker, e.Score)
-	return banterJob{handSeq: handSeq, ctx: base}, true
+
+	probFloor := 0.0
+	if dramatic {
+		probFloor = DramaticWinBanterProbFloor
+	}
+	return banterJob{
+		handSeq:         handSeq,
+		bypassCooldown:  true,
+		bypassHandLimit: true,
+		probFloor:       probFloor,
+		ctx:             base,
+	}, true
 }
 
 func formatHandDrawSummary(reason rules.HandEndReason) string {
@@ -774,16 +802,51 @@ func formatWinAction(winnerRole, payerRole string, kind rules.WinKind, tileStr s
 	}
 }
 
+func localizeFanName(f rules.Fan) string {
+	if f.ID == rules.FanRiichi || f.Name == "立直" {
+		return "聽牌"
+	}
+	return f.Name
+}
+
+// fanSortPriority ranks dramatic and signature pattern fans ahead of basic 1-fan bonuses on point ties.
+func fanSortPriority(id rules.FanID) int {
+	switch id {
+	case rules.FanHeavenlyWin, rules.FanEarthlyWin, rules.FanHumanWin, rules.FanTianTing,
+		rules.FanEightImmortals, rules.FanSevenRobOne,
+		rules.FanLastTileSelfDraw, rules.FanLastTileDiscard,
+		rules.FanKongFlowerWin, rules.FanRobKong,
+		rules.FanConcealedSelfDraw, rules.FanConcealed:
+		return 2
+	case rules.FanDealer, rules.FanSelfDraw, rules.FanSeatFlower, rules.FanRiichi:
+		return 0
+	default:
+		return 1
+	}
+}
+
+func sortedFansByImportance(fans []rules.Fan) []rules.Fan {
+	if len(fans) == 0 {
+		return nil
+	}
+	out := slices.Clone(fans)
+	slices.SortStableFunc(out, func(a, b rules.Fan) int {
+		if c := cmp.Compare(b.Points, a.Points); c != 0 {
+			return c
+		}
+		return cmp.Compare(fanSortPriority(b.ID), fanSortPriority(a.ID))
+	})
+	return out
+}
+
 func formatScoreFanDetail(totalFan int, fans []rules.Fan) string {
 	const maxListedFans = 5
-	names := make([]string, 0, min(len(fans), maxListedFans))
-	for _, f := range fans {
-		if f.Name == "" {
+	sorted := sortedFansByImportance(fans)
+	names := make([]string, 0, min(len(sorted), maxListedFans))
+	for _, f := range sorted {
+		name := localizeFanName(f)
+		if name == "" {
 			continue
-		}
-		name := f.Name
-		if name == "立直" {
-			name = "聽牌"
 		}
 		names = append(names, name)
 		if len(names) >= maxListedFans {
@@ -794,6 +857,80 @@ func formatScoreFanDetail(totalFan int, fans []rules.Fan) string {
 		return fmt.Sprintf("（%d 台）", totalFan)
 	}
 	return fmt.Sprintf("（%d 台：%s）", totalFan, strings.Join(names, "、"))
+}
+
+// extractWinHighlights identifies the highest-point fan (>= 2), concealed hand tension,
+// and dramatic win situations from a completed score result without mutating score.Fans.
+func extractWinHighlights(score *rules.ScoreResult, dealerStreak int) (topFan string, highlights []string, dramatic bool) {
+	const maxWinHighlights = 4
+	if score == nil {
+		return "", nil, false
+	}
+
+	sorted := sortedFansByImportance(score.Fans)
+	if len(sorted) > 0 && sorted[0].Points >= 2 {
+		if name := localizeFanName(sorted[0]); name != "" {
+			topFan = fmt.Sprintf("%s（%d台）", name, sorted[0].Points)
+			dramatic = true
+		}
+	}
+
+	hasFan := make(map[rules.FanID]bool, len(score.Fans))
+	for _, f := range score.Fans {
+		hasFan[f.ID] = true
+	}
+
+	dramaticOrder := []struct {
+		id    rules.FanID
+		label string
+	}{
+		{rules.FanHeavenlyWin, "天胡"},
+		{rules.FanEarthlyWin, "地胡"},
+		{rules.FanHumanWin, "人胡"},
+		{rules.FanTianTing, "天聽"},
+		{rules.FanEightImmortals, "八仙過海"},
+		{rules.FanSevenRobOne, "七搶一"},
+		{rules.FanLastTileSelfDraw, "海底摸月（最後一張自摸）"},
+		{rules.FanLastTileDiscard, "河底撈魚（最後一張放槍）"},
+		{rules.FanKongFlowerWin, "槓上開花"},
+		{rules.FanRobKong, "搶槓胡"},
+		{rules.FanConcealedSelfDraw, "門清自摸（不求人一摸三）"},
+		{rules.FanConcealed, "門清（不吃不碰藏牌偷胡）"},
+	}
+
+	highlights = make([]string, 0, maxWinHighlights)
+	addHighlight := func(label string) {
+		if label == "" || len(highlights) >= maxWinHighlights || slices.Contains(highlights, label) {
+			return
+		}
+		highlights = append(highlights, label)
+	}
+
+	for _, item := range dramaticOrder {
+		if hasFan[item.id] {
+			dramatic = true
+			addHighlight(item.label)
+		}
+	}
+
+	switch {
+	case score.TotalFan >= 8:
+		dramatic = true
+		addHighlight(fmt.Sprintf("超級大牌（%d台）", score.TotalFan))
+	case score.TotalFan >= 5:
+		dramatic = true
+		addHighlight(fmt.Sprintf("大牌高台（%d台）", score.TotalFan))
+	}
+
+	if dealerStreak >= 2 {
+		dramatic = true
+		addHighlight(fmt.Sprintf("連莊高壓（連%d）", dealerStreak))
+	}
+
+	if len(highlights) == 0 {
+		return topFan, nil, dramatic
+	}
+	return topFan, highlights, dramatic
 }
 
 func (b *Bot) enqueueBanter(job banterJob) {
@@ -880,7 +1017,7 @@ func (b *Bot) processBanterJob(
 		return
 	}
 	if job.ctx.MoodHint == "" {
-		job.ctx.MoodHint = PickBanterMoodWithState(job.ctx.Trigger, job.ctx.Mood, rng.Uint64())
+		job.ctx.MoodHint = PickBanterMoodForContext(job.ctx, rng.Uint64())
 	}
 
 	line, err := b.banter.GenerateBanter(ctx, job.ctx)
@@ -939,7 +1076,7 @@ func (b *Bot) allowBanterJob(rng *rand.Rand, job banterJob, state *banterRateSta
 		state.lastHandSeq = job.handSeq
 		state.handSentCount = 0
 	}
-	if state.handSentCount >= b.maxBanterPerHand {
+	if !job.bypassHandLimit && state.handSentCount >= b.maxBanterPerHand {
 		return false
 	}
 	now := b.clock()
@@ -953,6 +1090,9 @@ func (b *Bot) allowBanterJob(rng *rand.Rand, job banterJob, state *banterRateSta
 	prob := effectiveBanterProbability(baseProb, job.ctx.Trigger, b.persona.Talkativeness)
 	if prob <= 0 {
 		return false
+	}
+	if job.probFloor > prob {
+		prob = min(1.0, job.probFloor)
 	}
 	if prob < 1.0 && rng.Float64() > prob {
 		return false

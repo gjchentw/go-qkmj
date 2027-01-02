@@ -722,3 +722,77 @@ func TestBuildBanterPrompts_MoodContextAndMoodAwareSelection(t *testing.T) {
 		t.Fatalf("opponent_riichi mood-aware angles matched nonTaiwanMahjongExpr: %q / %q", oppUp, oppDown)
 	}
 }
+
+func TestBuildBanterPrompts_WinFocusAndStakeholderAngles(t *testing.T) {
+	t.Parallel()
+
+	// Dramatic self-draw win prompt includes TopFan, WinHighlights, and focused reaction directive.
+	sysPrompt, userPrompt := BuildBanterPrompts(BanterContext{
+		BotUsername:       "QKMJ0",
+		Persona:           PersonaFor("QKMJ0"),
+		Trigger:           BanterTriggerHandWon,
+		RoundWind:         rules.WindEast,
+		DrawableRemaining: 0,
+		TotalFan:          11,
+		TopFan:            "清一色（8台）",
+		WinHighlights:     []string{"海底摸月（最後一張自摸）", "門清自摸（不求人一摸三）", "超級大牌（11台）"},
+		EventSummary:      "自己自摸五萬（11 台：清一色、門清自摸、海底摸月）",
+	})
+	if runes := utf8.RuneCountInString(sysPrompt); runes > MaxBanterSystemPromptRunes {
+		t.Fatalf("system prompt runes = %d, exceeds %d", runes, MaxBanterSystemPromptRunes)
+	}
+	for _, want := range []string{"焦點：", "最高台 清一色（8台）", "海底摸月（最後一張自摸）", "門清自摸（不求人一摸三）", "緊扣焦點"} {
+		if !strings.Contains(userPrompt, want) {
+			t.Fatalf("dramatic winner user prompt missing %q:\n%s", want, userPrompt)
+		}
+	}
+
+	// All-pay loser (self-draw victim) MUST NOT say "慶幸沒放槍" in trigger description or mood angle.
+	allPayReq := BanterContext{
+		BotUsername:   "QKMJ1",
+		Persona:       PersonaFor("QKMJ1"),
+		Trigger:       BanterTriggerHandLost,
+		AllPayLoss:    true,
+		RoundWind:     rules.WindSouth,
+		TotalFan:      4,
+		TopFan:        "門清自摸（3台）",
+		WinHighlights: []string{"槓上開花", "門清自摸（不求人一摸三）"},
+		EventSummary:  "對家自摸紅中（4 台：門清自摸、槓上開花）",
+	}
+	_, loserPrompt := BuildBanterPrompts(allPayReq)
+	if strings.Contains(loserPrompt, "慶幸沒放槍") {
+		t.Fatalf("all-pay loser prompt must not contain 慶幸沒放槍:\n%s", loserPrompt)
+	}
+	for _, want := range []string{"自摸", "焦點：", "槓上開花", "門清自摸（不求人一摸三）"} {
+		if !strings.Contains(loserPrompt, want) {
+			t.Fatalf("all-pay loser prompt missing %q:\n%s", want, loserPrompt)
+		}
+	}
+
+	// Stance-aligned dramatic mood angles for winner, dealt-in loser, and all-pay loser.
+	for seed := range uint64(8) {
+		winAngle := PickBanterMoodForContext(BanterContext{
+			Trigger:       BanterTriggerHandWon,
+			TopFan:        "碰碰胡（4台）",
+			WinHighlights: []string{"槓上開花"},
+		}, seed)
+		dealInAngle := PickBanterMoodForContext(BanterContext{
+			Trigger:       BanterTriggerHandDealtIn,
+			TopFan:        "平胡（2台）",
+			WinHighlights: []string{"門清（不吃不碰藏牌偷胡）", "河底撈魚（最後一張放槍）"},
+		}, seed)
+		allPayAngle := PickBanterMoodForContext(allPayReq, seed)
+
+		for _, angle := range []string{winAngle, dealInAngle, allPayAngle} {
+			if angle == "" {
+				t.Fatalf("PickBanterMoodForContext returned empty angle for seed %d", seed)
+			}
+			if nonTaiwanMahjongExpr.MatchString(angle) {
+				t.Fatalf("PickBanterMoodForContext matched non-TW term: %q", angle)
+			}
+		}
+		if strings.Contains(allPayAngle, "慶幸") || strings.Contains(allPayAngle, "放槍那家") {
+			t.Fatalf("all-pay loser angle must not sound like a bystander: %q", allPayAngle)
+		}
+	}
+}

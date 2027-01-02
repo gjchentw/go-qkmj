@@ -323,22 +323,65 @@ func (m *moodTracker) onHandEnded(e rules.HandEndedEvent, selfSeat rules.Seat) {
 	if e.Reason != rules.HandEndWin || e.Score == nil {
 		return
 	}
+	dramaticLabel := primaryDramaticFanLabel(e.Score.Fans)
 	switch {
 	case e.Score.Winner == selfSeat:
+		delta := 35
+		reason := "順利開胡入袋，心情大好"
 		if e.Score.TotalFan >= 5 {
-			m.shift(45, "胡到大牌超爽快，手感整個發燙")
-		} else {
-			m.shift(35, "順利開胡入袋，心情大好")
+			delta = 45
+			reason = "胡到大牌超爽快，手感整個發燙"
 		}
+		if dramaticLabel != "" {
+			reason = dramaticLabel + "胡牌太痛快，手感整個發燙"
+		}
+		m.shift(delta, reason)
 	case !e.Score.WinKind.IsAllPay() && e.Score.Payer == selfSeat:
+		delta := -35
+		reason := "剛才放槍有點懊惱，下把討回來"
 		if e.Score.TotalFan >= 5 {
-			m.shift(-45, "放了一把大槍超痛，得先深呼吸")
-		} else {
-			m.shift(-35, "剛才放槍有點懊惱，下把討回來")
+			delta = -45
+			reason = "放了一把大槍超痛，得先深呼吸"
 		}
+		if dramaticLabel != "" {
+			reason = "放槍撞上" + dramaticLabel + "超痛，得先深呼吸"
+		}
+		m.shift(delta, reason)
+	case e.Score.WinKind.IsAllPay():
+		delta := -22
+		reason := "被自摸躺著也中槍，下把要扳回來"
+		if e.Score.TotalFan >= 5 {
+			delta = -32
+			reason = "被自摸一把大牌超無奈，全桌一起買單"
+		}
+		if dramaticLabel != "" {
+			reason = "被" + dramaticLabel + "一起買單超無奈，下把討回來"
+		}
+		m.shift(delta, reason)
 	default:
 		m.shift(-8, "別家先胡走，慶幸沒放槍但有點可惜")
 	}
+}
+
+func primaryDramaticFanLabel(fans []rules.Fan) string {
+	for _, f := range fans {
+		switch f.ID {
+		case rules.FanHeavenlyWin, rules.FanEarthlyWin, rules.FanHumanWin, rules.FanTianTing,
+			rules.FanEightImmortals, rules.FanSevenRobOne,
+			rules.FanLastTileSelfDraw, rules.FanLastTileDiscard,
+			rules.FanKongFlowerWin, rules.FanRobKong,
+			rules.FanConcealedSelfDraw:
+			if f.Name != "" {
+				return f.Name
+			}
+		case rules.FanUnknown:
+		default:
+			if f.Points >= 4 && f.Name != "" {
+				return f.Name
+			}
+		}
+	}
+	return ""
 }
 
 func (m *moodTracker) shift(delta int, reason string) {

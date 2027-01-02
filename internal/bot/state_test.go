@@ -626,3 +626,64 @@ func TestStateTracker_JustClaimedTileLifecycle(t *testing.T) {
 		t.Fatalf("after opponent meld JustClaimedTile = %v, want TileInvalid", got)
 	}
 }
+
+func TestStateTracker_IsDesignatedAllPayLoser(t *testing.T) {
+	t.Parallel()
+
+	summary := table.Summary{
+		Seats: []table.SeatSummary{
+			{Seat: rules.Seat1, Username: "Human", IsBot: false},
+			{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true},
+			{Seat: rules.Seat3, Username: "QKMJ1", IsBot: true},
+			{Seat: rules.Seat4, Username: "QKMJ2", IsBot: true},
+		},
+	}
+
+	bots := []*StateTracker{
+		NewStateTracker(rules.Seat2, "QKMJ0"),
+		NewStateTracker(rules.Seat3, "QKMJ1"),
+		NewStateTracker(rules.Seat4, "QKMJ2"),
+	}
+	for _, b := range bots {
+		b.ApplySummary(summary)
+	}
+
+	// Across multiple hands when Seat1 (human) self-draws, exactly 1 of the 3 paying bots is designated.
+	for hand := range 6 {
+		for _, b := range bots {
+			b.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1}})
+		}
+		designatedCount := 0
+		for _, b := range bots {
+			if b.IsDesignatedAllPayLoser(rules.Seat1) {
+				designatedCount++
+			}
+		}
+		if designatedCount != 1 {
+			t.Fatalf("hand %d: designated all-pay losers = %d, want exactly 1", hand, designatedCount)
+		}
+	}
+
+	// When Seat2 (bot) self-draws, Seat2 is NEVER designated as a loser, and exactly 1 of Seat3/Seat4 is.
+	if bots[0].IsDesignatedAllPayLoser(rules.Seat2) {
+		t.Fatal("winner bot must never be designated as all-pay loser")
+	}
+	otherCount := 0
+	for _, b := range bots[1:] {
+		if b.IsDesignatedAllPayLoser(rules.Seat2) {
+			otherCount++
+		}
+	}
+	if otherCount != 1 {
+		t.Fatalf("when bot Seat2 wins, designated other paying bots = %d, want 1", otherCount)
+	}
+
+	// Fallback when summary has not populated seated bots: any non-winner seat returns true, winner returns false.
+	uninitialized := NewStateTracker(rules.Seat2, "QKMJ0")
+	if !uninitialized.IsDesignatedAllPayLoser(rules.Seat1) {
+		t.Fatal("uninitialized tracker should fall back to true for non-winner")
+	}
+	if uninitialized.IsDesignatedAllPayLoser(rules.Seat2) {
+		t.Fatal("uninitialized tracker must return false for winner")
+	}
+}

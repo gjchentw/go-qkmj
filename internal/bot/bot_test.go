@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -746,10 +747,18 @@ func TestBot_RulesBanterMilestonesAndDelayCancel(t *testing.T) {
 			wantTrigger: BanterTriggerHandDealtIn,
 		},
 		{
-			name: "hand won by other",
+			name: "hand won by other discard bystander stays silent",
 			ev: table.RulesEvent{Event: rules.HandEndedEvent{
 				Reason: rules.HandEndWin,
-				Score:  &rules.ScoreResult{Winner: rules.Seat1, Payer: rules.Seat3, TotalFan: 3},
+				Score:  &rules.ScoreResult{Winner: rules.Seat1, Payer: rules.Seat3, WinKind: rules.WinDiscard, TotalFan: 3},
+			}},
+			wantOK: false,
+		},
+		{
+			name: "hand self-draw by other paying loser triggers hand lost",
+			ev: table.RulesEvent{Event: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score:  &rules.ScoreResult{Winner: rules.Seat1, WinKind: rules.WinSelfDraw, TotalFan: 3},
 			}},
 			wantOK:      true,
 			wantTrigger: BanterTriggerHandLost,
@@ -1086,20 +1095,20 @@ func TestBot_BanterJobCarriesDetailedPublicSummariesAndTrustedMemory(t *testing.
 			wantSubs:    []string{"自己放槍五萬給莊家（上家）", "3 台", "碰碰胡"},
 		},
 		{
-			name: "opponent rob-kong win",
+			name: "self robbed kong",
 			ev: rules.HandEndedEvent{
 				Reason: rules.HandEndWin,
 				Score: &rules.ScoreResult{
 					Winner:   rules.Seat4,
-					Payer:    rules.Seat3,
+					Payer:    rules.Seat2,
 					WinKind:  rules.WinRobKong,
 					WinTile:  rules.Tong5,
 					TotalFan: 4,
 					Fans:     []rules.Fan{{ID: rules.FanRobKong, Name: "搶槓", Points: 1}},
 				},
 			},
-			wantTrigger: BanterTriggerHandLost,
-			wantSubs:    []string{"對家搶槓胡下家", "五筒", "4 台", "搶槓"},
+			wantTrigger: BanterTriggerHandDealtIn,
+			wantSubs:    []string{"自己被對家搶槓胡五筒", "4 台", "搶槓"},
 		},
 		{
 			name:        "exhausted draw",
@@ -1362,4 +1371,347 @@ func TestBot_SelfMeldAndDrawSwingTriggersAndAntiLeak(t *testing.T) {
 		}
 		tr.Apply(table.RulesEvent{Event: rules.DiscardedEvent{Seat: rules.Seat2, Tile: rules.WhiteDragon}})
 	}
+}
+
+func TestBot_WinStakeholderDramaticCommentaryAndGating(t *testing.T) {
+	t.Parallel()
+
+	newTestBot := func(t *testing.T, username string, opts ...Option) *Bot {
+		t.Helper()
+		allOpts := append([]Option{
+			WithBotLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		}, opts...)
+		b, err := NewBot(
+			table.PlayerIdentity{Username: username, Balance: 20000, IsBot: true},
+			NewHeuristicPolicy(),
+			allOpts...,
+		)
+		if err != nil {
+			t.Fatalf("NewBot(%s): %v", username, err)
+		}
+		return b
+	}
+
+	newSeatedTracker := func(seat rules.Seat, username string, dealerStreak int) *StateTracker {
+		tr := NewStateTracker(seat, username)
+		tr.ApplySummary(table.Summary{
+			Seats: []table.SeatSummary{
+				{Seat: rules.Seat1, Username: "human", IsBot: false},
+				{Seat: rules.Seat2, Username: "QKMJ0", IsBot: true},
+				{Seat: rules.Seat3, Username: "QKMJ1", IsBot: true},
+				{Seat: rules.Seat4, Username: "QKMJ2", IsBot: true},
+			},
+		})
+		tr.Apply(table.RulesEvent{Event: rules.MatchStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1, DealerStreak: dealerStreak}})
+		tr.Apply(table.RulesEvent{Event: rules.HandStartedEvent{RoundWind: rules.WindEast, Dealer: rules.Seat1, DealerStreak: dealerStreak}})
+		return tr
+	}
+
+	t.Run("discard and rob-kong only trigger winner and payer while bystanders stay silent", func(t *testing.T) {
+		t.Parallel()
+
+		b := newTestBot(t, "QKMJ0")
+		seats := []struct {
+			seat rules.Seat
+			name string
+		}{
+			{rules.Seat2, "QKMJ0"},
+			{rules.Seat3, "QKMJ1"},
+			{rules.Seat4, "QKMJ2"},
+		}
+
+		// Human (Seat1) wins off Seat2's discard => only Seat2 (payer) triggers; Seat3 & Seat4 stay silent.
+		discardEv := table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat1,
+				Payer:    rules.Seat2,
+				WinKind:  rules.WinDiscard,
+				WinTile:  rules.Wan5,
+				TotalFan: 4,
+				Fans:     []rules.Fan{{ID: rules.FanAllTriplets, Name: "碰碰胡", Points: 4}},
+			},
+		}}
+		for _, s := range seats {
+			tr := newSeatedTracker(s.seat, s.name, 0)
+			job, ok := b.buildBanterJob(tr, discardEv)
+			if s.seat == rules.Seat2 {
+				if !ok || job.ctx.Trigger != BanterTriggerHandDealtIn || !job.bypassCooldown || !job.bypassHandLimit {
+					t.Fatalf("payer Seat2 job = (%+v, %v), want HandDealtIn with bypass flags", job, ok)
+				}
+				if job.probFloor < DramaticWinBanterProbFloor {
+					t.Fatalf("payer Seat2 probFloor = %v, want >= %v", job.probFloor, DramaticWinBanterProbFloor)
+				}
+			} else if ok {
+				t.Fatalf("bystander %v should stay silent on discard win, got %+v", s.seat, job)
+			}
+		}
+
+		// Seat3 robs Seat4's kong => Seat3 (winner) & Seat4 (payer) trigger; Seat2 (bystander) stays silent.
+		robKongEv := table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat3,
+				Payer:    rules.Seat4,
+				WinKind:  rules.WinRobKong,
+				WinTile:  rules.Tong5,
+				TotalFan: 2,
+				Fans:     []rules.Fan{{ID: rules.FanRobKong, Name: "搶槓", Points: 1}},
+			},
+		}}
+		for _, s := range seats {
+			tr := newSeatedTracker(s.seat, s.name, 0)
+			job, ok := b.buildBanterJob(tr, robKongEv)
+			switch s.seat {
+			case rules.Seat2:
+				if ok {
+					t.Fatalf("bystander Seat2 should stay silent on rob-kong, got %+v", job)
+				}
+			case rules.Seat3:
+				if !ok || job.ctx.Trigger != BanterTriggerHandWon || !job.bypassCooldown || !job.bypassHandLimit {
+					t.Fatalf("winner Seat3 job = (%+v, %v), want HandWon with bypass flags", job, ok)
+				}
+			case rules.Seat4:
+				if !ok || job.ctx.Trigger != BanterTriggerHandDealtIn || !job.bypassCooldown || !job.bypassHandLimit {
+					t.Fatalf("payer Seat4 job = (%+v, %v), want HandDealtIn with bypass flags", job, ok)
+				}
+			default:
+				t.Fatalf("unexpected seat %v", s.seat)
+			}
+		}
+	})
+
+	t.Run("self-draw and eight immortals pick exactly one paying bot loser with AllPayLoss", func(t *testing.T) {
+		t.Parallel()
+
+		b := newTestBot(t, "QKMJ0")
+		for _, kind := range []rules.WinKind{rules.WinSelfDraw, rules.WinEightImmortals} {
+			ev := table.RulesEvent{Event: rules.HandEndedEvent{
+				Reason: rules.HandEndWin,
+				Score: &rules.ScoreResult{
+					Winner:   rules.Seat1,
+					WinKind:  kind,
+					WinTile:  rules.Suo5,
+					TotalFan: 3,
+					Fans:     []rules.Fan{{ID: rules.FanConcealedSelfDraw, Name: "門清一摸三", Points: 3}},
+				},
+			}}
+			triggered := 0
+			for _, s := range []struct {
+				seat rules.Seat
+				name string
+			}{
+				{rules.Seat2, "QKMJ0"},
+				{rules.Seat3, "QKMJ1"},
+				{rules.Seat4, "QKMJ2"},
+			} {
+				tr := newSeatedTracker(s.seat, s.name, 0)
+				job, ok := b.buildBanterJob(tr, ev)
+				if !ok {
+					continue
+				}
+				triggered++
+				if job.ctx.Trigger != BanterTriggerHandLost || !job.ctx.AllPayLoss {
+					t.Fatalf("kind=%v seat=%v got trigger=%v allPayLoss=%v, want HandLost + AllPayLoss=true",
+						kind, s.seat, job.ctx.Trigger, job.ctx.AllPayLoss)
+				}
+				if !job.bypassCooldown || !job.bypassHandLimit || job.probFloor < DramaticWinBanterProbFloor {
+					t.Fatalf("kind=%v seat=%v missing settlement flags: %+v", kind, s.seat, job)
+				}
+			}
+			if triggered != 1 {
+				t.Fatalf("kind=%v triggered %d paying bot losers, want exactly 1", kind, triggered)
+			}
+		}
+	})
+
+	t.Run("extractWinHighlights and formatScoreFanDetail sort descending and classify high fan and dramatic tensions", func(t *testing.T) {
+		t.Parallel()
+
+		// >5 fans where 清一色 (8台) is at index 6: must NOT be truncated and must NOT mutate original slice.
+		fans := []rules.Fan{
+			{ID: rules.FanDealer, Name: "莊家", Points: 1},
+			{ID: rules.FanSelfDraw, Name: "自摸", Points: 1},
+			{ID: rules.FanRedDragon, Name: "紅中", Points: 1},
+			{ID: rules.FanRiichi, Name: "立直", Points: 1},
+			{ID: rules.FanSeatFlower, Name: "花牌", Points: 1},
+			{ID: rules.FanLastTileSelfDraw, Name: "海底摸月", Points: 1},
+			{ID: rules.FanFullFlush, Name: "清一色", Points: 8},
+		}
+		origFirst := fans[0].ID
+		score := &rules.ScoreResult{
+			Winner:   rules.Seat2,
+			WinKind:  rules.WinSelfDraw,
+			TotalFan: 14,
+			Fans:     fans,
+		}
+		detail := formatScoreFanDetail(score.TotalFan, score.Fans)
+		if fans[0].ID != origFirst {
+			t.Fatal("formatScoreFanDetail mutated original score.Fans slice")
+		}
+		if !strings.Contains(detail, "清一色") {
+			t.Fatalf("formatScoreFanDetail truncated high-fan 清一色: %q", detail)
+		}
+		if strings.Contains(detail, "立直") {
+			t.Fatalf("formatScoreFanDetail leaked non-TW 立直: %q", detail)
+		}
+		topFan, highlights, dramatic := extractWinHighlights(score, 2)
+		if topFan != "清一色（8台）" || !dramatic {
+			t.Fatalf("extractWinHighlights = (%q, %v, %v), want TopFan=清一色（8台）, dramatic=true", topFan, highlights, dramatic)
+		}
+		joined := strings.Join(highlights, "|")
+		for _, want := range []string{"海底摸月（最後一張自摸）", "超級大牌（14台）", "連莊高壓（連2）"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("highlights = %v, missing %q", highlights, want)
+			}
+		}
+
+		// Fan.Points >= 2 threshold (平胡 2台).
+		pingHuTop, _, pingHuDramatic := extractWinHighlights(&rules.ScoreResult{
+			TotalFan: 2,
+			Fans:     []rules.Fan{{ID: rules.FanPingHu, Name: "平胡", Points: 2}},
+		}, 0)
+		if pingHuTop != "平胡（2台）" || !pingHuDramatic {
+			t.Fatalf("平胡 2台 = (%q, dramatic=%v), want 平胡（2台） + dramatic=true", pingHuTop, pingHuDramatic)
+		}
+
+		// Concealed hand (門清 1台) and Concealed self-draw (門清自摸 3台) are both dramatic tensions.
+		_, concealedHL, concealedDramatic := extractWinHighlights(&rules.ScoreResult{
+			TotalFan: 1,
+			Fans:     []rules.Fan{{ID: rules.FanConcealed, Name: "門清", Points: 1}},
+		}, 0)
+		if !concealedDramatic || !slices.Contains(concealedHL, "門清（不吃不碰藏牌偷胡）") {
+			t.Fatalf("門清 = (%v, %v), want 門清（不吃不碰藏牌偷胡） + dramatic=true", concealedHL, concealedDramatic)
+		}
+
+		csdTop, csdHL, csdDramatic := extractWinHighlights(&rules.ScoreResult{
+			TotalFan: 3,
+			Fans:     []rules.Fan{{ID: rules.FanConcealedSelfDraw, Name: "門清一摸三", Points: 3}},
+		}, 0)
+		if csdTop != "門清一摸三（3台）" || !csdDramatic || !slices.Contains(csdHL, "門清自摸（不求人一摸三）") {
+			t.Fatalf("門清自摸 = (%q, %v, %v), want topFan + 門清自摸 highlight + dramatic=true", csdTop, csdHL, csdDramatic)
+		}
+
+		// Other dramatic fans: 河底撈魚, 槓上開花, 搶槓胡, 天胡, 八仙過海.
+		dramaticFanCases := []struct {
+			fan  rules.Fan
+			want string
+		}{
+			{rules.Fan{ID: rules.FanLastTileDiscard, Name: "河底撈魚", Points: 1}, "河底撈魚（最後一張放槍）"},
+			{rules.Fan{ID: rules.FanKongFlowerWin, Name: "槓上開花", Points: 1}, "槓上開花"},
+			{rules.Fan{ID: rules.FanRobKong, Name: "搶槓", Points: 1}, "搶槓胡"},
+			{rules.Fan{ID: rules.FanHeavenlyWin, Name: "天胡", Points: 16}, "天胡"},
+			{rules.Fan{ID: rules.FanEightImmortals, Name: "八仙過海", Points: 8}, "八仙過海"},
+		}
+		for _, tc := range dramaticFanCases {
+			_, hl, dr := extractWinHighlights(&rules.ScoreResult{TotalFan: tc.fan.Points, Fans: []rules.Fan{tc.fan}}, 0)
+			if !dr || !slices.Contains(hl, tc.want) {
+				t.Fatalf("fan %v => (%v, %v), want %q + dramatic=true", tc.fan.ID, hl, dr, tc.want)
+			}
+		}
+
+		// Plain 1-fan non-concealed non-dramatic win => dramatic == false, probFloor == 0.
+		plainTop, plainHL, plainDramatic := extractWinHighlights(&rules.ScoreResult{
+			TotalFan: 1,
+			Fans:     []rules.Fan{{ID: rules.FanRedDragon, Name: "紅中", Points: 1}},
+		}, 0)
+		if plainTop != "" || len(plainHL) != 0 || plainDramatic {
+			t.Fatalf("plain 1-fan = (%q, %v, %v), want empty + dramatic=false", plainTop, plainHL, plainDramatic)
+		}
+		b := newTestBot(t, "QKMJ0")
+		tr := newSeatedTracker(rules.Seat2, "QKMJ0", 0)
+		plainJob, ok := b.buildBanterJob(tr, table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat2,
+				Payer:    rules.Seat1,
+				WinKind:  rules.WinDiscard,
+				WinTile:  rules.RedDragon,
+				TotalFan: 1,
+				Fans:     []rules.Fan{{ID: rules.FanRedDragon, Name: "紅中", Points: 1}},
+			},
+		}})
+		if !ok || plainJob.probFloor != 0 || !plainJob.bypassCooldown || !plainJob.bypassHandLimit {
+			t.Fatalf("plain stakeholder job = (%+v, %v), want probFloor=0 with bypass flags", plainJob, ok)
+		}
+	})
+
+	t.Run("allowBanterJob bypasses cooldown and hand limit for stakeholders, boosts dramatic prob, and honors mute and zero prob", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Now()
+		quietBot := newTestBot(t, "QKMJ7",
+			WithBanterCooldown(25*time.Second),
+			WithMaxBanterPerHand(2),
+			WithBanterProbability(DefaultBanterProbability),
+			WithBotClock(func() time.Time { return now }),
+		)
+
+		// Already hit hand limit and within cooldown.
+		state := banterRateState{
+			lastHandSeq:   1,
+			handSentCount: 2,
+			lastSentAt:    now.Add(-2 * time.Second),
+		}
+		normalJob := banterJob{
+			handSeq: 1,
+			ctx:     BanterContext{BotUsername: "QKMJ7", Persona: quietBot.persona, Trigger: BanterTriggerSelfMeld},
+		}
+		rng := rand.New(rand.NewPCG(7, 11))
+		if quietBot.allowBanterJob(rng, normalJob, &state) {
+			t.Fatal("normal mid-hand job should be blocked by hand limit and cooldown")
+		}
+
+		// Dramatic stakeholder settlement job bypasses both and achieves >= 0.90 probability floor even for quiet persona.
+		dramaticJob := banterJob{
+			handSeq:         1,
+			bypassCooldown:  true,
+			bypassHandLimit: true,
+			probFloor:       DramaticWinBanterProbFloor,
+			ctx:             BanterContext{BotUsername: "QKMJ7", Persona: quietBot.persona, Trigger: BanterTriggerHandWon},
+		}
+		const trials = 500
+		dramaticAllowed := 0
+		for range trials {
+			st := state
+			if quietBot.allowBanterJob(rng, dramaticJob, &st) {
+				dramaticAllowed++
+			}
+		}
+		if dramaticAllowed < 420 {
+			t.Fatalf("dramatic stakeholder allowed %d/%d for quiet bot, want >= 420 (~90%%)", dramaticAllowed, trials)
+		}
+
+		// Plain 0-1 fan settlement job (probFloor=0) keeps natural quiet rate (~31.5%).
+		plainJob := dramaticJob
+		plainJob.probFloor = 0
+		plainAllowed := 0
+		for range trials {
+			st := state
+			if quietBot.allowBanterJob(rng, plainJob, &st) {
+				plainAllowed++
+			}
+		}
+		if plainAllowed >= 250 || plainAllowed == 0 {
+			t.Fatalf("plain stakeholder allowed %d/%d for quiet bot, want natural quiet rate (~158)", plainAllowed, trials)
+		}
+
+		// Muted bot MUST remain strictly blocked.
+		quietBot.muted.Store(true)
+		if quietBot.allowBanterJob(rng, dramaticJob, &state) {
+			t.Fatal("muted bot must strictly block even dramatic stakeholder settlement banter")
+		}
+		quietBot.muted.Store(false)
+
+		// banterProbability == 0 MUST remain strictly blocked.
+		disabledBot := newTestBot(t, "QKMJ3",
+			WithBanterCooldown(0),
+			WithMaxBanterPerHand(2),
+			WithBanterProbability(0),
+			WithBotClock(func() time.Time { return now }),
+		)
+		if disabledBot.allowBanterJob(rng, dramaticJob, &state) {
+			t.Fatal("banterProbability=0 must strictly block even dramatic stakeholder settlement banter")
+		}
+	})
 }

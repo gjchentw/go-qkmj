@@ -308,3 +308,99 @@ func TestStateTracker_MoodSelfMeldsFlowersPressureAndLifecycle(t *testing.T) {
 		t.Fatalf("expected MatchStartedEvent to reset mood to neutral 0, got %+v", resetSnap)
 	}
 }
+
+func TestMoodTracker_AllPayLossAndDramaticWinReasons(t *testing.T) {
+	t.Parallel()
+
+	t.Run("self_draw_loser_takes_meaningful_negative_shift_without_bystander_phrase", func(t *testing.T) {
+		t.Parallel()
+		st := NewStateTracker(rules.Seat2, "QKMJ0")
+		st.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat1,
+				WinKind:  rules.WinSelfDraw,
+				WinTile:  rules.Wan5,
+				TotalFan: 3,
+				Fans: []rules.Fan{
+					{ID: rules.FanConcealedSelfDraw, Name: "門清自摸", Points: 3},
+				},
+			},
+		}})
+		snap := st.MoodSnapshot()
+		if snap.Delta > -20 {
+			t.Fatalf("self-draw loser delta = %d, want <= -20", snap.Delta)
+		}
+		if strings.Contains(snap.Reason, "慶幸沒放槍") {
+			t.Fatalf("self-draw loser reason must not say 慶幸沒放槍: %q", snap.Reason)
+		}
+		if !strings.Contains(snap.Reason, "門清自摸") {
+			t.Fatalf("self-draw loser reason should mention 門清自摸: %q", snap.Reason)
+		}
+	})
+
+	t.Run("big_self_draw_loser_drops_deeper_than_normal_self_draw", func(t *testing.T) {
+		t.Parallel()
+		st := NewStateTracker(rules.Seat2, "QKMJ0")
+		st.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat1,
+				WinKind:  rules.WinSelfDraw,
+				WinTile:  rules.Wan9,
+				TotalFan: 9,
+				Fans: []rules.Fan{
+					{ID: rules.FanFullFlush, Name: "清一色", Points: 8},
+					{ID: rules.FanKongFlowerWin, Name: "槓上開花", Points: 1},
+				},
+			},
+		}})
+		snap := st.MoodSnapshot()
+		if snap.Delta > -30 {
+			t.Fatalf("big self-draw loser delta = %d, want <= -30", snap.Delta)
+		}
+		if strings.Contains(snap.Reason, "慶幸沒放槍") {
+			t.Fatalf("big self-draw loser reason must not say 慶幸沒放槍: %q", snap.Reason)
+		}
+	})
+
+	t.Run("dramatic_win_and_deal_in_reflect_dramatic_situation_in_reason", func(t *testing.T) {
+		t.Parallel()
+		winner := NewStateTracker(rules.Seat1, "QKMJ0")
+		winner.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat1,
+				WinKind:  rules.WinSelfDraw,
+				WinTile:  rules.Tong3,
+				TotalFan: 2,
+				Fans: []rules.Fan{
+					{ID: rules.FanSelfDraw, Name: "自摸", Points: 1},
+					{ID: rules.FanLastTileSelfDraw, Name: "海底摸月", Points: 1},
+				},
+			},
+		}})
+		if !strings.Contains(winner.MoodSnapshot().Reason, "海底") {
+			t.Fatalf("dramatic winner reason should mention 海底: %q", winner.MoodSnapshot().Reason)
+		}
+
+		loser := NewStateTracker(rules.Seat2, "QKMJ1")
+		loser.Apply(table.RulesEvent{Event: rules.HandEndedEvent{
+			Reason: rules.HandEndWin,
+			Score: &rules.ScoreResult{
+				Winner:   rules.Seat1,
+				Payer:    rules.Seat2,
+				WinKind:  rules.WinDiscard,
+				WinTile:  rules.Tong3,
+				TotalFan: 2,
+				Fans: []rules.Fan{
+					{ID: rules.FanLastTileDiscard, Name: "河底撈魚", Points: 1},
+					{ID: rules.FanConcealed, Name: "門清", Points: 1},
+				},
+			},
+		}})
+		if !strings.Contains(loser.MoodSnapshot().Reason, "河底") {
+			t.Fatalf("dramatic deal-in reason should mention 河底: %q", loser.MoodSnapshot().Reason)
+		}
+	})
+}

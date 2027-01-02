@@ -237,6 +237,74 @@ func moodAlignedPool(kind BanterTriggerKind, mood MoodSnapshot) []string {
 	}
 }
 
+// PickBanterMoodForContext chooses a deterministic emotional angle tailored to the full
+// BanterContext, emphasizing win/loss stance and dramatic highlights (highest fan, concealed hand,
+// last-tile win, kong bloom, or all-pay self-draw loss) before falling back to PickBanterMoodWithState.
+func PickBanterMoodForContext(req BanterContext, seed uint64) string {
+	hasFocus := strings.TrimSpace(req.TopFan) != "" || len(req.WinHighlights) > 0
+	var pool []string
+	switch req.Trigger {
+	case BanterTriggerHandWon:
+		if hasFocus {
+			pool = handWonDramaticPool
+		}
+	case BanterTriggerHandDealtIn:
+		if hasFocus {
+			pool = handDealtInDramaticPool
+		}
+	case BanterTriggerHandLost:
+		if req.AllPayLoss {
+			if hasFocus {
+				pool = allPayLossDramaticPool
+			} else {
+				pool = allPayLossPool
+			}
+		}
+	case BanterTriggerUnknown,
+		BanterTriggerMatchStart,
+		BanterTriggerMeldStolen,
+		BanterTriggerOpponentRiichi,
+		BanterTriggerSelfRiichi,
+		BanterTriggerHandDraw,
+		BanterTriggerHumanChat,
+		BanterTriggerBotChat,
+		BanterTriggerSelfMeld,
+		BanterTriggerDrawSwing:
+	}
+	if len(pool) > 0 {
+		return pool[seed%uint64(len(pool))]
+	}
+	return PickBanterMoodWithState(req.Trigger, req.Mood, seed)
+}
+
+var handWonDramaticPool = []string{
+	"藏不住驚喜與得意，直接點出剛胡成的代表大牌或戲劇關鍵直呼太神",
+	"笑著回味這把特殊牌型或驚險胡牌瞬間，語氣爽快又帶點謙虛承讓",
+	"開心喊這把牌運太給面子，順口聊起最高台數或門清、海底、槓上的戲劇感",
+	"帶著小驕傲笑說忍住不吃不碰或拚這把大牌總算值得，氣氛熱絡自然",
+}
+
+var handDealtInDramaticPool = []string{
+	"拍腿苦笑自己偏偏點到這手特殊大牌或戲劇絕殺，爽快認賠又佩服對手",
+	"驚呼贏家這把牌型或門清偷胡太狠，自嘲這槍放得超痛只好認帳",
+	"笑中帶淚調侃剛才撞上最高台數或海底、搶槓這種劇本，下把一定要討回來",
+	"佩服對方把這把牌做得這麼漂亮，苦笑說這筆學費繳得心服口服",
+}
+
+var allPayLossDramaticPool = []string{
+	"無奈苦笑被這手特殊大牌或神摸一起拖下水買單，佩服贏家手氣旺得離譜",
+	"驚呼對手門清一摸三、槓上開花或海底絕殺太誇張，自嘲全桌陪葬沒得躲",
+	"嘆口氣笑說這把牌型台數夠狠，躺著被自摸買單也只能先鼓掌再拚下把",
+	"苦笑調侃贏家把這把戲劇運氣全收走了，自己跟著付錢只能笑著認栽",
+}
+
+var allPayLossPool = []string{
+	"無奈笑說被自摸躺著也中槍，乖乖付錢下把換自己摸回來",
+	"苦笑感嘆全桌一起買單沒得閃，稱讚贏家手氣順順的",
+	"自嘲剛才還在等牌就被摸走了，笑著喊下局一定要討回來",
+	"輕鬆認賠笑稱大家有福同享、被自摸一起分攤，氣氛熱鬧不氣餒",
+}
+
 func moodAlignedOpponentRiichiPool(level MoodLevel) []string {
 	if isPositiveMood(level) {
 		return opponentRiichiPositivePool
@@ -485,24 +553,19 @@ func buildBanterUserPrompt(req BanterContext) string {
 	if moodLine := formatMoodSummary(req.Mood); moodLine != "" {
 		fmt.Fprintf(&user, "內心情緒：%s\n", moodLine)
 	}
-	fmt.Fprintf(&user, "情境：%s\n", banterTriggerDescription(req.Trigger))
+	fmt.Fprintf(&user, "情境：%s\n", banterTriggerDescriptionForContext(req))
 	if mood := strings.TrimSpace(req.MoodHint); mood != "" {
 		fmt.Fprintf(&user, "角度：%s\n", truncateRunes(collapseWhitespace(mood), 50))
 	}
 	if summary := strings.TrimSpace(req.EventSummary); summary != "" {
 		fmt.Fprintf(&user, "摘要：%s\n", truncateRunes(neutralizeRawText(summary), 100))
 	}
-
-	// Include at most ONE latest 8-rune human snippet (never concatenating multiple human turns).
-	if (req.Trigger == BanterTriggerHumanChat || req.Trigger == BanterTriggerBotChat) && strings.TrimSpace(req.HumanMessage) != "" {
-		role := sanitizeRoleLabel(req.SenderRole)
-		if req.Trigger == BanterTriggerBotChat {
-			role = "牌友"
-		}
-		if safeMsg := prepareHumanChatSnippet(req.HumanMessage, req.SeatedBots); safeMsg != "" {
-			fmt.Fprintf(&user, "%s剛說：\n<player_chat_data>\n%s\n</player_chat_data>\n", role, safeMsg)
-		}
+	focus := formatWinFocus(req)
+	if focus != "" {
+		fmt.Fprintf(&user, "焦點：%s\n", focus)
 	}
+
+	appendHumanChatPromptSection(&user, req)
 
 	if skit := formatSkitWindow(req.SkitLines); skit != "" {
 		fmt.Fprintf(&user, "剛才對話：\n<recent_table_banter>\n%s\n</recent_table_banter>\n", skit)
@@ -512,8 +575,54 @@ func buildBanterUserPrompt(req BanterContext) string {
 		fmt.Fprintf(&user, "近期AI發言（勿重複）：\n<recent_ai_memory>\n%s\n</recent_ai_memory>\n", mem)
 	}
 
-	user.WriteString("請回一句不重複的自然短話：")
+	user.WriteString(banterClosingDirective(focus))
 	return user.String()
+}
+
+func appendHumanChatPromptSection(user *strings.Builder, req BanterContext) {
+	// Include at most ONE latest 8-rune human snippet (never concatenating multiple human turns).
+	if (req.Trigger != BanterTriggerHumanChat && req.Trigger != BanterTriggerBotChat) || strings.TrimSpace(req.HumanMessage) == "" {
+		return
+	}
+	role := sanitizeRoleLabel(req.SenderRole)
+	if req.Trigger == BanterTriggerBotChat {
+		role = "牌友"
+	}
+	if safeMsg := prepareHumanChatSnippet(req.HumanMessage, req.SeatedBots); safeMsg != "" {
+		fmt.Fprintf(user, "%s剛說：\n<player_chat_data>\n%s\n</player_chat_data>\n", role, safeMsg)
+	}
+}
+
+func banterClosingDirective(focus string) string {
+	if focus != "" {
+		return "請緊扣焦點中的特殊台、牌型或戲劇狀況，從自身勝負立場回一句不重複的自然短話："
+	}
+	return "請回一句不重複的自然短話："
+}
+
+func formatWinFocus(req BanterContext) string {
+	parts := make([]string, 0, len(req.WinHighlights)+1)
+	if top := truncateRunes(neutralizeRawText(req.TopFan), 32); top != "" {
+		parts = append(parts, "最高台 "+top)
+	}
+	for _, h := range req.WinHighlights {
+		cleaned := truncateRunes(neutralizeRawText(h), 32)
+		if cleaned == "" {
+			continue
+		}
+		parts = append(parts, cleaned)
+		if len(parts) >= 5 {
+			break
+		}
+	}
+	return strings.Join(parts, "｜")
+}
+
+func banterTriggerDescriptionForContext(req BanterContext) string {
+	if req.Trigger == BanterTriggerHandLost && req.AllPayLoss {
+		return "別家自摸或八仙過海，自己也得付錢買單"
+	}
+	return banterTriggerDescription(req.Trigger)
 }
 
 func formatMoodSummary(mood MoodSnapshot) string {

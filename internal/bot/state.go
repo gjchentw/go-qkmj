@@ -318,6 +318,27 @@ func (s *StateTracker) IsDesignatedHumanChatResponder(rawMsg string) bool {
 	return botSeats[idx] == s.seat
 }
 
+// IsDesignatedAllPayLoser deterministically selects at most one paying seated bot
+// to comment when a hand ends via all-pay win (self-draw or Eight Immortals), preventing
+// multiple losing bots from flooding table chat simultaneously.
+func (s *StateTracker) IsDesignatedAllPayLoser(winner rules.Seat) bool {
+	if s.seat == winner {
+		return false
+	}
+	botSeats := s.SeatedBotSeats()
+	payingBots := make([]rules.Seat, 0, len(botSeats))
+	for _, seat := range botSeats {
+		if seat != winner {
+			payingBots = append(payingBots, seat)
+		}
+	}
+	if len(payingBots) == 0 {
+		return true
+	}
+	idx := (s.handSeq + uint64(winner)) % uint64(len(payingBots))
+	return payingBots[idx] == s.seat
+}
+
 // ShouldReplyToBotChat reports whether this bot is the sole designated responder for a bot ChatEvent
 // under the AI-A => AI-B => AI-A ping-pong skit protocol capped at maxChain consecutive bot lines.
 // For AI-A's closing punchline (streak == 2), bypassCooldown is true so AI-A is not blocked by
