@@ -203,6 +203,27 @@ type Persona struct {
 	Talkativeness float64
 }
 
+// PersonaOverride carries optional field-level overrides for a built-in bot Persona.
+// Nil fields preserve the corresponding built-in default value.
+type PersonaOverride struct {
+	Title         *string
+	Background    *string
+	Personality   *string
+	SpeechStyle   *string
+	Examples      *[]string
+	Talkativeness *float64
+}
+
+// PersonaResolver resolves the active Persona for a bot username when a Bot is instantiated.
+type PersonaResolver func(username string) Persona
+
+// PersonaCatalog is an immutable, validated table of the 10 built-in bot personas (QKMJ0..QKMJ9)
+// produced by MergePersonaOverrides.
+type PersonaCatalog struct {
+	byLower map[string]Persona
+	ordered []Persona
+}
+
 // DecisionPolicy chooses one legal rules.PlayerAction from a closed-set DecisionRequest.
 type DecisionPolicy interface {
 	Decide(ctx context.Context, req DecisionRequest) (rules.PlayerAction, error)

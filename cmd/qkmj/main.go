@@ -101,6 +101,7 @@ type appConfig struct {
 	motdFile              string
 	maxBots               int
 	botThinkScale         float64
+	botPersonasFile       string
 	geminiAPIKey          string
 	geminiDecisionModel   string
 	geminiChatModel       string
@@ -205,6 +206,7 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	if err != nil {
 		return appConfig{}, err
 	}
+	defaultBotPersonasFile := strings.TrimSpace(getenv("QKMJ_BOT_PERSONAS_FILE"))
 	defaultGeminiKey := strings.TrimSpace(getenv("GEMINI_API_KEY"))
 	defaultDecisionModel := cmp.Or(strings.TrimSpace(getenv("QKMJ_GEMINI_DECISION_MODEL")), bot.DefaultDecisionModel)
 	defaultChatModel := bot.DefaultChatModel
@@ -246,6 +248,7 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	fs.StringVar(&cfg.motdFile, "motd-file", defaultMOTD, "optional plain-text MOTD file hot-reloaded on each connection (empty to disable)")
 	fs.IntVar(&cfg.maxBots, "max-bots", defaultMaxBots, "maximum concurrent AI bots allowed across the node (0 disables AI, range 0..10)")
 	fs.Float64Var(&cfg.botThinkScale, "bot-think-scale", defaultBotThinkScale, "multiplier for AI human-like thinking cooldowns (0 disables delays, range 0..3.0)")
+	fs.StringVar(&cfg.botPersonasFile, "bot-personas-file", defaultBotPersonasFile, "optional YAML/JSON file overriding QKMJ0..QKMJ9 AI bot personas (hot-reloaded on AcquireBot)")
 	fs.StringVar(&cfg.geminiAPIKey, "gemini-api-key", defaultGeminiKey, "optional Google AI API key (empty disables all AI bots)")
 	fs.StringVar(&cfg.geminiDecisionModel, "gemini-decision-model", defaultDecisionModel, "Google Decisions API model ID")
 	fs.StringVar(&cfg.geminiChatModel, "gemini-chat-model", defaultChatModel, "Google GenerateContent model ID for table banter (explicit empty disables AI chat)")
@@ -276,6 +279,7 @@ func parseConfig(args []string, lookupEnv envLookupFunc) (appConfig, error) {
 	cfg.webAllowedOrigins = splitEndpoints(rawWebOrigins)
 	cfg.healthAddr = strings.TrimSpace(cfg.healthAddr)
 	cfg.motdFile = strings.TrimSpace(cfg.motdFile)
+	cfg.botPersonasFile = strings.TrimSpace(cfg.botPersonasFile)
 	cfg.geminiAPIKey = strings.TrimSpace(cfg.geminiAPIKey)
 	cfg.geminiDecisionModel = strings.TrimSpace(cfg.geminiDecisionModel)
 	cfg.geminiChatModel = strings.TrimSpace(cfg.geminiChatModel)
@@ -463,6 +467,18 @@ func setupRuntime(
 }
 
 func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (table.BotFactory, bool, error) {
+	var personaResolver bot.PersonaResolver
+	if cfg.botPersonasFile != "" {
+		prov, err := newFilePersonaProvider(cfg.botPersonasFile, logger)
+		if err != nil {
+			return nil, false, fmt.Errorf("load bot personas: %w", err)
+		}
+		personaResolver = prov.Resolve
+		logger.Info("loaded bot personas file",
+			"node", cfg.nodeName,
+			"path", cfg.botPersonasFile,
+		)
+	}
 	if cfg.maxBots == 0 {
 		logger.Info("qkmj ai disabled",
 			"node", cfg.nodeName,
@@ -470,12 +486,12 @@ func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount i
 		)
 		return nil, false, nil
 	}
-	botFactory, aiEnabled, err := initAI(ctx, cfg, st, botCount, logger)
+	botFactory, aiEnabled, err := initAIWithPersonas(ctx, cfg, st, botCount, personaResolver, logger)
 	if err != nil {
 		return nil, false, err
 	}
 	if botFactory == nil && cfg.localTUI {
-		localPool, poolErr := buildLocalBotFactory(ctx, cfg.maxBots, cfg.botThinkScale, st, logger)
+		localPool, poolErr := buildLocalBotFactoryWithPersonas(ctx, cfg.maxBots, cfg.botThinkScale, personaResolver, st, logger)
 		if poolErr != nil {
 			return nil, false, poolErr
 		}
@@ -485,13 +501,22 @@ func initBotPool(ctx context.Context, cfg appConfig, st *store.Store, botCount i
 }
 
 func buildLocalBotFactory(ctx context.Context, maxBots int, thinkScale float64, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
+	return buildLocalBotFactoryWithPersonas(ctx, maxBots, thinkScale, nil, st, logger)
+}
+
+func buildLocalBotFactoryWithPersonas(
+	ctx context.Context,
+	maxBots int,
+	thinkScale float64,
+	personaResolver bot.PersonaResolver,
+	st *store.Store,
+	logger *slog.Logger,
+) (table.BotFactory, error) {
 	identities, err := loadBotIdentities(ctx, st)
 	if err != nil {
 		return nil, fmt.Errorf("load local bot identities: %w", err)
 	}
-	pool, err := bot.NewPool(
-		identities,
-		bot.NewHeuristicPolicy(),
+	poolOpts := []bot.PoolOption{
 		bot.WithMaxActiveBots(min(maxBots, len(identities))),
 		bot.WithAccountLoader(func(loadCtx context.Context) ([]table.PlayerIdentity, error) {
 			return loadBotIdentities(loadCtx, st)
@@ -501,7 +526,11 @@ func buildLocalBotFactory(ctx context.Context, maxBots int, thinkScale float64, 
 			bot.WithBotLogger(logger),
 			bot.WithThinkScale(thinkScale),
 		),
-	)
+	}
+	if personaResolver != nil {
+		poolOpts = append(poolOpts, bot.WithPersonaResolver(personaResolver))
+	}
+	pool, err := bot.NewPool(identities, bot.NewHeuristicPolicy(), poolOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("init local heuristic bot pool: %w", err)
 	}
@@ -844,6 +873,17 @@ func waitForShutdown(
 }
 
 func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, logger *slog.Logger) (table.BotFactory, bool, error) {
+	return initAIWithPersonas(ctx, cfg, st, botCount, nil, logger)
+}
+
+func initAIWithPersonas(
+	ctx context.Context,
+	cfg appConfig,
+	st *store.Store,
+	botCount int,
+	personaResolver bot.PersonaResolver,
+	logger *slog.Logger,
+) (table.BotFactory, bool, error) {
 	if cfg.maxBots == 0 {
 		logger.Info("qkmj ai disabled",
 			"node", cfg.nodeName,
@@ -851,7 +891,7 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 		)
 		return nil, false, nil
 	}
-	botFactory, err := buildBotFactory(ctx, cfg, st, logger)
+	botFactory, err := buildBotFactoryWithPersonas(ctx, cfg, st, personaResolver, logger)
 	if errors.Is(err, bot.ErrAINotConfigured) {
 		logger.Info("qkmj ai disabled",
 			"node", cfg.nodeName,
@@ -870,6 +910,7 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 		"bots", botCount,
 		"max_bots", cfg.maxBots,
 		"think_scale", cfg.botThinkScale,
+		"personas_file", cfg.botPersonasFile,
 		"decision_model", cfg.geminiDecisionModel,
 		"chat_model", cfg.geminiChatModel,
 		"chat_enabled", cfg.geminiChatModel != "",
@@ -880,6 +921,16 @@ func initAI(ctx context.Context, cfg appConfig, st *store.Store, botCount int, l
 }
 
 func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger *slog.Logger) (table.BotFactory, error) {
+	return buildBotFactoryWithPersonas(ctx, cfg, st, nil, logger)
+}
+
+func buildBotFactoryWithPersonas(
+	ctx context.Context,
+	cfg appConfig,
+	st *store.Store,
+	personaResolver bot.PersonaResolver,
+	logger *slog.Logger,
+) (table.BotFactory, error) {
 	if cfg.maxBots == 0 || cfg.geminiAPIKey == "" {
 		return nil, bot.ErrAINotConfigured
 	}
@@ -895,10 +946,7 @@ func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger
 		bot.WithChatTimeout(cfg.geminiChatTimeout),
 		bot.WithGoogleLogger(logger),
 	}
-	pool, _, err := bot.NewGooglePool(
-		cfg.geminiAPIKey,
-		identities,
-		googleOpts,
+	poolOpts := []bot.PoolOption{
 		bot.WithMaxActiveBots(min(cfg.maxBots, len(identities))),
 		bot.WithAccountLoader(func(loadCtx context.Context) ([]table.PlayerIdentity, error) {
 			return loadBotIdentities(loadCtx, st)
@@ -908,6 +956,15 @@ func buildBotFactory(ctx context.Context, cfg appConfig, st *store.Store, logger
 			bot.WithBotLogger(logger),
 			bot.WithThinkScale(cfg.botThinkScale),
 		),
+	}
+	if personaResolver != nil {
+		poolOpts = append(poolOpts, bot.WithPersonaResolver(personaResolver))
+	}
+	pool, _, err := bot.NewGooglePool(
+		cfg.geminiAPIKey,
+		identities,
+		googleOpts,
+		poolOpts...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("init google ai bot pool: %w", err)

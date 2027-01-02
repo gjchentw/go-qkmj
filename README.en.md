@@ -81,6 +81,7 @@ Primary documentation is maintained in Traditional Chinese to serve the Taiwanes
 - [docs/history.md](docs/history.md) — Full 30-year history of QKMJ (1994–present)
 - [docs/player-guide.md](docs/player-guide.md) — Connection guides (SSH / Web / BBS WSS Telnet), rules & fan table, commands, keybindings
 - [docs/deployment.md](docs/deployment.md) — CLI flags & environment variables, Docker / `rqlite` HA, TLS & reverse proxy, Gemini AI setup
+- [docs/bot-personas.md](docs/bot-personas.md) — External YAML/JSON AI bot persona customization, Docker hot-reload ops, guardrails & creative authoring guide
 - [docs/architecture.md](docs/architecture.md) — Layering, Actor concurrency, hidden-info isolation, VT100 renderer, AI pipeline, TDD workflow
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Project spirit, 100% fidelity boundary, and free-form feedback
 - [SECURITY.md](SECURITY.md) — Security baseline and Private Vulnerability Reporting

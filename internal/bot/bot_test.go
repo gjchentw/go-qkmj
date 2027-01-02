@@ -1715,3 +1715,43 @@ func TestBot_WinStakeholderDramaticCommentaryAndGating(t *testing.T) {
 		}
 	})
 }
+
+func TestBot_WithPersona(t *testing.T) {
+	t.Parallel()
+
+	id := table.PlayerIdentity{Username: "QKMJ0", Balance: 20000, IsBot: true}
+
+	t.Run("applies valid custom persona and sanitizes fields", func(t *testing.T) {
+		t.Parallel()
+
+		custom := Persona{
+			Title:         "  夜市神算師\n ",
+			Background:    "在夜市擺攤的牌桌軍師",
+			Personality:   "沉著冷靜又愛開玩笑",
+			SpeechStyle:   "台味幽默",
+			Examples:      []string{"這張算準了才打的啦！"},
+			Talkativeness: 1.45,
+		}
+		b, err := NewBot(id, NewHeuristicPolicy(), WithPersona(custom))
+		if err != nil {
+			t.Fatalf("NewBot(WithPersona): %v", err)
+		}
+		if b.persona.Username != "QKMJ0" {
+			t.Fatalf("persona.Username = %q, want QKMJ0", b.persona.Username)
+		}
+		if b.persona.Title != "夜市神算師" || b.persona.Talkativeness != 1.45 {
+			t.Fatalf("persona = %+v, want sanitized custom persona", b.persona)
+		}
+	})
+
+	t.Run("rejects invalid custom persona with ErrInvalidConfig", func(t *testing.T) {
+		t.Parallel()
+
+		if _, err := NewBot(id, NewHeuristicPolicy(), WithPersona(Persona{Title: "   ", Talkativeness: 1.0})); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("NewBot(blank title) err = %v, want ErrInvalidConfig", err)
+		}
+		if _, err := NewBot(id, NewHeuristicPolicy(), WithPersona(Persona{Title: "合法", Talkativeness: 9.9})); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("NewBot(bad talkativeness) err = %v, want ErrInvalidConfig", err)
+		}
+	})
+}

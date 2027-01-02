@@ -35,6 +35,10 @@ services:
       QKMJ_STORE_DRIVER: ${QKMJ_STORE_DRIVER:-rqlite}
       QKMJ_STORE_DSN: ${QKMJ_STORE_DSN:-http://rqlite-1:4001}
       QKMJ_MOTD_FILE: ${QKMJ_MOTD_FILE:-/motd.txt}
+    # Optional: mount a host directory containing bot-personas.yaml (copy from deploy/bot-personas.example.yaml)
+    # and set QKMJ_BOT_PERSONAS_FILE=/etc/qkmj/bot-personas.yaml in .env for hot-reloadable AI personas.
+    # volumes:
+    #   - ./config:/etc/qkmj:ro
     ports:
       - "2222:2222"
       - "8443:8443"

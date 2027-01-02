@@ -18,11 +18,12 @@ import (
 const DefaultMaxBots = 10
 
 type poolConfig struct {
-	accountLoader AccountLoader
-	botOpts       []Option
-	rng           rand.Source
-	maxActive     int
-	logger        *slog.Logger
+	accountLoader   AccountLoader
+	personaResolver PersonaResolver
+	botOpts         []Option
+	rng             rand.Source
+	maxActive       int
+	logger          *slog.Logger
 }
 
 // PoolOption configures a bot Pool with construction-time validation.
@@ -33,6 +34,18 @@ type PoolOption func(*poolConfig) error
 func WithAccountLoader(loader AccountLoader) PoolOption {
 	return func(c *poolConfig) error {
 		c.accountLoader = loader
+		return nil
+	}
+}
+
+// WithPersonaResolver injects a dynamic persona lookup invoked on every AcquireBot
+// (outside the pool mutex) so external persona overrides take effect without restarting.
+func WithPersonaResolver(resolver PersonaResolver) PoolOption {
+	return func(c *poolConfig) error {
+		if resolver == nil {
+			return fmt.Errorf("persona resolver must not be nil: %w", ErrInvalidConfig)
+		}
+		c.personaResolver = resolver
 		return nil
 	}
 }
@@ -87,11 +100,12 @@ func WithPoolLogger(logger *slog.Logger) PoolOption {
 // Pool manages the bounded pool of built-in QKMJ0..QKMJ9 AI bot accounts
 // and implements table.BotFactory without ever duplicating seated accounts.
 type Pool struct {
-	policy        DecisionPolicy
-	accountLoader AccountLoader
-	botOpts       []Option
-	maxActive     int
-	logger        *slog.Logger
+	policy          DecisionPolicy
+	accountLoader   AccountLoader
+	personaResolver PersonaResolver
+	botOpts         []Option
+	maxActive       int
+	logger          *slog.Logger
 
 	mu       sync.Mutex
 	accounts []table.PlayerIdentity
@@ -151,13 +165,14 @@ func NewPool(accounts []table.PlayerIdentity, policy DecisionPolicy, opts ...Poo
 	}
 
 	return &Pool{
-		policy:        policy,
-		accountLoader: cfg.accountLoader,
-		botOpts:       slices.Clone(cfg.botOpts),
-		maxActive:     maxActive,
-		logger:        cfg.logger,
-		accounts:      cleaned,
-		inUse:         make(map[string]bool, len(cleaned)),
+		policy:          policy,
+		accountLoader:   cfg.accountLoader,
+		personaResolver: cfg.personaResolver,
+		botOpts:         slices.Clone(cfg.botOpts),
+		maxActive:       maxActive,
+		logger:          cfg.logger,
+		accounts:        cleaned,
+		inUse:           make(map[string]bool, len(cleaned)),
 		//nolint:gosec // Non-cryptographic RNG for random free bot selection; seeded via crypto/rand by default and injectable for tests.
 		rng: rand.New(rngSrc),
 	}, nil
@@ -213,7 +228,14 @@ func (p *Pool) AcquireBot(ctx context.Context, _ string, excludeUsernames []stri
 		return nil, ErrNoAvailableBot
 	}
 
-	botHandle, err := NewBot(chosen, p.policy, p.botOpts...)
+	botOpts := p.botOpts
+	if p.personaResolver != nil {
+		botOpts = make([]Option, len(p.botOpts), len(p.botOpts)+1)
+		copy(botOpts, p.botOpts)
+		botOpts = append(botOpts, WithPersona(p.personaResolver(chosen.Username)))
+	}
+
+	botHandle, err := NewBot(chosen, p.policy, botOpts...)
 	if err != nil {
 		p.mu.Lock()
 		delete(p.inUse, chosenKey)

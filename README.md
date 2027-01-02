@@ -40,7 +40,7 @@
 - **現代儲存與水平擴展（`internal/store`）**
   - 本機與測試使用純 Go SQLite（`modernc.org/sqlite`，零 CGO 依賴）；生產環境可切換至 1 至 3 節點 `rqlite` Raft HA 叢集，搭配獨立節點水平擴展與語意原子結算交易。
 - **選配 Gemini AI 陪打與情境閒聊（`internal/bot`）**
-  - 內建 10 位具不同人設之 AI 玩家（`QKMJ0`–`QKMJ9`），以 `gemini-decision-2` 進行單次多題共享輸入決策、以 `gemini-3.8-flash` 依進張與吃碰心情波動產生牌桌閒聊；AI 與人類共用完全相同的 `Player` 介面，絕不作弊。未設定 `GEMINI_API_KEY` 時自動安全停用。
+  - 內建 10 位具不同人設之 AI 玩家（`QKMJ0`–`QKMJ9`，支援站長以 `--bot-personas-file` 外部 YAML／JSON 熱重載自訂人設，詳見 [docs/bot-personas.md](docs/bot-personas.md)），以 `gemini-decision-2` 進行單次多題共享輸入決策、以 `gemini-3.8-flash` 依進張與吃碰心情波動產生牌桌閒聊；AI 與人類共用完全相同的 `Player` 介面，絕不作弊。未設定 `GEMINI_API_KEY` 時自動安全停用。
 - **安全與可驗證品質**
   - 密碼採 `Argon2id`（OWASP 記憶體硬化參數與常數時間比對）、全參數化 SQL、強制 TLS Web 閘道，並以 CI 強制執行 `fmt-check`、`go vet`、`golangci-lint`、`-race` 測試、`govulncheck` 與 `>= 90%` 覆蓋率門檻。
 
@@ -151,6 +151,7 @@ docker compose --profile monitoring up -d
 | [docs/history.md](docs/history.md) | 所有讀者 | 《QKMJ 發展史：從開創先河的文字牌桌到跨越三十年的回望》完整史料與時代省思 |
 | [docs/player-guide.md](docs/player-guide.md) | 玩家 | SSH／Web／BBS 客戶端連線教學、十六張規則與台數、大廳與牌桌指令、快捷鍵與顯示設定 |
 | [docs/deployment.md](docs/deployment.md) | 維運者 | 完整 CLI 旗標與環境變數、Docker／rqlite HA 部署、TLS 憑證與反向代理、Gemini AI 設定 |
+| [docs/bot-personas.md](docs/bot-personas.md) | 站長／創作者 | 外部 YAML／JSON 自訂 10 位 AI 玩家人設、Docker 目錄掛載熱重載、排錯、避雷與創作範例 |
 | [docs/architecture.md](docs/architecture.md) | 開發者 | 1994 時代取捨至現代架構演進、分層邊界、Actor 模型、公平性隔離、VT100 渲染與 TDD 流程 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 參與者 | 專案精神、原味還原邊界與自由回饋說明 |
 | [SECURITY.md](SECURITY.md) | 安全研究者／維運者 | 安全設計基線與 GitHub Private Vulnerability Reporting 漏洞通報流程 |

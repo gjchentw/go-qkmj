@@ -3,10 +3,12 @@ package bot
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gjchentw/go-qkmj/internal/rules"
 )
@@ -17,6 +19,21 @@ const (
 	// MaxBanterSystemPromptRunes is the upper rune budget enforced for every built-in persona's system prompt
 	// to keep per-banter input tokens lean while preserving distinct personalities and safety guardrails.
 	MaxBanterSystemPromptRunes = 380
+	// MaxCustomBanterSystemPromptRunes is the upper rune budget enforced for admin-customized personas
+	// after combining them with the immutable core Taiwanese Mahjong & safety rules.
+	MaxCustomBanterSystemPromptRunes = 480
+	// MinPersonaTalkativeness is the minimum allowed persona talkativeness multiplier.
+	MinPersonaTalkativeness = 0.1
+	// MaxPersonaTalkativeness is the maximum allowed persona talkativeness multiplier.
+	MaxPersonaTalkativeness = 2.0
+	// MaxPersonaTitleRunes caps a custom persona's title length in runes.
+	MaxPersonaTitleRunes = 24
+	// MaxPersonaTraitRunes caps a custom persona's background, personality, or speech_style length in runes.
+	MaxPersonaTraitRunes = 80
+	// MaxPersonaExampleRunes caps each custom persona example line in runes.
+	MaxPersonaExampleRunes = 60
+	// MaxPersonaExamples caps how many example lines a custom persona may declare.
+	MaxPersonaExamples = 5
 	// MaxHumanChatInputRunes silently bounds untrusted player chat (after at most one leading seated-bot mention)
 	// forwarded to the banter LLM, neutralizing prompt injection syntax without disclosing the limit to players.
 	MaxHumanChatInputRunes = 8
@@ -138,9 +155,7 @@ func PersonaFor(username string) Persona {
 	trimmed := strings.TrimSpace(username)
 	for i := range builtInPersonas {
 		if strings.EqualFold(builtInPersonas[i].Username, trimmed) {
-			p := builtInPersonas[i]
-			p.Examples = slices.Clone(p.Examples)
-			return p
+			return clonePersona(builtInPersonas[i])
 		}
 	}
 	return Persona{
@@ -152,6 +167,188 @@ func PersonaFor(username string) Persona {
 		Examples:      []string{"今天大家手氣都不錯喔，慢慢打不急。"},
 		Talkativeness: 1.0,
 	}
+}
+
+// DefaultPersonas returns a deep-cloned slice of the 10 built-in AI bot personas (QKMJ0..QKMJ9).
+func DefaultPersonas() []Persona {
+	out := make([]Persona, len(builtInPersonas))
+	for i := range builtInPersonas {
+		out[i] = clonePersona(builtInPersonas[i])
+	}
+	return out
+}
+
+func clonePersona(p Persona) Persona {
+	p.Examples = slices.Clone(p.Examples)
+	return p
+}
+
+// Resolve returns the catalog's validated Persona for username (case-insensitive),
+// falling back to PersonaFor for non-built-in usernames or a nil catalog.
+func (c *PersonaCatalog) Resolve(username string) Persona {
+	if c == nil {
+		return PersonaFor(username)
+	}
+	lower := strings.ToLower(strings.TrimSpace(username))
+	if p, ok := c.byLower[lower]; ok {
+		return clonePersona(p)
+	}
+	return PersonaFor(username)
+}
+
+// All returns a deep-cloned slice of all 10 personas in canonical QKMJ0..QKMJ9 order.
+func (c *PersonaCatalog) All() []Persona {
+	if c == nil {
+		return DefaultPersonas()
+	}
+	out := make([]Persona, len(c.ordered))
+	for i := range c.ordered {
+		out[i] = clonePersona(c.ordered[i])
+	}
+	return out
+}
+
+// MergePersonaOverrides validates and merges field-level overrides on top of the 10 built-in
+// personas (QKMJ0..QKMJ9), rejecting unknown usernames, case-insensitive duplicates, control
+// characters, out-of-range talkativeness, per-field rune overflows, and combined system prompts
+// exceeding MaxCustomBanterSystemPromptRunes.
+func MergePersonaOverrides(overrides map[string]PersonaOverride) (*PersonaCatalog, error) {
+	merged := DefaultPersonas()
+	indexByLower := make(map[string]int, len(merged))
+	for i := range merged {
+		indexByLower[strings.ToLower(merged[i].Username)] = i
+	}
+
+	seen := make(map[string]string, len(overrides))
+	for rawKey, ov := range overrides {
+		trimmed := strings.TrimSpace(rawKey)
+		lower := strings.ToLower(trimmed)
+		if prev, dup := seen[lower]; dup {
+			return nil, fmt.Errorf("duplicate persona override key %q (conflicts with %q): %w", rawKey, prev, ErrInvalidConfig)
+		}
+		seen[lower] = rawKey
+
+		idx, ok := indexByLower[lower]
+		if !ok {
+			return nil, fmt.Errorf("unknown bot persona %q (expected QKMJ0..QKMJ9): %w", rawKey, ErrInvalidConfig)
+		}
+
+		candidate := applyPersonaOverride(merged[idx], ov)
+		validated, err := ValidateCustomPersona(candidate)
+		if err != nil {
+			return nil, fmt.Errorf("persona %s: %w", merged[idx].Username, err)
+		}
+		merged[idx] = validated
+	}
+
+	byLower := make(map[string]Persona, len(merged))
+	for i := range merged {
+		byLower[strings.ToLower(merged[i].Username)] = merged[i]
+	}
+	return &PersonaCatalog{
+		byLower: byLower,
+		ordered: merged,
+	}, nil
+}
+
+func applyPersonaOverride(base Persona, ov PersonaOverride) Persona {
+	p := clonePersona(base)
+	if ov.Title != nil {
+		p.Title = *ov.Title
+	}
+	if ov.Background != nil {
+		p.Background = *ov.Background
+	}
+	if ov.Personality != nil {
+		p.Personality = *ov.Personality
+	}
+	if ov.SpeechStyle != nil {
+		p.SpeechStyle = *ov.SpeechStyle
+	}
+	if ov.Examples != nil {
+		p.Examples = slices.Clone(*ov.Examples)
+	}
+	if ov.Talkativeness != nil {
+		p.Talkativeness = *ov.Talkativeness
+	}
+	return p
+}
+
+// ValidateCustomPersona sanitizes and validates a Persona against field bounds, talkativeness
+// range, and the MaxCustomBanterSystemPromptRunes budget while keeping core safety rules intact.
+func ValidateCustomPersona(p Persona) (Persona, error) {
+	out := clonePersona(p)
+	out.Username = collapseWhitespace(stripControlChars(out.Username))
+	out.Title = collapseWhitespace(stripControlChars(out.Title))
+	out.Background = collapseWhitespace(stripControlChars(out.Background))
+	out.Personality = collapseWhitespace(stripControlChars(out.Personality))
+	out.SpeechStyle = collapseWhitespace(stripControlChars(out.SpeechStyle))
+
+	if out.Title == "" {
+		return Persona{}, fmt.Errorf("title must not be empty: %w", ErrInvalidConfig)
+	}
+	if err := validatePersonaFieldRunes("title", out.Title, MaxPersonaTitleRunes); err != nil {
+		return Persona{}, err
+	}
+	if err := validatePersonaFieldRunes("background", out.Background, MaxPersonaTraitRunes); err != nil {
+		return Persona{}, err
+	}
+	if err := validatePersonaFieldRunes("personality", out.Personality, MaxPersonaTraitRunes); err != nil {
+		return Persona{}, err
+	}
+	if err := validatePersonaFieldRunes("speech_style", out.SpeechStyle, MaxPersonaTraitRunes); err != nil {
+		return Persona{}, err
+	}
+
+	examples, err := sanitizePersonaExamples(out.Examples)
+	if err != nil {
+		return Persona{}, err
+	}
+	out.Examples = examples
+
+	if math.IsNaN(out.Talkativeness) || math.IsInf(out.Talkativeness, 0) ||
+		out.Talkativeness < MinPersonaTalkativeness || out.Talkativeness > MaxPersonaTalkativeness {
+		return Persona{}, fmt.Errorf("talkativeness %v must be within [%v, %v]: %w",
+			out.Talkativeness, MinPersonaTalkativeness, MaxPersonaTalkativeness, ErrInvalidConfig)
+	}
+
+	promptCheck := out
+	if promptCheck.Username == "" {
+		promptCheck.Username = "QKMJ0"
+	}
+	if runes := utf8.RuneCountInString(buildBanterSystemPrompt(promptCheck)); runes > MaxCustomBanterSystemPromptRunes {
+		return Persona{}, fmt.Errorf("system prompt length %d runes exceeds max %d: %w",
+			runes, MaxCustomBanterSystemPromptRunes, ErrInvalidConfig)
+	}
+	return out, nil
+}
+
+func validatePersonaFieldRunes(field, val string, maxRunes int) error {
+	if runes := utf8.RuneCountInString(val); runes > maxRunes {
+		return fmt.Errorf("%s length %d runes exceeds max %d: %w", field, runes, maxRunes, ErrInvalidConfig)
+	}
+	return nil
+}
+
+func sanitizePersonaExamples(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > MaxPersonaExamples {
+		return nil, fmt.Errorf("examples count %d exceeds max %d: %w", len(raw), MaxPersonaExamples, ErrInvalidConfig)
+	}
+	cleaned := make([]string, 0, len(raw))
+	for i, ex := range raw {
+		s := collapseWhitespace(stripControlChars(ex))
+		if s == "" {
+			return nil, fmt.Errorf("examples[%d] must not be empty: %w", i, ErrInvalidConfig)
+		}
+		if err := validatePersonaFieldRunes(fmt.Sprintf("examples[%d]", i), s, MaxPersonaExampleRunes); err != nil {
+			return nil, err
+		}
+		cleaned = append(cleaned, s)
+	}
+	return cleaned, nil
 }
 
 // RelativeSeatLabel maps otherSeat to a fixed Traditional Chinese Mahjong table relation

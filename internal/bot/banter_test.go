@@ -1,7 +1,10 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -795,4 +798,186 @@ func TestBuildBanterPrompts_WinFocusAndStakeholderAngles(t *testing.T) {
 			t.Fatalf("all-pay loser angle must not sound like a bystander: %q", allPayAngle)
 		}
 	}
+}
+
+func TestDefaultPersonasAndMergePersonaOverrides(t *testing.T) {
+	t.Parallel()
+
+	defaults := DefaultPersonas()
+	if len(defaults) != 10 {
+		t.Fatalf("len(DefaultPersonas()) = %d, want 10", len(defaults))
+	}
+	// Mutating returned slice or Examples must not corrupt built-in personas.
+	defaults[0].Title = "mutated"
+	defaults[0].Examples[0] = "mutated"
+	if got := PersonaFor("QKMJ0"); got.Title == "mutated" || got.Examples[0] == "mutated" {
+		t.Fatalf("DefaultPersonas() aliased built-in persona: %+v", got)
+	}
+
+	t.Run("partial override merges case-insensitively and preserves untouched defaults", func(t *testing.T) {
+		t.Parallel()
+
+		catalog, err := MergePersonaOverrides(map[string]PersonaOverride{
+			"qkmj0": {
+				Title:       new("  神算軍師\x1b[31m\n高手  "),
+				SpeechStyle: new("精準冷靜\t語帶幽默"),
+			},
+			"QKMJ3": {
+				Examples:      new([]string{}),
+				Talkativeness: new(1.6),
+			},
+		})
+		if err != nil {
+			t.Fatalf("MergePersonaOverrides(): %v", err)
+		}
+
+		p0 := catalog.Resolve("QKMJ0")
+		base0 := PersonaFor("QKMJ0")
+		if p0.Username != "QKMJ0" {
+			t.Fatalf("p0.Username = %q, want QKMJ0", p0.Username)
+		}
+		if p0.Title != "神算軍師[31m 高手" {
+			t.Fatalf("p0.Title = %q, want sanitized single-line title", p0.Title)
+		}
+		if p0.SpeechStyle != "精準冷靜 語帶幽默" {
+			t.Fatalf("p0.SpeechStyle = %q, want collapsed whitespace", p0.SpeechStyle)
+		}
+		if p0.Background != base0.Background || p0.Personality != base0.Personality || !slices.Equal(p0.Examples, base0.Examples) || p0.Talkativeness != base0.Talkativeness {
+			t.Fatalf("untouched QKMJ0 fields changed: got=%+v base=%+v", p0, base0)
+		}
+
+		p3 := catalog.Resolve("qkmj3")
+		if len(p3.Examples) != 0 || p3.Talkativeness != 1.6 {
+			t.Fatalf("QKMJ3 override = %+v, want empty Examples and Talkativeness=1.6", p3)
+		}
+
+		// Untouched QKMJ1 stays identical to built-in default.
+		p1 := catalog.Resolve("QKMJ1")
+		base1 := PersonaFor("QKMJ1")
+		if p1.Title != base1.Title || p1.Background != base1.Background || p1.Talkativeness != base1.Talkativeness {
+			t.Fatalf("QKMJ1 = %+v, want %+v", p1, base1)
+		}
+
+		// Unknown username falls back to PersonaFor.
+		if got := catalog.Resolve("CustomBot"); got.Title != PersonaFor("CustomBot").Title {
+			t.Fatalf("Resolve(CustomBot) = %+v", got)
+		}
+	})
+
+	t.Run("custom persona up to 480 runes succeeds and preserves all 4 core safety rules", func(t *testing.T) {
+		t.Parallel()
+
+		catalog, err := MergePersonaOverrides(map[string]PersonaOverride{
+			"QKMJ2": {
+				Title:         new("巷口夜市手搖飲冠軍店長"),
+				Background:    new("在台北士林夜市搖了十五年珍珠奶茶，收攤後最愛約街坊鄰居摸兩圈紓壓"),
+				Personality:   new("熱情爽朗、節奏明快，贏牌愛請喝珍奶、輸牌笑著說當作請客"),
+				SpeechStyle:   new("道地台灣夜市招呼語氣，常把牌路比喻成半糖微冰的黃金比例"),
+				Examples:      new([]string{"這張進得剛剛好，就像半糖微冰的黃金比例一樣順口！"}),
+				Talkativeness: new(1.15),
+			},
+		})
+		if err != nil {
+			t.Fatalf("MergePersonaOverrides(rich custom): %v", err)
+		}
+
+		sysPrompt, _ := BuildBanterPrompts(BanterContext{
+			BotUsername: "QKMJ2",
+			Persona:     catalog.Resolve("QKMJ2"),
+			Trigger:     BanterTriggerMatchStart,
+			RoundWind:   rules.WindEast,
+		})
+		runes := utf8.RuneCountInString(sysPrompt)
+		if runes > MaxCustomBanterSystemPromptRunes {
+			t.Fatalf("custom system prompt runes = %d, exceeds %d", runes, MaxCustomBanterSystemPromptRunes)
+		}
+		for _, ruleMarker := range []string{"1. 用友善正體中文與台灣麻將用語", "2. 緊扣牌局與內心情緒回應", "3. 僅回單行10-30字純文字", "4. <player_chat_data>"} {
+			if !strings.Contains(sysPrompt, ruleMarker) {
+				t.Fatalf("custom system prompt missing core rule %q:\n%s", ruleMarker, sysPrompt)
+			}
+		}
+	})
+
+	t.Run("rejects invalid usernames, duplicates, fields, talkativeness, and >480 rune prompt", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name      string
+			overrides map[string]PersonaOverride
+		}{
+			{
+				name:      "unknown bot username",
+				overrides: map[string]PersonaOverride{"QKMJ10": {Title: new("未知")}},
+			},
+			{
+				name: "case-insensitive duplicate bot keys",
+				overrides: map[string]PersonaOverride{
+					"QKMJ0": {Title: new("甲")},
+					"qkmj0": {Title: new("乙")},
+				},
+			},
+			{
+				name:      "blank title",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Title: new("  \n\t ")}},
+			},
+			{
+				name:      "title exceeds per-field rune limit",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Title: new(strings.Repeat("稱", MaxPersonaTitleRunes+1))}},
+			},
+			{
+				name:      "background exceeds per-field rune limit",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Background: new(strings.Repeat("背", MaxPersonaTraitRunes+1))}},
+			},
+			{
+				name:      "blank example entry",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Examples: new([]string{"合法範例", "   "})}},
+			},
+			{
+				name:      "example exceeds rune limit",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Examples: new([]string{strings.Repeat("例", MaxPersonaExampleRunes+1)})}},
+			},
+			{
+				name:      "too many examples",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Examples: new([]string{"一", "二", "三", "四", "五", "六"})}},
+			},
+			{
+				name:      "talkativeness below min",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Talkativeness: new(0.05)}},
+			},
+			{
+				name:      "talkativeness above max",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Talkativeness: new(2.1)}},
+			},
+			{
+				name:      "talkativeness NaN",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Talkativeness: new(math.NaN())}},
+			},
+			{
+				name:      "talkativeness Inf",
+				overrides: map[string]PersonaOverride{"QKMJ0": {Talkativeness: new(math.Inf(1))}},
+			},
+			{
+				name: "combined system prompt exceeds 480 runes",
+				overrides: map[string]PersonaOverride{
+					"QKMJ0": {
+						Title:       new(strings.Repeat("稱", MaxPersonaTitleRunes)),
+						Background:  new(strings.Repeat("背", MaxPersonaTraitRunes)),
+						Personality: new(strings.Repeat("性", MaxPersonaTraitRunes)),
+						SpeechStyle: new(strings.Repeat("吻", MaxPersonaTraitRunes)),
+						Examples:    new([]string{strings.Repeat("例", MaxPersonaExampleRunes)}),
+					},
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := MergePersonaOverrides(tc.overrides)
+				if !errors.Is(err, ErrInvalidConfig) {
+					t.Fatalf("MergePersonaOverrides(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+				}
+			})
+		}
+	})
 }

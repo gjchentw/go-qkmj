@@ -679,3 +679,69 @@ func TestNewGooglePool_EmptyChatModelOmitsBanterGenerator(t *testing.T) {
 		t.Fatalf("chat HTTP calls = %d, want 0", got)
 	}
 }
+
+func TestPool_WithPersonaResolver(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects nil PersonaResolver", func(t *testing.T) {
+		t.Parallel()
+		if _, err := NewPool(sampleBotAccounts(1), NewHeuristicPolicy(), WithPersonaResolver(nil)); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("NewPool(WithPersonaResolver(nil)) err = %v, want ErrInvalidConfig", err)
+		}
+	})
+
+	t.Run("resolves latest persona dynamically on every AcquireBot", func(t *testing.T) {
+		t.Parallel()
+
+		var version atomic.Int32
+		version.Store(1)
+		resolver := func(username string) Persona {
+			p := PersonaFor(username)
+			if version.Load() == 1 {
+				p.Title = "第一版神算"
+				p.Talkativeness = 0.5
+			} else {
+				p.Title = "第二版熱血王"
+				p.Talkativeness = 1.8
+			}
+			return p
+		}
+
+		pool, err := NewPool(
+			sampleBotAccounts(1),
+			NewHeuristicPolicy(),
+			WithPersonaResolver(resolver),
+		)
+		if err != nil {
+			t.Fatalf("NewPool(): %v", err)
+		}
+
+		h1, err := pool.AcquireBot(t.Context(), "tbl-1", nil)
+		if err != nil {
+			t.Fatalf("AcquireBot(v1): %v", err)
+		}
+		b1, ok := h1.(*Bot)
+		if !ok {
+			t.Fatalf("AcquireBot(v1) returned %T, want *Bot", h1)
+		}
+		if b1.persona.Title != "第一版神算" || b1.persona.Talkativeness != 0.5 {
+			t.Fatalf("v1 persona = %+v, want 第一版神算 / 0.5", b1.persona)
+		}
+		pool.ReleaseBot(h1)
+
+		version.Store(2)
+		h2, err := pool.AcquireBot(t.Context(), "tbl-2", nil)
+		if err != nil {
+			t.Fatalf("AcquireBot(v2): %v", err)
+		}
+		defer pool.ReleaseBot(h2)
+
+		b2, ok := h2.(*Bot)
+		if !ok {
+			t.Fatalf("AcquireBot(v2) returned %T, want *Bot", h2)
+		}
+		if b2.persona.Title != "第二版熱血王" || b2.persona.Talkativeness != 1.8 {
+			t.Fatalf("v2 persona = %+v, want 第二版熱血王 / 1.8", b2.persona)
+		}
+	})
+}

@@ -149,6 +149,7 @@ docker compose --profile monitoring up -d
 | `--gemini-api-key` | `GEMINI_API_KEY` | `""` | Google AI API Key；未設定時自動安全停用所有 AI 玩家 |
 | `--max-bots` | `QKMJ_MAX_BOTS` | `10` | 單一節點允許同時在線之 AI 上限（範圍 `0..10`，設為 `0` 停用） |
 | `--bot-think-scale` | `QKMJ_BOT_THINK_SCALE` | `1.0` | AI 類人類思考冷卻與「說完話再出牌」節奏倍率（範圍 `0..3.0`；`1.0` 約為真人 3/4 速度，`0` 停用思考延遲） |
+| `--bot-personas-file` | `QKMJ_BOT_PERSONAS_FILE` | `""` | 選配 YAML／JSON 外部 AI 人設覆寫檔路徑（預設空字串不啟用；範本見 [deploy/bot-personas.example.yaml](../deploy/bot-personas.example.yaml)，完整維運與創作指南見 [docs/bot-personas.md](bot-personas.md)） |
 | `--gemini-decision-model` | `QKMJ_GEMINI_DECISION_MODEL` | `gemini-decision-2` | 出牌與吃碰槓胡決策模型 ID（Google Decisions API） |
 | `--gemini-chat-model` | `QKMJ_GEMINI_CHAT_MODEL` | `gemini-3.8-flash` | 牌桌閒聊模型 ID（明確設為空字串可停用 AI 閒聊但保留打牌決策） |
 | `--gemini-base-url` | `QKMJ_GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Google AI API 端點位址 |
@@ -156,6 +157,8 @@ docker compose --profile monitoring up -d
 | `--gemini-chat-timeout` | `QKMJ_GEMINI_CHAT_TIMEOUT` | `8s` | 單次牌桌閒聊 API 逾時時間（須為正數） |
 
 > **安全提醒**：請透過環境變數或 Secret Manager 注入 `GEMINI_API_KEY`，避免直接寫入命令列參數或版控檔案。
+>
+> **自訂 AI 人設說明**：指定 `--bot-personas-file`（或 `QKMJ_BOT_PERSONAS_FILE`）後，支援 YAML 與標準 JSON 針對 `QKMJ0`–`QKMJ9` 做部分角色／部分欄位覆寫（檔案上限 `64 KiB`、組合後系統提示詞上限 `480` 字元、4 條核心安全與台灣麻將用語規則不可覆寫）。啟動時無論是否設定 `GEMINI_API_KEY` 皆嚴格驗證（fail-fast）；執行期於每次 Bot 入座自動檢查異動熱重載，若事後改壞檔案則記 `WARN` 並沿用上一份有效設定。在 Docker 主機使用 `vim`/`sed -i` 熱編輯時，建議改以目錄掛載（如 `./config:/etc/qkmj:ro` 並設 `QKMJ_BOT_PERSONAS_FILE=/etc/qkmj/bot-personas.yaml`）以避免單檔 bind-mount 綁定舊 inode。詳細熱重載驗收、排錯表、避雷詞彙與創作範例請見 **[docs/bot-personas.md](bot-personas.md)**。
 
 ---
 

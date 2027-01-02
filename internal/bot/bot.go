@@ -46,6 +46,7 @@ const (
 )
 
 type botConfig struct {
+	persona             *Persona
 	banter              BanterGenerator
 	banterCooldown      time.Duration
 	maxBanterPerHand    int
@@ -64,6 +65,18 @@ type botConfig struct {
 
 // Option configures a Bot instance with construction-time validation.
 type Option func(*botConfig) error
+
+// WithPersona overrides the Bot's table banter persona with a validated custom Persona.
+func WithPersona(p Persona) Option {
+	return func(c *botConfig) error {
+		validated, err := ValidateCustomPersona(p)
+		if err != nil {
+			return fmt.Errorf("bot persona: %w", err)
+		}
+		c.persona = &validated
+		return nil
+	}
+}
 
 // WithBanterGenerator enables asynchronous LLM table banter for the bot.
 func WithBanterGenerator(gen BanterGenerator) Option {
@@ -309,12 +322,25 @@ func NewBot(identity table.PlayerIdentity, policy DecisionPolicy, opts ...Option
 		}
 	}
 
+	persona := PersonaFor(identity.Username)
+	if cfg.persona != nil {
+		p := clonePersona(*cfg.persona)
+		if p.Username == "" {
+			p.Username = identity.Username
+		}
+		validated, err := ValidateCustomPersona(p)
+		if err != nil {
+			return nil, fmt.Errorf("bot persona: %w", err)
+		}
+		persona = validated
+	}
+
 	//nolint:gosec // Non-cryptographic RNG dedicated to eventLoop thinking jitter; isolated from banterLoop RNG.
 	thinkRNG := rand.New(rand.NewPCG(nowSeed^0x517cc1b727220a95, 0x9e3779b97f4a7c15))
 
 	return &Bot{
 		identity:            identity,
-		persona:             PersonaFor(identity.Username),
+		persona:             persona,
 		policy:              policy,
 		banter:              cfg.banter,
 		banterCooldown:      cfg.banterCooldown,
